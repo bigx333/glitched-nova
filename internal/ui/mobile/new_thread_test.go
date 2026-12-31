@@ -179,12 +179,12 @@ func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 		branches             protocol.GitBranchesResult
 		err                  error
 	}{
-		{"a repository", "proj-1", "New worktree · Ask for approval", protocol.GitBranchesResult{Current: "main", Branches: []string{"main"}}, nil},
-		{"not known", "proj-1", "New worktree · Ask for approval", protocol.GitBranchesResult{}, errors.New("timeout")},
-		{"no commit", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{Current: "main"}, nil},
-		{"no Git", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: not a git repository")},
-		{"a .git that leads nowhere", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: gitfile does not point to a valid repository: /p/.git")},
-		{"no project", "", "Ask for approval", protocol.GitBranchesResult{}, nil},
+		{"a repository", "proj-1", "New worktree · Supervised", protocol.GitBranchesResult{Current: "main", Branches: []string{"main"}}, nil},
+		{"not known", "proj-1", "New worktree · Supervised", protocol.GitBranchesResult{}, errors.New("timeout")},
+		{"no commit", "proj-1", "Current checkout · Supervised", protocol.GitBranchesResult{Current: "main"}, nil},
+		{"no Git", "proj-1", "Current checkout · Supervised", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: not a git repository")},
+		{"a .git that leads nowhere", "proj-1", "Current checkout · Supervised", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: gitfile does not point to a valid repository: /p/.git")},
+		{"no project", "", "Supervised", protocol.GitBranchesResult{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, st := newGitHub()
@@ -220,7 +220,7 @@ func TestPhoneKeepsAMessageUntilTheProjectIsChecked(t *testing.T) {
 	tt := newPhoneTester(t, st, sh)
 	sh.gitAsked, sh.gitFolder = sh.gitFolder, projectFolder{}
 	sendOnPhone(t, tt, sh)
-	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("Checking the project… · Ask for approval") {
+	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("Checking the project… · Supervised") {
 		t.Fatalf("%d threads started, draft %q, texts %q", len(hub.created), sh.DraftText, tt.Texts())
 	}
 	sh.gitAsked = projectFolder{}

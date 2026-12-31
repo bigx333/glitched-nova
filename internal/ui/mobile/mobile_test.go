@@ -534,6 +534,18 @@ func tapByLabel(t *testing.T, tt *ui.Tester, label string) {
 	tapRect(tt, r)
 }
 
+// pickEffort taps the level i of n on the slider of the model sheet.
+func pickEffort(t *testing.T, tt *ui.Tester, i, n int) {
+	t.Helper()
+	slider, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !ok {
+		t.Fatalf("no effort to pick; texts=%q", tt.Texts())
+	}
+	const inset = 10
+	r := slider.Bounds
+	tapRect(tt, ui.Rect{X: r.X + inset + (r.W-2*inset)*float32(i)/float32(n-1), Y: r.Y, H: r.H})
+}
+
 // newPhoneTester is a phone showing s, closed as t ends: the app's own signals
 // would keep it to the end of the process.
 func newPhoneTester(t testing.TB, st *state.AppState, s *Shell) *ui.Tester {
@@ -738,23 +750,29 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 	}
 	advanceFrames(tt, 1*time.Second)
 
-	tapByLabel(t, tt, "High")
+	pickEffort(t, tt, 2, 4)
 	if sh.DraftEffort != protocol.EffortHigh {
 		t.Fatalf("expected DraftEffort=high, got %q", sh.DraftEffort)
 	}
 
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	tapByLabel(t, tt, "OpenAI")
+	tt.Frame()
+	tapByLabel(t, tt, "GPT-5 Codex")
 	advanceFrames(tt, 1*time.Second)
 	if sh.DraftModelID != "gpt-5-codex" || sh.DraftProviderID != "codex" {
 		t.Fatalf("expected codex/gpt-5-codex selected, got %q/%q", sh.DraftProviderID, sh.DraftModelID)
 	}
-	if sh.ModelSheetOpen {
-		t.Fatalf("expected ModelSheetOpen=false after selecting model")
+	// It stays open as on the desktop, to choose an effort for the model.
+	if !sh.ModelSheetOpen {
+		t.Fatalf("expected ModelSheetOpen=true after selecting model")
 	}
+	sh.ModelSheetOpen = false
+	sh.Sync()
+	advanceFrames(tt, 1*time.Second)
 
 	// Open Access bottom sheet, pick Full access. The end of its chip is under
 	// the attach button.
-	chip := findRect(t, tt, "Access Ask for approval")
+	chip := findRect(t, tt, "Access Supervised")
 	chip.W = findRect(t, tt, "Attach photos or files").X - chip.X
 	tapRect(tt, chip)
 	if !sh.AccessSheetOpen {
@@ -827,7 +845,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	sh.ActiveTab, sh.ActiveThreadID, sh.LastThreadID = TabChat, th.ID, th.ID
 	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
-	if _, ok := tt.Find("Project and host Sleeping · build"); !ok || be.listMessagesCalls != 0 {
+	if _, ok := tt.Find("Project and host Sleeping · build · capy-swarm"); !ok || be.listMessagesCalls != 0 {
 		t.Fatalf("sleeping chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
 	}
 	sh.DraftText = "Keep this message"
@@ -870,7 +888,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
 	st.UpsertHost(h)
 	tt.Frame()
-	if _, ok := tt.Find("Project and host Awake · build"); !ok || be.listMessagesCalls != prevCalls+1 {
+	if _, ok := tt.Find("Project and host Awake · build · capy-swarm"); !ok || be.listMessagesCalls != prevCalls+1 {
 		t.Fatalf("awake chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
 	}
 }
@@ -1155,7 +1173,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
@@ -1164,7 +1182,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Approve for me, Edit files automatically; ask before shell commands")
+	tapByLabel(t, tt, "Auto-accept edits, Edit files without asking; other actions may still ask")
 	advanceFrames(tt, 600*time.Millisecond)
 	if sh.DraftPermission != protocol.PermissionAutoEdit {
 		t.Fatalf("expected PermissionAutoEdit, got %q", sh.DraftPermission)
@@ -1275,14 +1293,15 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	// Switch to GPT-5 Codex (no Speeds supported) -> Speed resets to standard and toggles hide.
 	tapByLabel(t, tt, "Model Claude Opus 4.6 · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	tapByLabel(t, tt, "OpenAI")
+	tt.Frame()
+	tapByLabel(t, tt, "GPT-5 Codex")
 	advanceFrames(tt, 600*time.Millisecond)
 	if sh.DraftSpeed != protocol.ModelSpeedStandard {
 		t.Fatalf("expected DraftSpeed cleared on unsupported model, got %q", sh.DraftSpeed)
 	}
-	tapByLabel(t, tt, "Model GPT-5 Codex · Medium")
-	advanceFrames(tt, 600*time.Millisecond)
-	if tt.HasText("Superfast") || tt.HasText("Fast") {
+	findRect(t, tt, "Model GPT-5 Codex · Medium")
+	if texts := tt.Texts(); slices.Contains(texts, "Superfast") || slices.Contains(texts, "Fast") {
 		t.Fatalf("expected no Fast/Superfast toggles for model without Speeds; texts=%q", tt.Texts())
 	}
 
@@ -1580,7 +1599,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 			t.Fatalf("expected %q in mobile New Captain sheet; texts=%q", want, tt.Texts())
 		}
 	}
-	for _, forbid := range []string{"Access", "Ask for approval", "Approve for me", "Full access", "Plan only", "Promote"} {
+	for _, forbid := range []string{"Access", "Supervised", "Auto-accept edits", "Full access", "Plan only", "Promote"} {
 		if tt.HasText(forbid) {
 			t.Fatalf("expected no %q in mobile New Captain sheet; texts=%q", forbid, tt.Texts())
 		}
@@ -1634,7 +1653,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	tt.Frame()
 	findRect(t, tt, "Access Full access")
-	for _, forbidLabel := range []string{"Access Ask for approval", "Access Approve for me"} {
+	for _, forbidLabel := range []string{"Access Supervised", "Access Auto-accept edits"} {
 		if _, found := tt.Find(forbidLabel); found {
 			t.Fatalf("the mobile Captain composer shows %q", forbidLabel)
 		}
@@ -2090,9 +2109,11 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	shChat.ModelSheetOpen = true
 	shChat.Sync()
 	advanceFrames(ttChat, 600*time.Millisecond)
-	for _, wantText := range []string{"Antigravity", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
-		if !ttChat.HasText(wantText) {
-			t.Fatalf("expected %q in Docker mobile Model sheet; texts=%q", wantText, ttChat.Texts())
+	for lab, model := range map[string]string{"Antigravity": "Gemini 2.5 Pro", "Anthropic": "Claude Opus 4.6", "OpenAI": "GPT-5.4"} {
+		tapByLabel(t, ttChat, lab)
+		ttChat.Frame()
+		if !ttChat.HasText(model) {
+			t.Fatalf("expected %q of %s in Docker mobile Model sheet; texts=%q", model, lab, ttChat.Texts())
 		}
 	}
 	if ttChat.HasText("Gemini (Antigravity) is available on Local Mac only.") {

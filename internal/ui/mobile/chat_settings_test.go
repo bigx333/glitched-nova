@@ -11,7 +11,6 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
 )
 
 // pickyHub answers one thread.update after another: refuse says which it
@@ -46,8 +45,8 @@ type phoneSetting struct {
 	picks       [2]string
 }
 
-// phoneSettings taps the choices in their sheets, except for projects, whose
-// sheet closes over the thread it was opened for.
+// phoneSettings taps the choices in their sheets, except for the effort and
+// for projects, whose sheet closes over the thread it was opened for.
 func phoneSettings() []phoneSetting {
 	tapIn := func(open func(*Shell), labels [2]string) func(*testing.T, *state.AppState, *Shell, *ui.Tester, bool) {
 		return func(t *testing.T, _ *state.AppState, sh *Shell, tt *ui.Tester, second bool) {
@@ -65,22 +64,33 @@ func phoneSettings() []phoneSetting {
 	models := func(sh *Shell) { sh.ModelSheetOpen = true; sh.modelSheetSig.Set(true) }
 	access := func(sh *Shell) { sh.AccessSheetOpen = true; sh.accessSheetSig.Set(true) }
 	return []phoneSetting{
-		{"model", "The model was not changed", tapIn(models, [2]string{"Model B, " + theme.LabName("claude"), "Model C, " + theme.LabName("claude")}),
+		{"model", "The model was not changed", tapIn(models, [2]string{"Model B", "Model C"}),
 			func(th protocol.Thread) string { return fmt.Sprint(th.ProviderID, "/", th.ModelID, "/", th.Speed) },
 			func(sh *Shell) string {
 				return fmt.Sprint(sh.DraftProviderID, "/", sh.DraftModelID, "/", sh.DraftSpeed)
 			},
 			"claude/a/fast", [2]string{"claude/b/", "claude/c/"}},
-		{"effort", "The effort was not changed", tapIn(models, [2]string{"High", "Max"}),
+		{"effort", "The effort was not changed",
+			// The hub answers inside a pick here, and a slider takes no second
+			// one until its press is done. TestPhoneEffortLevelsOfTheProvider
+			// uses the slider.
+			func(_ *testing.T, st *state.AppState, sh *Shell, _ *ui.Tester, second bool) {
+				level := protocol.EffortHigh
+				if second {
+					level = protocol.EffortMax
+				}
+				th, _ := chatThread(st, sh.currentChatThreadID(st))
+				changeThreadSettings(st, sh, th, protocol.ThreadUpdateParams{Effort: &level})
+			},
 			func(th protocol.Thread) string { return string(th.Effort) },
 			func(sh *Shell) string { return string(sh.DraftEffort) },
 			"low", [2]string{"high", "max"}},
-		{"speed", "The speed was not changed", tapIn(models, [2]string{"Standard", "Superfast"}),
+		{"speed", "The speed was not changed", tapIn(models, [2]string{"Fast", "Superfast"}),
 			func(th protocol.Thread) string { return string(th.Speed) },
 			func(sh *Shell) string { return string(sh.DraftSpeed) },
 			"fast", [2]string{"", string(protocol.ModelSpeedUltrafast)}},
 		{"access", "The access was not changed", tapIn(access, [2]string{
-			"Approve for me, Edit files automatically; ask before shell commands",
+			"Auto-accept edits, Edit files without asking; other actions may still ask",
 			"Full access, Run commands and edit files without asking"}),
 			func(th protocol.Thread) string { return string(th.PermissionMode) },
 			func(sh *Shell) string { return string(sh.DraftPermission) },

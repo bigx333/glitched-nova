@@ -1432,8 +1432,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	}
 	for _, forbid := range []string{
 		"Full access",
-		"Ask for approval",
-		"Approve for me",
+		"Supervised",
+		"Auto-accept edits",
 		"Captain Setup",
 		"Promote Thread",
 		"Plan only",
@@ -1445,7 +1445,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 			t.Fatalf("did not expect %q in compact New Captain modal; texts=%q", forbid, tt.Texts())
 		}
 	}
-	if _, hasAccessBtn := tt.Find("Permissions: Full access"); hasAccessBtn {
+	if _, hasAccessBtn := tt.Find("Access: Full access"); hasAccessBtn {
 		t.Fatal("expected NO Access picker button in New Captain modal")
 	}
 

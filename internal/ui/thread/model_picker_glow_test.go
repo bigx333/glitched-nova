@@ -127,7 +127,7 @@ func TestModelPickerDoesNotOverlapFullAccess(t *testing.T) {
 				if !ok {
 					t.Fatalf("model picker not rendered; texts=%q", tt.Texts())
 				}
-				perm, ok := tt.AccessNamed("Permissions: Full access")
+				perm, ok := tt.AccessNamed("Access: Full access")
 				if !ok {
 					t.Fatalf("Full access picker not rendered; texts=%q", tt.Texts())
 				}

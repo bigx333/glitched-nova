@@ -1939,10 +1939,10 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	}
 	ht := ui.NewTester(homeView, 1280, 840)
 	t.Cleanup(ht.Close)
-	if !ht.HasText("Ask for approval") {
-		t.Fatalf("expected HomeView access picker showing 'Ask for approval'; texts=%q", ht.Texts())
+	if !ht.HasText("Supervised") {
+		t.Fatalf("expected HomeView access picker showing 'Supervised'; texts=%q", ht.Texts())
 	}
-	if err := ht.Click("Permissions: Ask for approval"); err != nil {
+	if err := ht.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click HomeView permission picker failed: %v", err)
 	}
 	if err := ht.Click("Full access"); err != nil {
@@ -1991,12 +1991,12 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	ct := ui.NewTester(chatView, 1280, 840)
 	t.Cleanup(ct.Close)
 
-	// Switch thread permission mode via composer access picker -> Approve for me.
-	if err := ct.Click("Permissions: Ask for approval"); err != nil {
+	// Switch thread permission mode via composer access picker -> Auto-accept edits.
+	if err := ct.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click ChatView permission picker failed: %v", err)
 	}
-	if err := ct.Click("Approve for me"); err != nil {
-		t.Fatalf("choose Approve for me failed: %v", err)
+	if err := ct.Click("Auto-accept edits"); err != nil {
+		t.Fatalf("choose Auto-accept edits failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].PermissionMode == nil || *mb.updatedThreads[0].PermissionMode != protocol.PermissionAutoEdit {
 		t.Fatalf("expected UpdateThread with PermissionAutoEdit, got %+v", mb.updatedThreads)
@@ -2452,10 +2452,10 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Open Glitched Access popover and verify strictly the 3 Glitched modes (no "Plan only").
-	if err := tt.Click("Permissions: Ask for approval"); err != nil {
+	if err := tt.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click access picker failed: %v", err)
 	}
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access mode %q in popover; texts=%q", want, tt.Texts())
 		}
@@ -2464,16 +2464,16 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 		t.Fatalf("did not expect Plan only in access popover; texts=%q", tt.Texts())
 	}
 
-	// Switch to Approve for me (teal scan sweep) and advance animation frames.
-	if err := tt.Click("Approve for me"); err != nil {
-		t.Fatalf("select Approve for me failed: %v", err)
+	// Switch to Auto-accept edits (teal scan sweep) and advance animation frames.
+	if err := tt.Click("Auto-accept edits"); err != nil {
+		t.Fatalf("select Auto-accept edits failed: %v", err)
 	}
 	tt.Advance(150 * time.Millisecond)
 	tt.Frame()
 	assertValidRGBA(t, tt.Image())
 
 	// Switch to Full access (micro-shake + red rim flash) and advance frames.
-	if err := tt.Click("Permissions: Approve for me"); err != nil {
+	if err := tt.Click("Access: Auto-accept edits"); err != nil {
 		t.Fatalf("re-open access picker failed: %v", err)
 	}
 	if err := tt.Click("Full access"); err != nil {
@@ -2483,20 +2483,20 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	tt.Frame()
 	assertValidRGBA(t, tt.Image())
 
-	// Switch back to Ask for approval with ReduceMotion enabled and Light mode -> clean static render.
+	// Switch back to Supervised with ReduceMotion enabled and Light mode -> clean static render.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetDark(false)
 	tt.Frame()
-	if err := tt.Click("Permissions: Full access"); err != nil {
+	if err := tt.Click("Access: Full access"); err != nil {
 		t.Fatalf("open access picker in ReduceMotion failed: %v", err)
 	}
-	if err := tt.Click("Ask for approval"); err != nil {
-		t.Fatalf("select Ask for approval failed: %v", err)
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("select Supervised failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("Ask for approval") || st.Preferences.DefaultPermissions != protocol.PermissionSupervised {
-		t.Fatalf("expected Ask for approval selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
+	if !tt.HasText("Supervised") || st.Preferences.DefaultPermissions != protocol.PermissionSupervised {
+		t.Fatalf("expected Supervised selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
 	}
 	assertValidRGBA(t, tt.Image())
 
@@ -2850,20 +2850,20 @@ func TestLegacyPermissionPlanDisplaysAsAskForApproval(t *testing.T) {
 	}, 1080, 820)
 	t.Cleanup(ct.Close)
 
-	// Legacy PermissionPlan thread displays cleanly as "Ask for approval" in the access picker.
-	if !ct.HasText("Ask for approval") {
-		t.Fatalf("expected legacy PermissionPlan thread to display 'Ask for approval'; texts=%q", ct.Texts())
+	// Plan mode shows as such, not as an access that lets the agent change things.
+	if !ct.HasText("Plan") || ct.HasText("Supervised") {
+		t.Fatalf("expected a thread in plan mode to display 'Plan'; texts=%q", ct.Texts())
 	}
 	if ct.HasText("Plan only") {
 		t.Fatalf("did not expect 'Plan only' text; texts=%q", ct.Texts())
 	}
-	if err := ct.Click("Permissions: Ask for approval"); err != nil {
+	if err := ct.Click("Access: Plan"); err != nil {
 		t.Fatalf("open access picker: %v", err)
 	}
 	if ct.HasText("Plan only") {
 		t.Fatalf("did not expect 'Plan only' option in access popover; texts=%q", ct.Texts())
 	}
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !ct.HasText(want) {
 			t.Fatalf("expected %q in access popover; texts=%q", want, ct.Texts())
 		}
@@ -3140,19 +3140,12 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 	}, 1280, 840)
 	t.Cleanup(tt.Close)
 
-	// Model picker stays visible, while Access picker is hidden completely.
+	// The model and the access show, as in any other chat.
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected Model picker visible on Captain thread; texts=%q", tt.Texts())
 	}
-	for _, forbid := range []string{"Ask for approval", "Approve for me", "Full access"} {
-		if tt.HasText(forbid) {
-			t.Fatalf("expected no Access picker text %q on Captain thread composer; texts=%q", forbid, tt.Texts())
-		}
-	}
-	for _, forbidLabel := range []string{"Permissions: Full access", "Permissions: Ask for approval", "Permissions: Approve for me"} {
-		if _, found := tt.Find(forbidLabel); found {
-			t.Fatalf("expected no Access picker button %q on Captain thread composer", forbidLabel)
-		}
+	if _, found := tt.Find("Access: Supervised"); !found {
+		t.Fatalf("no access picker on a Captain's composer; texts=%q", tt.Texts())
 	}
 
 	// Sending a message to a Captain names no access, so it keeps its own.

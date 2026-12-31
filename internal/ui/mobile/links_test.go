@@ -9,6 +9,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/thread"
 )
 
 // A link in a chat opens the page that it opens on the desktop, and Back leads
@@ -80,24 +81,17 @@ func TestPhoneEffortLevelsOfTheProvider(t *testing.T) {
 	tapByLabel(t, tt, "Model Claude Sonnet 4.5 · Extra high")
 	advanceFrames(tt, 700*time.Millisecond)
 
-	shown := func() (levels []string, selected string) {
-		for _, a := range tt.AccessAll() {
-			if slices.Contains([]string{"Minimal", "Low", "Medium", "High", "Extra high", "Max"}, a.Name) && a.Focusable {
-				levels = append(levels, a.Name)
-				if a.Selected || a.Checked {
-					selected = a.Name
-				}
+	for i, level := range []string{"Minimal", "Low", "Medium", "High", "Extra high", "Max"} {
+		if i == 0 {
+			if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); a.Description != "Extra high" {
+				t.Fatalf("the slider is at %q", a.Description)
 			}
 		}
-		return levels, selected
-	}
-	if levels, selected := shown(); !slices.Equal(levels, []string{"Minimal", "Low", "Medium", "High", "Extra high", "Max"}) || selected != "Extra high" {
-		t.Fatalf("levels %q, selected %q", levels, selected)
-	}
-	tapByLabel(t, tt, "Minimal")
-	advanceFrames(tt, 300*time.Millisecond)
-	if _, selected := shown(); selected != "Minimal" || st.Threads[0].Effort != protocol.EffortMinimal {
-		t.Errorf("selected %q, the thread has %q", selected, st.Threads[0].Effort)
+		pickEffort(t, tt, i, 6)
+		advanceFrames(tt, 300*time.Millisecond)
+		if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); a.Description != level || thread.EffortLabel(st.Threads[0].Effort) != level {
+			t.Errorf("stop %d: the slider is at %q, the thread has %q, not %q", i, a.Description, st.Threads[0].Effort, level)
+		}
 	}
 }
 

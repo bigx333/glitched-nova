@@ -17,88 +17,63 @@ import (
 
 // --- Model & Effort Bottom Sheet ---
 
+// renderModelSheet shows the desktop's picker in a sheet. It is as high as the
+// longest list of any provider, and each list scrolls by itself. As on the
+// desktop it stays open, to choose an effort for the model.
 func renderModelSheet(st *state.AppState, s *Shell) {
-	Sheet(s, s.modelSheetSig, SheetSpec{
-		Detents: []float32{0.62, 0.9},
-		Title:   "Model & effort",
-		Label:   "Model and effort",
-	}, func() {
-		configOf := func() (curProv, curModel string, curEffort protocol.ReasoningEffort, curSpeed protocol.ModelSpeed, hostID string, th *protocol.Thread) {
-			threadID := s.currentChatThreadID(st)
-			if threadID != "" {
-				if found, ok := chatThread(st, threadID); ok {
-					th = found
-				}
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	threadOf := func() *protocol.Thread {
+		if id := s.currentChatThreadID(st); id != "" {
+			if th, ok := chatThread(st, id); ok {
+				return th
 			}
-			curProv, curModel, curEffort, curSpeed, _, hostID, _ = activeComposerConfig(st, s, th)
-			return curProv, curModel, curEffort, curSpeed, hostID, th
 		}
-
-		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
-			sheetInset().Style(mygostyle.Gap(16)).Children(func() {
-				renderEffortAndSpeed(st, s, func() modelSettings {
-					prov, model, effort, speed, hostID, _ := configOf()
-					return modelSettings{hostID, prov, model, effort, speed}
-				}, func(p protocol.ThreadUpdateParams) {
-					if p.Speed != nil {
-						s.SpeedChangedAt = ui.Current().Now()
-					}
-					_, _, _, _, _, th := configOf()
-					changeThreadSettings(st, s, th, p)
-				})
-
-				SectionLabel(theme.SectionLabelSpec{Title: "Model"}).Style(mygostyle.Margin(0, 0, -4, 0))
-			})
-
-			edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-model-prov-tabs"), ScreenMargin, 8, func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainThreads, state.DomainData)
-					_ = s.track()
-					_, _, _, _, hostID, _ := configOf()
-					curP := theme.Current()
-					renderProviderFilterPill(curP, s, "", "All")
-					for _, pr := range availableProviders(st, hostID) {
-						renderProviderFilterPill(curP, s, pr.ID, theme.LabName(pr.ID))
-					}
-				})
-			})
-
-			ui.ScrollView().Key("mobile-models-scroll").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-				sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-					ui.Dynamic(func() {
-						_ = st.Track(state.DomainThreads, state.DomainData)
-						_ = s.track()
-						curProv, curModel, _, _, hostID, _ := configOf()
-						models := st.FavoritesFirst(availableModels(st, hostID, s.ModelProviderFilter))
-						Group(func() {
-							for _, m := range models {
-								mod := m
-								GroupRow("mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
-									Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
-									Title:    nonEmpty(mod.Name, mod.ID),
-									Subtitle: mobileModelRowSubtitle(st, hostID, mod),
-									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
-								}).OnClick(func() {
-									mygo.Haptics.Selection()
-									_, _, _, nextSpeed, _, th := configOf()
-									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
-										nextSpeed = protocol.ModelSpeedStandard
-									}
-									s.ModelSheetOpen = false
-									s.modelSheetSig.Set(false)
-									changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{
-										ProviderID: &mod.ProviderID,
-										ModelID:    &mod.ID,
-										Speed:      &nextSpeed,
-									})
-								})
-							}
-						})
-					})
-				})
-			})
-		})
+		return nil
+	}
+	picker := thread.ModelPicker{
+		Key: "mobile",
+		Now: func() thread.ModelPick {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			prov, model, effort, speed, _, hostID, _ := activeComposerConfig(st, s, threadOf())
+			return thread.ModelPick{HostID: hostID, ProviderID: prov, ModelID: model, Effort: effort, Speed: speed, SpeedChangedAt: s.SpeedChangedAt}
+		},
+		Change: func(p protocol.ThreadUpdateParams) {
+			mygo.Haptics.Selection()
+			if p.Speed != nil && p.ModelID == nil {
+				s.SpeedChangedAt = c.Now()
+			}
+			changeThreadSettings(st, s, threadOf(), p)
+		},
+		Family:  s.modelFamily,
+		Palette: theme.Current,
+		Touch: &thread.TouchLook{
+			Name:      MetaStrong,
+			Model:     modelNameLook{},
+			Note:      Caption,
+			RailWidth: func() float32 { return min(window.Get().Width*0.42, 172) },
+			Tap:       mygo.Haptics.Selection,
+		},
+	}
+	ui.Watch(s.modelSheetSig.Get, func(open, _ bool) {
+		if open {
+			s.modelFamily.Set("") // that of the model in use
+		}
 	})
+	Sheet(s, s.modelSheetSig, SheetSpec{
+		DetentsFunc: func() []float32 {
+			return []float32{min((sheetGrabberHeight+picker.TouchHeight(st)+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
+		},
+		Label: "Model and effort",
+	}, func() { picker.Render(st) })
+}
+
+// modelNameLook is that of the models to choose from.
+type modelNameLook struct{}
+
+func (modelNameLook) Apply(el ui.Element) ui.Element {
+	return Body.Apply(el).Style(mygostyle.FontWeight(500))
 }
 
 type modelSettings struct {
@@ -226,18 +201,6 @@ func renderSpeedChoiceButton(
 		})
 }
 
-func renderProviderFilterPill(_ theme.Palette, s *Shell, provID, label string) {
-	spec := ChoiceChipSpec{Label: label, Selected: s.ModelProviderFilter == provID}
-	if provID != "" {
-		spec.Leading = func() { theme.ProviderTile(provID, 18) }
-	}
-	ChoiceChip("prov-filter-"+provID, spec).OnClick(func() {
-		mygo.Haptics.Selection()
-		s.ModelProviderFilter = provID
-		s.touch()
-	})
-}
-
 // --- Access Permission Bottom Sheet ---
 
 const accessPlanGap = 20 // above the switch of plan mode
@@ -274,18 +237,8 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 			}
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},
-		Title: "Access mode",
+		Title: thread.AccessName,
 	}, func() {
-		options := []struct {
-			mode protocol.PermissionMode
-			name string
-			desc string
-		}{
-			{protocol.PermissionSupervised, "Ask for approval", "Ask before editing files or running shell commands"},
-			{protocol.PermissionAutoEdit, "Approve for me", "Edit files automatically; ask before shell commands"},
-			{protocol.PermissionFullAccess, "Full access", "Run commands and edit files without asking"},
-		}
-
 		ui.ScrollView().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
 				ui.Dynamic(func() {
@@ -295,24 +248,23 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					curPerm := access()
 
 					Group(func() {
-						for _, opt := range options {
-							o := opt
-							_, icon, fg, bg := accessModeVisuals(curP, o.mode)
-							row := GroupRow("access-"+string(o.mode), GroupRowSpec{
+						for _, o := range thread.AccessModes {
+							_, fg, bg := accessModeVisuals(curP, o.Mode)
+							row := GroupRow("access-"+string(o.Mode), GroupRowSpec{
 								Leading: func() {
 									ui.Row().Style(mygostyle.Width(leadingSlot), mygostyle.Height(leadingSlot), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(bg), mygostyle.NoShrink(true)).Children(func() {
-										ui.Icon(icon).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(fg))
+										thread.AccessIcon(o.Mode, 16, func() mygostyle.Color { return fg })
 									})
 								},
-								Title:    o.name,
-								Subtitle: o.desc,
-								Checked:  curPerm == o.mode,
+								Title:    o.Name,
+								Subtitle: o.Desc,
+								Checked:  curPerm == o.Mode,
 							})
 							row.OnClick(func() {
 								mygo.Haptics.Selection()
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
-								changeThreadSettings(st, s, shown(), protocol.ThreadUpdateParams{PermissionMode: &o.mode})
+								changeThreadSettings(st, s, shown(), protocol.ThreadUpdateParams{PermissionMode: &o.Mode})
 							})
 						}
 					})
@@ -447,19 +399,6 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	return provID, modelID, effort, speed, perm, hostID, projID
 }
 
-func availableProviders(st *state.AppState, hostID string) []protocol.ProviderInfo {
-	if st != nil {
-		if provs := st.ProvidersForHost(hostID); len(provs) > 0 {
-			return provs
-		}
-	}
-	return []protocol.ProviderInfo{
-		{ID: "claude", Name: theme.LabName("claude")},
-		{ID: "codex", Name: theme.LabName("codex")},
-		{ID: "antigravity", Name: theme.LabName("antigravity")},
-	}
-}
-
 // listedMobileModel is the pair to run on hostID: the given one when it is
 // listed, else the provider's default, else the first model of any provider.
 // A provider that is signed in without a model list keeps a model of its own,
@@ -561,7 +500,19 @@ func speedModeVisuals(speed protocol.ModelSpeed) (label string, fg, bg mygostyle
 	}
 }
 
+// shortModelLabel is the name of a model for a line with other things on it.
 func shortModelLabel(st *state.AppState, hostID, modelID string) string {
+	name := []rune(modelLabel(st, hostID, modelID))
+	if len(name) > 18 {
+		name = []rune(withoutMaker(string(name)))
+	}
+	if len(name) > 18 {
+		return string(name[:17]) + "…"
+	}
+	return string(name)
+}
+
+func modelLabel(st *state.AppState, hostID, modelID string) string {
 	if modelID == "" {
 		return "Model"
 	}
@@ -569,19 +520,20 @@ func shortModelLabel(st *state.AppState, hostID, modelID string) string {
 	for _, host := range []string{hostID, ""} {
 		for _, m := range availableModels(st, host, "") {
 			if m.ID == modelID && strings.TrimSpace(m.Name) != "" {
-				return shortName(m.Name)
+				return strings.TrimSpace(m.Name)
 			}
 		}
 	}
-	return shortName(modelID)
+	return strings.TrimSpace(modelID)
 }
 
-func shortName(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 18 {
-		return s[:17] + "…"
+// withoutMaker is the part of a model's name that tells it from the maker's
+// others: "Opus 4.6" of "Claude Opus 4.6".
+func withoutMaker(name string) string {
+	if rest, ok := strings.CutPrefix(name, "Claude "); ok && strings.TrimSpace(rest) != "" {
+		return strings.TrimSpace(rest)
 	}
-	return s
+	return name
 }
 
 func providerDisplayName(id string) string {
@@ -611,16 +563,10 @@ func mobileModelRowSubtitle(st *state.AppState, hostID string, mod protocol.Mode
 	return lab
 }
 
-func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg mygostyle.Color) {
-	t := thread.AccessTone(mode, p)
-	switch mode {
-	case protocol.PermissionAutoEdit:
-		return "Approve for me", theme.GlitchedSVG("shield-check"), t.Ink, t.Soft
-	case protocol.PermissionFullAccess:
-		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
-	case protocol.PermissionPlan:
-		return "Plan", nil, p.TextSecondary, p.Hover
-	default:
-		return "Ask for approval", theme.GlitchedSVG("hand"), t.Ink, t.Soft
+func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, fg, bg mygostyle.Color) {
+	if mode == protocol.PermissionPlan {
+		return thread.AccessLabel(mode), p.TextSecondary, p.Hover
 	}
+	t := thread.AccessTone(mode, p)
+	return thread.AccessLabel(mode), t.Ink, t.Soft
 }

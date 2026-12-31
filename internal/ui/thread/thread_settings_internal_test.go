@@ -141,7 +141,7 @@ func desktopSettings() []desktopSetting {
 			func(th protocol.Thread) string { return string(th.Speed) },
 			func(cs *composerState) string { return string(cs.Speed.Peek()) },
 			"fast", [2]string{"", string(protocol.ModelSpeedUltrafast)}},
-		{"access", "The access was not changed", click(access, [2]string{"Approve for me", "Full access"}),
+		{"access", "The access was not changed", click(access, [2]string{"Auto-accept edits", "Full access"}),
 			func(th protocol.Thread) string { return string(th.PermissionMode) },
 			func(cs *composerState) string { return string(cs.PermissionMode.Peek()) },
 			string(protocol.PermissionSupervised), [2]string{string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess)}},
