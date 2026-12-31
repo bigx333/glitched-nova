@@ -16,9 +16,13 @@ import (
 func Rows(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	entries := Build(st, threadID, th)
 	msgs := st.MessagesFor(threadID)
-	unfinished, spans := unfinishedRuns(msgs, entries, th), spansOf(msgs)
+	unfinished := unfinishedRuns(msgs, entries, th)
 
-	out := make([]Entry, 0, len(entries)+4)
+	// This runs for each piece of a reply that streams in: only a chat with
+	// something to fold gets another list.
+	var spans map[string]*timeSpan
+	var out []Entry
+	kept := 0 // how many entries out has
 	for i := 0; i < len(entries); {
 		run := runOf(entries[i], msgs)
 		n := i + 1
@@ -30,18 +34,35 @@ func Rows(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		}
 		turn := entries[i:n]
 		// The start of the first one may not be loaded yet.
-		if run == "" || unfinished[run] || i == 0 && st.HasEarlierMessages(threadID) {
-			out = append(out, turn...)
-		} else {
-			out = append(out, fold(st, threadID, msgs, spans, turn)...)
+		if run != "" && !unfinished[run] && !(i == 0 && st.HasEarlierMessages(threadID)) && slices.ContainsFunc(turn, mayFold) {
+			if spans == nil {
+				spans = spansOf(msgs)
+			}
+			if folded := fold(st, threadID, msgs, spans, turn); folded != nil {
+				out = append(append(out, entries[kept:i]...), folded...)
+				kept = n
+			}
 		}
 		i = n
 	}
-	return out
+	if out == nil {
+		return entries
+	}
+	return append(out, entries[kept:]...)
 }
+
+func mayFold(e Entry) bool {
+	return e.Kind == KindThinking || e.Kind == KindActivityCluster || e.Kind == KindAgentMessage
+}
+
+// TurnKey is the key of the KindTurn whose first entry has the key first.
+func TurnKey(first string) string { return "turn-" + first }
 
 // Shown returns the entries that show while the turns that open names are open.
 func Shown(entries []Entry, open func(turn string) bool) []Entry {
+	if !slices.ContainsFunc(entries, func(e Entry) bool { return e.Turn != "" }) {
+		return entries
+	}
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
 		if e.Turn == "" || open(e.Turn) != e.closed {
@@ -124,7 +145,8 @@ func spansOf(msgs []protocol.Message) map[string]*timeSpan {
 	return spans
 }
 
-// fold folds what one run did up to the next message of the user.
+// fold folds what one run did up to the next message of the user. It returns nil
+// if that stays as it is.
 func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans map[string]*timeSpan, turn []Entry) []Entry {
 	answer := -1
 	var span *timeSpan
@@ -140,7 +162,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 		}
 	}
 	if span == nil || span.took() < time.Second {
-		return turn // There is no time to tell, nor much to fold.
+		return nil // There is no time to tell, nor much to fold.
 	}
 
 	folds := func(i int) bool {
@@ -180,10 +202,10 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 		}
 	}
 	if first < 0 {
-		return turn
+		return nil
 	}
 
-	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
+	head := Entry{Key: TurnKey(turn[first].Key), Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
 	out := make([]Entry, 0, len(turn)+2)
 	for i, e := range turn {
 		if i == first {

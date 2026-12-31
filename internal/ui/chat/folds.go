@@ -2,6 +2,7 @@ package chat
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ type Folds struct {
 	AtEnd func() bool
 
 	open map[string]bool
-	seen map[string]bool // the entries of the last time
+	last []timeline.Entry // of the last time
 	rev  *ui.Signal[int]
 }
 
@@ -42,14 +43,18 @@ func (f *Folds) Set(turn string, open bool) {
 func (f *Folds) Shown(all []timeline.Entry) []timeline.Entry {
 	f.rev.Get()
 	reads := f.AtEnd != nil && !ui.Untrack(f.AtEnd)
-	seen := make(map[string]bool, len(all))
 	for _, e := range all {
-		if _, known := f.open[e.Turn]; !known && e.Turn != "" && reads && f.seen[e.Key] {
-			f.open[e.Turn] = true
+		if e.Kind != timeline.KindTurn {
+			continue
 		}
-		seen[e.Key] = true
+		if _, known := f.open[e.Key]; known {
+			continue
+		}
+		// Its first part was on its own until now. The key says which that is.
+		first := strings.TrimPrefix(e.Key, timeline.TurnKey(""))
+		f.open[e.Key] = reads && slices.ContainsFunc(f.last, func(was timeline.Entry) bool { return was.Key == first && was.Turn == "" })
 	}
-	f.seen = seen
+	f.last = all
 	return timeline.Shown(all, func(turn string) bool { return f.open[turn] })
 }
 
