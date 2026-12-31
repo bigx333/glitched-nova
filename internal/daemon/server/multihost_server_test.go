@@ -1209,9 +1209,70 @@ func (a *startingSandboxAdapter) Exec(ctx context.Context, creds map[string]stri
 	return a.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
+func TestBoatDefaultSizeSkipsSnapshotBuilder(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(bin, []byte("fake novad"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", bin)
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", bin)
+
+	type create struct{ Type, From string }
+	var mu sync.Mutex
+	var requests []create
+	boat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /saved-snapshots":
+			fmt.Fprint(w, `{"ok":true,"snapshots":[]}`)
+		case "GET /me":
+			fmt.Fprint(w, `{"ok":true,"user":{"id":"tester"}}`)
+		case "POST /sandboxes":
+			var req create
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			requests = append(requests, req)
+			mu.Unlock()
+			if req.From != "" {
+				// Stop at the final request, before bootstrapping the sandbox.
+				http.Error(w, "stop before bootstrap", http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, `{"ok":true,"sandbox":{"id":"builder","state":"ready"}}`)
+		case "POST /saved-snapshots":
+			fmt.Fprint(w, `{"ok":true,"snapshot":{"status":"ready"}}`)
+		case "PUT /sandboxes/builder/files", "POST /sandboxes/builder/commands", "DELETE /sandboxes/builder":
+			fmt.Fprint(w, `{"ok":true,"exitCode":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer boat.Close()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: t.TempDir(), DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, secrets, "boat_builder")
+	reg := sandbox.NewRegistry(secrets, &sandbox.BoatAdapter{BaseURL: boat.URL, HTTPClient: boat.Client()})
+	reg.AllowBaseEnvInTests = true
+	hub := startGitEnvServer(t, server.Config{Sandboxes: reg})
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"sandboxDefaultSizes":{"boat":"xlarge"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 || requests[0] != (create{Type: "default"}) || requests[1].Type != "xlarge" || !strings.HasPrefix(requests[1].From, "nova-base-") {
+		t.Fatalf("builder and final sandbox requests = %+v, create error = %v", requests, err)
+	}
+}
+
 func TestSandboxCreateDefaultSize(t *testing.T) {
 	const docker = protocol.SandboxProviderDocker
 	h := newSandboxHub(t, docker, false)
+	info, err := h.cli.DaemonInfo(t.Context())
+	if err != nil || !slices.Contains(info.Capabilities, protocol.CapabilitySandboxDefaultSizes) {
+		t.Fatalf("hub did not advertise sandbox default sizes: %+v, %v", info, err)
+	}
 	checkSize := func(want string) {
 		t.Helper()
 		h.adapter.mu.Lock()

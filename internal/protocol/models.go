@@ -2210,6 +2210,9 @@ type SandboxSizeSpec struct {
 	Default  bool   `json:"default,omitempty"`
 }
 
+// CapabilitySandboxDefaultSizes means the hub applies per-provider size preferences.
+const CapabilitySandboxDefaultSizes = "sandbox-default-sizes"
+
 // SandboxCapabilities advertises features supported by a sandbox provider adapter.
 type SandboxCapabilities struct {
 	RequiresAPIKey     bool              `json:"requiresApiKey"`
