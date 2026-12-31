@@ -274,7 +274,10 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
 
   git -C "${REPO}" fetch -q origin || die "the new version couldn't be fetched"
   commit="$(git -C "${REPO}" rev-parse -q --verify "refs/remotes/origin/${WANTED}^{commit}" ||
-    git -C "${REPO}" rev-parse -q --verify "${WANTED}^{commit}")" || die "there is no version \"${WANTED}\""
+    git -C "${REPO}" rev-parse -q --verify "${WANTED}^{commit}")" || {
+    [[ "${WANTED}" != stable ]] || die "there is no released version yet"
+    die "there is no version \"${WANTED}\""
+  }
   if [[ "${commit}" == "${OLD}" ]] && runs_this &&
     [[ "$(cat "${APP}/Contents/Resources/.build-stamp" 2>/dev/null)" == "$(nova_repo_build_fingerprint "${REPO}")" ]]; then
     info "Nova already runs $(describe "${OLD}")."

@@ -394,6 +394,10 @@ func testChangesNothing(t *testing.T, novad string) {
 			u.git(u.clone, "pull", "-q")
 		}, []string{"HEAD~1"}, "an older version can't use a newer database"},
 		"an unknown version": {func(u *updateTest) {}, []string{"nope"}, `there is no version "nope"`},
+		"no release yet": {func(u *updateTest) {
+			u.git(u.origin, "branch", "-D", "stable")
+			u.git(u.clone, "update-ref", "-d", "refs/remotes/origin/stable")
+		}, nil, "there is no released version yet"},
 		"a commit without a branch": {func(u *updateTest) {
 			u.git(u.clone, "checkout", "-q", "--detach")
 			u.git(u.clone, "commit", "-q", "--allow-empty", "-m", "mine")
