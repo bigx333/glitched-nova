@@ -216,6 +216,7 @@ func TestTheHubsClaudeSettingsHoldInNovasEstimate(t *testing.T) {
 
 func TestCodexGetsTheHubsSettings(t *testing.T) {
 	hub := CodexChoices{"web_search": "disabled", "model_verbosity": "high"}
+	const plan = "tools.update_plan.enabled" // Nova's own, always there
 	const layers = `{"layers":[{"name":{"type":"project"},"disabledReason":"not trusted","config":{"model_verbosity":"low"}},{"name":{"type":"user"},"config":{"web_search":"live"}}]}`
 	for name, tc := range map[string]struct {
 		hub    *CodexChoices
@@ -224,13 +225,13 @@ func TestCodexGetsTheHubsSettings(t *testing.T) {
 		refuse bool
 		want   []any // the config of each start
 	}{
-		"project first":     {&hub, `"result":` + layers, "", false, []any{map[string]any{"web_search": "disabled"}}},
-		"resumed":           {&hub, `"result":` + layers, "old", false, []any{map[string]any{"web_search": "disabled"}}},
-		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{nil}},
-		"no layers":         {&hub, `"result":{}`, "", false, []any{nil}},
-		"refuses the value": {&hub, `"result":` + layers, "", true, []any{map[string]any{"web_search": "disabled"}, nil}},
-		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", false, []any{nil}},
-		"no hub":            {nil, `"result":{}`, "", false, []any{nil}},
+		"project first":     {&hub, `"result":` + layers, "", false, []any{map[string]any{"web_search": "disabled", plan: true}}},
+		"resumed":           {&hub, `"result":` + layers, "old", false, []any{map[string]any{"web_search": "disabled", plan: true}}},
+		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{map[string]any{plan: true}}},
+		"no layers":         {&hub, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
+		"refuses the value": {&hub, `"result":` + layers, "", true, []any{map[string]any{"web_search": "disabled", plan: true}, map[string]any{plan: true}, nil}},
+		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
+		"no hub":            {nil, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

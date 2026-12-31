@@ -1233,21 +1233,6 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 	return config
 }
 
-// beginThread starts or resumes a conversation with config. A Codex that refuses
-// a value in it begins without.
-func (s *codexSession) beginThread(ctx context.Context, method string, params, config map[string]any) (json.RawMessage, error) {
-	if len(config) == 0 {
-		return s.call(ctx, method, params)
-	}
-	params["config"] = config
-	res, err := s.call(ctx, method, params)
-	if _, refused := errors.AsType[*codexRPCError](err); refused {
-		delete(params, "config")
-		return s.call(ctx, method, params)
-	}
-	return res, err
-}
-
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
@@ -1310,7 +1295,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if skillsRefused && sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.beginThread(ctx, "thread/resume", params, config)
+		res, err = s.openThread(ctx, "thread/resume", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
 		}
@@ -1328,7 +1313,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.beginThread(ctx, "thread/start", params, config)
+		res, err = s.openThread(ctx, "thread/start", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
@@ -2310,6 +2295,33 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	})
 }
 
+// openThread starts or resumes the conversation with hub, the user's settings
+// there, and with Codex's plan tool, which newer versions leave out unless told.
+// The keys go here and not on the command line, where Codex exits on a key that it
+// doesn't know. A version that refuses them gets the call without hub, and then
+// without any.
+func (s *codexSession) openThread(ctx context.Context, method string, params, hub map[string]any) (json.RawMessage, error) {
+	plan := map[string]any{"tools.update_plan.enabled": true}
+	configs := []map[string]any{plan, nil}
+	if len(hub) > 0 {
+		both := maps.Clone(hub)
+		maps.Copy(both, plan)
+		configs = slices.Insert(configs, 0, both)
+	}
+	var res json.RawMessage
+	var err error
+	for _, config := range configs {
+		if params["config"] = config; config == nil {
+			delete(params, "config")
+		}
+		res, err = s.call(ctx, method, params)
+		if _, refused := errors.AsType[*codexRPCError](err); !refused {
+			break
+		}
+	}
+	return res, err
+}
+
 func (s *codexSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
 	// Codex runs its subagents as further threads over the same connection.
 	// What they say and the end of their turns isn't this thread's.
@@ -2507,6 +2519,16 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
 			u.AccountKey = s.accountKey()
 			s.adapter.rateLimits.apply(u)
+		}
+
+	case "turn/plan/updated":
+		var p struct {
+			Plan json.RawMessage `json:"plan"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if ev, ok := planEvent(p.Plan, rawLine); ok {
+				s.emit(ev)
+			}
 		}
 
 	case "turn/completed":

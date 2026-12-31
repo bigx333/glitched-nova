@@ -237,6 +237,7 @@ const (
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacted          AgentEventKind = "compacted"
 	EventBackgroundWork     AgentEventKind = "background_work"
+	EventPlanUpdated        AgentEventKind = "plan_updated"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -268,6 +269,7 @@ type AgentEvent struct {
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
+	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has

@@ -985,7 +985,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
-	cmd.Env = buildCommandEnv(a.cfg.Env, req.Env)
+	cmd.Env = buildCommandEnv(claudePlanEnv, a.cfg.Env, req.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1081,6 +1081,14 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	return s, nil
 }
 
+// claudePlanEnv gives Claude Code its to-do tool, which newer versions leave out
+// unless told. Of its two kinds this is TodoWrite, which always has the whole
+// list; the other one (TaskCreate, TaskUpdate) tells single changes.
+var claudePlanEnv = map[string]string{
+	"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+	"CLAUDE_CODE_ENABLE_TASKS":      "0",
+}
+
 type claudeBlockState struct {
 	ID        string // Unique in the session, unlike the block's index.
 	BlockType string
@@ -1097,6 +1105,7 @@ type claudeOpenTool struct {
 	InputSummary string
 	TouchedPaths []string
 	Command      string // Bash only.
+	Plan         json.RawMessage // The agent's own list, with TodoWrite only.
 	StartedAt    time.Time
 }
 
@@ -2660,10 +2669,19 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			if blk.Name == "Bash" {
 				command, _ = parsed["command"].(string)
 			}
+			var plan json.RawMessage
+			if blk.Name == "TodoWrite" && !subagent {
+				var in struct {
+					Todos json.RawMessage `json:"todos"`
+				}
+				_ = json.Unmarshal(blk.Input, &in)
+				plan = in.Todos
+			}
 			if existing, ok := s.openTools[blk.ID]; ok {
 				existing.InputSummary = summary
 				existing.TouchedPaths = paths
 				existing.Command = command
+				existing.Plan = plan
 			} else {
 				s.openTools[blk.ID] = &claudeOpenTool{
 					ItemID:       blk.ID,
@@ -2673,6 +2691,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 					InputSummary: summary,
 					TouchedPaths: paths,
 					Command:      command,
+					Plan:         plan,
 					StartedAt:    time.Now(),
 				}
 			}
@@ -2759,6 +2778,11 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 			toolName = ot.ToolName
 			durationMs = time.Since(ot.StartedAt).Milliseconds()
 			paths = ot.TouchedPaths
+			if !blk.IsError {
+				if ev, ok := planEvent(ot.Plan, nil); ok {
+					s.emit(ev)
+				}
+			}
 		}
 
 		if kind == protocol.TurnItemCommand && outputText != "" {

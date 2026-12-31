@@ -235,6 +235,36 @@ func openedScene(w, h float32) func(g *mobileGallery) {
 	}
 }
 
+// largerText makes the phone's text scale times larger for the test. The app
+// doesn't follow the system's text size yet.
+func largerText(t *testing.T, scale float32) {
+	usual := typeScale
+	t.Cleanup(func() { typeScale = usual })
+	for i := range typeScale {
+		typeScale[i].Size *= scale
+	}
+}
+
+// statusScene opens a chat on a Boat machine in the state vm, with changes in
+// its folder.
+func statusScene(width float32, id, vm string, scale float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		h, _ := g.st.HostByID("host-gal-boat")
+		boat := *h
+		boat.Sandbox = &protocol.HostSandboxMeta{SandboxID: "sb-gal-1", ProviderID: protocol.SandboxProviderBoat, SandboxState: vm}
+		g.st.UpsertHost(boat)
+		g.st.UpdateThreadCopies(id, func(th *protocol.Thread) {
+			th.HostID, th.Branch, th.WorktreeMode, th.WorktreePath = boat.ID, "main", "checkout", "/work/nova"
+			th.Effort, th.DiffStat = protocol.EffortMedium, &protocol.DiffStat{Additions: 128, Deletions: 14}
+		})
+		openChat(id)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -1554,6 +1584,16 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "contents-sheet-loading-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
 			e.loading = func() bool { return true }
 		})},
+
+		// The composer of a chat on a sandbox, and the row below it.
+		{name: "status-captain-360", setup: statusScene(360, galCaptain, "running", 1)},
+		{name: "status-captain-430", setup: statusScene(430, galCaptain, "running", 1)},
+		{name: "status-captain-long-360", setup: statusScene(360, galCaptain, "stopping", 1)},
+		{name: "status-captain-text-360", setup: statusScene(360, galCaptain, "stopped", 1.3)},
+		{name: "status-captain-320", setup: statusScene(320, galCaptain, "running", 1)},
+		{name: "status-chat-360", setup: statusScene(360, galChat, "starting", 1)},
+		{name: "status-chat-430", setup: statusScene(430, galChat, "starting", 1)},
+		{name: "status-chat-text-360", setup: statusScene(360, galChat, "stopping", 1.3)},
 
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},

@@ -174,7 +174,7 @@ func holdByLabel(t *testing.T, tt *ui.Tester, label string) {
 }
 
 // The agent starts and stops while the user types: the text box, the chips,
-// also scrolled to their end, Attach and the round button stay where they are.
+// Attach and the round button stay where they are.
 func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 	const accessChip = "Access Ask for approval"
 	_, st, sh, tt := busyPhone(t, true, "")
@@ -202,16 +202,8 @@ func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 		return out
 	}
 	set(true, "")
-	chip := findRect(t, tt, accessChip)
-	tt.FingerDown(ui.Point{X: 150, Y: chip.Y + 20})
-	for x := float32(150); x > -400; x -= 50 {
-		tt.FingerMove(ui.Point{X: x, Y: chip.Y + 20})
-		tt.Frame()
-	}
-	tt.FingerUp(ui.Point{X: -400, Y: chip.Y + 20})
-	advanceFrames(tt, 2*time.Second)
-	if end, attach := findRect(t, tt, accessChip), findRect(t, tt, "Attach photos or files"); end.X >= chip.X || end.X+end.W > attach.X+1 {
-		t.Fatalf("the last chip went from %+v to %+v, want it clear of Attach at %+v", chip, end, attach)
+	if chip, attach := findRect(t, tt, accessChip), findRect(t, tt, "Attach photos or files"); chip.X+chip.W > attach.X+1 {
+		t.Fatalf("the last chip is at %+v, want it clear of Attach at %+v", chip, attach)
 	}
 	want := set(false, "")
 	for _, draft := range []string{"", "also run"} {
