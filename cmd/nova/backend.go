@@ -86,6 +86,32 @@ var (
 	_ state.LocalHistoryCache = (*clientBackend)(nil)
 )
 
+// displayError carries a message for the UI and the original error for logs
+// and errors.Is.
+type displayError struct {
+	message string
+	cause   error
+}
+
+func (e *displayError) Error() string { return e.message }
+func (e *displayError) Unwrap() error { return e.cause }
+
+func forLog(err error) error {
+	if e, ok := err.(*displayError); ok {
+		return e.cause
+	}
+	return err
+}
+
+// explainHubError runs on the desktop and phone before a failed request reaches
+// a toast or an inline message. Keep the whole error, including ErrNotSent.
+func explainHubError(err error, _ bool) error {
+	if !errors.Is(err, client.ErrNotConnected) {
+		return err
+	}
+	return &displayError{message: state.ErrBackendUnavailable.Error() + ". Try again once it reconnects.", cause: err}
+}
+
 // newClientBackend creates a state.Backend adapter backed by cli (which may be
 // nil during startup and attached later via SetClient).
 func newClientBackend(cli *client.Client) *clientBackend {
@@ -1159,15 +1185,6 @@ func (b *clientBackend) VisualDownload(ctx context.Context, id string, version i
 	return data, contentType, explainVisualError(err)
 }
 
-// visualError is a failed visual download in words for the user.
-type visualError struct {
-	message string
-	cause   error
-}
-
-func (e *visualError) Error() string { return e.message }
-func (e *visualError) Unwrap() error { return e.cause }
-
 // explainVisualError says why a visual can't be shown. The hub's own words for
 // a machine that is asleep or away (503) are for the user already.
 func explainVisualError(err error) error {
@@ -1188,7 +1205,7 @@ func explainVisualError(err error) error {
 	} else if client.IsTransportOrUnavailableError(err) {
 		message = "Loading this visual took too long or the connection dropped. Try again."
 	}
-	return &visualError{message: message, cause: err}
+	return &displayError{message: message, cause: err}
 }
 
 func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreferences, error) {
@@ -1464,7 +1481,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if core {
-				coreErrs = append(coreErrs, err)
+				// Keep the cause for the hydration log before joining the errors.
+				coreErrs = append(coreErrs, forLog(err))
 			}
 			if table != "" && worthAskingAgain(err) {
 				missed = append(missed, protocol.HintEvent{Table: table, Op: protocol.HintUpdate})
@@ -1931,7 +1949,7 @@ func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.App
 	go func() {
 		defer close(streamDone)
 		if err := b.runEventStream(connCtx, st, st.Sound, listening, readAgain); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
-			log.Printf("nova: event stream stopped (%s): %v", hubID, err)
+			log.Printf("nova: event stream stopped (%s): %v", hubID, forLog(err))
 		}
 	}()
 	select {

@@ -4,8 +4,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,6 +115,55 @@ func dialDaemon(t *testing.T, srv *server.Server, addr string) *client.Client {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 	return cli
+}
+
+func TestDisconnectedHubMessage(t *testing.T) {
+	hub := startMockDaemon(t)
+	proxy := newDroppableProxy(t, hostOf(hub))
+	addr := proxy.ln.Addr().String()
+	desktop, st, ui := newSessionManager(t, t.TempDir())
+	if _, err := desktop.AddAndConnectHub(t.Context(), state.HubConnectParams{
+		Address: "http://" + addr, Token: hub.Tokens().Full, Activate: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	phone := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{addr: hub}, addr)
+	if err := phone.start(t); err != nil {
+		t.Fatal(err)
+	}
+	proxy.down.Store(true)
+	proxy.drop()
+
+	const want = "Nova isn’t connected to the hub. Try again once it reconnects."
+	for device, b := range map[string]*clientBackend{"desktop": desktop.backend, "phone": phone.backend} {
+		within(t, device+" to lose its connection", func() bool {
+			return b.Client().State() == client.StateReconnecting
+		})
+		createErr := b.Call(t.Context(), protocol.MethodDriveVolumeCreate, protocol.DriveVolumeCreateParams{Name: "Work"}, nil)
+		_, listErr := b.ListDriveVolumes(t.Context(), protocol.DriveVolumeListParams{})
+		for _, err := range []error{createErr, listErr} {
+			if !errors.Is(err, client.ErrNotConnected) || !errors.Is(err, client.ErrNotSent) {
+				t.Fatalf("%s lost the cause of the unsent request: %v", device, err)
+			}
+			if got := err.Error(); got != want {
+				t.Errorf("%s message: %q", device, got)
+			}
+		}
+	}
+
+	// Registering a peer logs the error and shows it in a toast.
+	var logged logText
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logged)
+	desktop.registerSavedHubAsPeer(t.Context(), client.HubProfile{Name: "Other"}, "https://other.example", "", "", "")
+	if !strings.Contains(logged.String(), "as peer on active hub: client not connected") {
+		t.Errorf("log lost the original error: %q", logged.String())
+	}
+	ui.run(func() {
+		if len(st.Toasts) == 0 || !strings.Contains(st.Toasts[len(st.Toasts)-1].Body, want) {
+			t.Errorf("peer registration toast: %+v", st.Toasts)
+		}
+	})
 }
 
 // The hub does not replay events of threads on other hosts. A run that ends

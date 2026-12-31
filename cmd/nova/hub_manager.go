@@ -522,6 +522,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		Bootstrap:   bootstrap,
 		HTTPClient:  m.httpClient,
 		TokenHeader: tokenHeader,
+		Unreached:   explainHubError,
 		OnStateChange: func(cs client.State) {
 			if connCtx.Err() != nil || m.state == nil {
 				return
@@ -718,7 +719,7 @@ func (m *HubManager) registerSavedHubAsPeer(ctx context.Context, saved client.Hu
 		TokenHeader: tokenHeader,
 	})
 	if err != nil {
-		log.Printf("nova: register %s as peer on active hub: %v", httpBase, err)
+		log.Printf("nova: register %s as peer on active hub: %v", httpBase, forLog(err))
 		if m.state != nil {
 			msg := fmt.Sprintf("Saved %s as a Hub, but peer registration on active Hub failed: %v", saved.Name, err)
 			m.dispatchUI(func() { m.state.PushToast(state.ToastWarning, "Peer not registered", msg) })
