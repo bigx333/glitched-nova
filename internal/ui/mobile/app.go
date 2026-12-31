@@ -165,7 +165,6 @@ type Shell struct {
 	at         place
 	placed     bool            // at is known
 	scroll     *ui.ScrollState // of at, see screenScroll
-	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited       // the places before at, the last one last
 	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them
@@ -869,11 +868,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		st.VisualRuntime.RenderLightbox() // a switch closes it, and it lets go of what it holds
 	}
 	hub(func() {
+		renderNewCaptainSheet(st, s) // under the sheets that its rows open
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderContentsSheet(st, s)
-		renderNewCaptainSheet(st, s)
 		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)

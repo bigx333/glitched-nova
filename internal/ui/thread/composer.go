@@ -504,12 +504,8 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 	}
 
 	if st != nil {
-		provs := st.ProvidersForHost(hostID)
-		models := st.ModelsForHost(hostID)
-		if len(provs) == 0 && len(models) == 0 && st.IsRemoteHost(hostID) {
-			provs = st.ProvidersForHost("")
-			models = st.ModelsForHost("")
-		}
+		from := st.CatalogHost(hostID)
+		provs, models := st.ProvidersForHost(from), st.ModelsForHost(from)
 		for _, pr := range provs {
 			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
 			g.Error = cmp.Or(g.Error, strings.TrimSpace(pr.Error))
@@ -973,6 +969,9 @@ func modelDisplayNameForHost(st *state.AppState, hostID, providerID, modelID str
 func refreshComposerModels(st *state.AppState, hostID string) {
 	if st == nil || st.Backend == nil {
 		return
+	}
+	if st.IsCloudProviderHost(hostID) {
+		hostID = "" // There is no such machine yet: it is offered the hub's.
 	}
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
