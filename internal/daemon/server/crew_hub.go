@@ -101,7 +101,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
-			s.agentSettings(ctx, nil)
+			s.agentSettings(ctx, "", "")
 			s.sendIssueChanges(ctx)
 			return
 		}

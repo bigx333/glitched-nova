@@ -170,7 +170,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
-	hubSettings     atomic.Pointer[func(context.Context, []string) provider.AgentSettings]
+	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -599,15 +599,15 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 }
 
 // SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it,
-// for all models or for those that it is given.
+// for an agent of driverID that runs model.
 // Every turn and compaction asks, so it must not take long.
-func (e *Engine) SetHubSettings(ask func(context.Context, []string) provider.AgentSettings) {
+func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model string) provider.AgentSettings) {
 	e.hubSettings.Store(&ask)
 }
 
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
 	if ask := e.hubSettings.Load(); ask != nil {
-		return (*ask)(ctx, e.registry.ModelsToAskFor(ctx, adapter.DriverID(), model))
+		return (*ask)(ctx, adapter.DriverID(), model)
 	}
 	return provider.AgentSettings{}
 }

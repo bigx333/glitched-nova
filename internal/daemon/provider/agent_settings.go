@@ -138,8 +138,8 @@ func (a AgentSettings) checked() AgentSettings {
 }
 
 // aliasWait is how long a start with an alias waits for Claude Code to say which
-// models it has, if it never did on this machine.
-const aliasWait = 2 * time.Second
+// models it has, if it never did on this machine. It leaves time to ask the hub.
+const aliasWait = time.Second
 
 // ModelsToAskFor are the names under which the hub may have settings for an agent
 // that runs model: those of model, and of all models that Claude Code offers here,

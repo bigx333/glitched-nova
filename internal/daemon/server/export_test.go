@@ -8,6 +8,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -385,4 +386,9 @@ func (s *Server) StallHubSettings() {
 		}
 		s.serveHubRPC(w, r, hostID)
 	})
+}
+
+// AgentSettings is what an agent that starts here gets of its hub's settings.
+func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
+	return s.agentSettings(ctx, driverID, model)
 }

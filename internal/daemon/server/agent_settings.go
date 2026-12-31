@@ -61,7 +61,7 @@ func (s *Server) agentSettingsHere(ctx context.Context, ask hubSettingsAsk) prov
 
 // agentSettings is the sandbox's side. Without an answer in time, what the hub
 // said before still holds. Machines that no hub made have settings of their own.
-func (s *Server) agentSettings(ctx context.Context, models []string) provider.AgentSettings {
+func (s *Server) agentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
 	if !s.onManagedSandbox() {
 		return provider.AgentSettings{}
 	}
@@ -71,7 +71,7 @@ func (s *Server) agentSettings(ctx context.Context, models []string) provider.Ag
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubSettingsWait)
 	defer cancel()
-	models = s.fromHub.ask(models)
+	models := s.fromHub.ask(s.registry.ModelsToAskFor(ctx, driverID, model))
 	body, _ := json.Marshal(hubSettingsAsk{models})
 	status, raw, err := s.askHub(ctx, wait, hubSettingsPath, body)
 	var reply hubReply

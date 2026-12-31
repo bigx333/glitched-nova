@@ -50,12 +50,19 @@ func (b *settingsBox) set(t *testing.T, name, text string) {
 
 func newSettingsBox(t *testing.T, before func(hub *server.Server)) *settingsBox {
 	t.Helper()
-	b := &settingsBox{claude: newStartsAdapter(provider.ClaudeDriverID), codex: newStartsAdapter(provider.CodexDriverID), dir: t.TempDir()}
+	claude, codex := newStartsAdapter(provider.ClaudeDriverID), newStartsAdapter(provider.CodexDriverID)
+	b := newSettingsBoxOn(t, startTestSandbox(t, claude, codex), before)
+	b.claude, b.codex = claude, codex
+	return b
+}
+
+func newSettingsBoxOn(t *testing.T, box *server.Server, before func(hub *server.Server)) *settingsBox {
+	t.Helper()
+	b := &settingsBox{box: box, dir: t.TempDir()}
 	t.Setenv("CLAUDE_CONFIG_DIR", b.dir)
 	t.Setenv("CODEX_HOME", b.dir)
 	t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
 	t.Setenv("DISABLE_AUTO_COMPACT", "")
-	b.box = startTestSandbox(t, b.claude, b.codex)
 	b.boxCLI = newConnectedClient(t, b.box, b.box.Tokens().Full, protocol.ScopeFull)
 	dir := t.TempDir()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
@@ -220,5 +227,34 @@ func TestAgentsStartWithoutSettingsOfTheHub(t *testing.T) {
 				t.Errorf("Claude Code starts with %q after %s", got, time.Since(started))
 			}
 		})
+	}
+}
+
+// aliasAdapter doesn't get to know its models.
+type aliasAdapter struct{ *startsAdapter }
+
+func (a aliasAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The model behind an alias is only waited for on a hub's sandbox, and leaves time
+// to ask the hub.
+func TestAnAliasHoldsUpAStartOnlyForTheHub(t *testing.T) {
+	a := aliasAdapter{newStartsAdapter(provider.ClaudeDriverID)}
+	own, box := startTestServer(t, a), startTestSandbox(t, a)
+	ask := func(srv *server.Server) (string, time.Duration) {
+		started := time.Now()
+		got := srv.AgentSettings(t.Context(), provider.ClaudeDriverID, "opus")
+		return got.Signature(provider.ClaudeDriverID), time.Since(started)
+	}
+	if got, took := ask(own); got != "" || took > 500*time.Millisecond {
+		t.Errorf("a machine without a hub got %q after %s", got, took)
+	}
+	b := newSettingsBoxOn(t, box, nil)
+	b.set(t, "settings.json", `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}`)
+	b.connect(t)
+	if got, took := ask(box); got != `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}` || took < 500*time.Millisecond || took > 2500*time.Millisecond {
+		t.Errorf("a sandbox got %q after %s", got, took)
 	}
 }
