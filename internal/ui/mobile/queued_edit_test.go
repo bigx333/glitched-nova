@@ -14,6 +14,8 @@ type queueHub struct {
 	*mockMobileBackend
 	queue []protocol.QueuedMessage
 	saved map[string]bool
+
+	threadGone bool
 	// before and after run as a call comes in, and as its answer goes out. An error of
 	// theirs is what the app gets.
 	before, after func(protocol.MessageQueueEditParams) error
@@ -35,6 +37,7 @@ func (h *queueHub) Call(ctx context.Context, method string, params, result any) 
 	case p.CommandID != "" && h.saved[p.CommandID]:
 		res.Item = &protocol.QueuedMessage{ID: p.ItemID, Text: p.Text}
 	case i < 0:
+		res.ThreadGone = h.threadGone
 	case p.Action != protocol.QueueEditBegin && h.queue[i].EditID != p.EditID:
 		qm := h.queue[i]
 		res.Item, res.Taken = &qm, true
@@ -135,4 +138,17 @@ func TestPhoneGoesOnWithAnEditAfterARestart(t *testing.T) {
 	hub.queue = nil // The agent got it after another edit.
 	tapByLabel(t, tt2, "Save to queue")
 	wantDraft(t, tt2, sh2, "gone", "half\n\nmy own")
+}
+
+func TestPhoneSavesInAThreadThatIsGone(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	hub := &queueHub{mockMobileBackend: be, queue: []protocol.QueuedMessage{{ID: "q1", ThreadID: "th-1", Text: "one", Mode: "queue"}}}
+	st.Backend = hub
+	st.QueuedMessages["th-1"] = slices.Clone(hub.queue)
+	st.EditQueued("th-1", "q1")
+	wantDraft(t, tt, sh, "editing", "one")
+	hub.queue, hub.threadGone = nil, true
+	tapByLabel(t, tt, "Save to queue")
+	sh.startNewThread(st)
+	wantDraft(t, tt, sh, "a new chat", "one")
 }

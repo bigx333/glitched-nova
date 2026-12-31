@@ -39,6 +39,7 @@ type EditDrafts struct {
 	Put         func(hubID, chat string, d ComposerDraft)
 	Take        func(hubID, chat string) ComposerDraft
 	AddToThread func(hubID, threadID string, d ComposerDraft)
+	NewThread   string // what AddToThread takes for the draft of a new thread
 }
 
 func (s *AppState) editDrafts() EditDrafts {
@@ -54,6 +55,7 @@ func (s *AppState) editDrafts() EditDrafts {
 			return d
 		},
 		AddToThread: s.AddToDraft,
+		NewThread:   NewThreadChat(""),
 	}
 }
 
@@ -269,9 +271,9 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		where := "in the message box."
 		switch {
 		case left.Empty():
-		case hubID == s.ActiveHub.Key() && (res.ThreadGone || s.ThreadDeleted(threadID)):
+		case res.ThreadGone || hubID == s.ActiveHub.Key() && s.ThreadDeleted(threadID):
 			where = "in the draft of a new thread."
-			s.addToNewThread(left)
+			drafts.AddToThread(hubID, drafts.NewThread, left)
 			if !lost {
 				s.PushToast(ToastWarning, "The thread was deleted", "What you wrote since is "+where)
 			}

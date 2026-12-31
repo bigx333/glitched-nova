@@ -204,19 +204,21 @@ func TestEditGoesOnAfterTheAppWasClosed(t *testing.T) {
 }
 
 func TestSaveThatEndsOnAnotherHub(t *testing.T) {
-	hub := &queueHub{}
-	st := queueApp(t, hub, nil)
-	st.writes("my own")
-	st.EditQueued("th", "q1")
-	st.writes("one!")
-	hub.before = func(protocol.MessageQueueEditParams) error {
-		hub.queue = nil
-		st.ActiveHub = HubProfileView{ID: "b"}
-		return nil
-	}
-	st.SaveQueuedEdit("th", "one!", "one!")
-	if d := st.Drafts(); len(d) != 1 || d["a th"].Text != "my own\n\none!" {
-		t.Errorf("drafts %+v", d)
+	for chat, want := range map[string]string{"th": "my own\n\none!", NewThreadChat(""): "one!"} {
+		hub := &queueHub{threadGone: chat != "th"}
+		st := queueApp(t, hub, nil)
+		st.writes("my own")
+		st.EditQueued("th", "q1")
+		st.writes("one!")
+		hub.before = func(protocol.MessageQueueEditParams) error {
+			hub.queue = nil
+			st.ActiveHub = HubProfileView{ID: "b"}
+			return nil
+		}
+		st.SaveQueuedEdit("th", "one!", "one!")
+		if got := st.Drafts()[DraftKey("a", chat)].Text; got != want {
+			t.Errorf("drafts %+v, want %q in %q", st.Drafts(), want, chat)
+		}
 	}
 }
 

@@ -479,7 +479,14 @@ func (s *AppState) returnUnsentOf(threadID string) {
 	if n == 0 {
 		return
 	}
-	open := s.addToNewThread(back)
+	add := s.AddToNewThread
+	if add == nil {
+		add = func(d ComposerDraft) (open func()) {
+			s.AddToDraft("", NewThreadChat(""), d)
+			return func() { s.Navigate(Route{Kind: RouteNew}) }
+		}
+	}
+	open := add(back)
 	s.noteUnsent(threadID, left)
 	title := "The thread of an unsent message was deleted"
 	if n > 1 {
@@ -581,13 +588,4 @@ func SendMayHaveArrived(err error) bool {
 	}
 	var refused *protocol.RPCError
 	return !errors.As(err, &refused) || strings.Contains(refused.Message, protocol.MayHaveArrived)
-}
-
-// addToNewThread adds d to the draft of a new thread, which open shows.
-func (s *AppState) addToNewThread(d ComposerDraft) (open func()) {
-	if s.AddToNewThread != nil {
-		return s.AddToNewThread(d)
-	}
-	s.AddToDraft("", NewThreadChat(""), d)
-	return func() { s.Navigate(Route{Kind: RouteNew}) }
 }
