@@ -93,8 +93,8 @@ func TestEditQueuedBringsTheDraftBack(t *testing.T) {
 		st.writes("my own")
 		st.EditQueued("th", "q1")
 		wantBox(t, st, "one")
-		if st.EditedQueued("th") != "q1" || hub.queue[0].EditID == "" || st.CanEditQueued("th", hub.queue[1]) {
-			t.Fatalf("edits %q, the hub has %+v", st.EditedQueued("th"), hub.queue)
+		if st.EditedMessage("th") != "q1" || hub.queue[0].EditID == "" || st.CanEditQueued("th", hub.queue[1]) {
+			t.Fatalf("edits %q, the hub has %+v", st.EditedMessage("th"), hub.queue)
 		}
 		st.EditQueued("th", "q2") // One at a time.
 		st.writes("one!")
@@ -103,7 +103,7 @@ func TestEditQueuedBringsTheDraftBack(t *testing.T) {
 			want = "one!"
 			st.SaveQueuedEdit("th", "one!", "one!")
 		} else {
-			st.CancelQueuedEdit("th")
+			st.CancelEdit("th")
 		}
 		wantBox(t, st, "my own")
 		if hub.queue[0].Text != want || st.QueuedMessages["th"][0].Text != want || hub.queue[0].EditID != "" || hub.queue[1].EditID != "" || len(st.Toasts) != 0 {
@@ -122,8 +122,8 @@ func TestEditOfAQueuedMessageThatWasSent(t *testing.T) {
 	st := queueApp(t, hub, nil)
 	hub.queue = hub.queue[1:] // The agent has the first.
 	st.EditQueued("th", "q1")
-	if st.EditedQueued("th") != "" || len(st.Toasts) != 1 || len(st.QueuedMessages["th"]) != 1 {
-		t.Errorf("edits %q, toasts %+v, queue %+v", st.EditedQueued("th"), st.Toasts, st.QueuedMessages["th"])
+	if st.EditedMessage("th") != "" || len(st.Toasts) != 1 || len(st.QueuedMessages["th"]) != 1 {
+		t.Errorf("edits %q, toasts %+v, queue %+v", st.EditedMessage("th"), st.Toasts, st.QueuedMessages["th"])
 	}
 
 	st.writes("my own")
@@ -145,7 +145,7 @@ func TestEditTakenOverElsewhere(t *testing.T) {
 	st.writes("mine")
 	st.SaveQueuedEdit("th", "mine", "mine")
 	wantBox(t, st, "mine")
-	if st.EditedQueued("th") != "" || hub.queue[0].Text != "one" || len(st.Toasts) != 1 || st.QueuedMessages["th"][0].EditID != "other" {
+	if st.EditedMessage("th") != "" || hub.queue[0].Text != "one" || len(st.Toasts) != 1 || st.QueuedMessages["th"][0].EditID != "other" {
 		t.Errorf("the hub has %+v, toasts %+v", hub.queue, st.Toasts)
 	}
 }
@@ -158,14 +158,14 @@ func TestEditWhoseSaveGetsNoAnswer(t *testing.T) {
 	hub.after = func(protocol.MessageQueueEditParams) error { return errors.New("line cut") }
 	st.SaveQueuedEdit("th", "one!", "one!")
 	wantBox(t, st, "one!")
-	if st.EditedQueued("th") != "q1" || len(st.Toasts) != 1 || st.SavingQueuedEdit("th") {
-		t.Fatalf("edits %q, toasts %+v", st.EditedQueued("th"), st.Toasts)
+	if st.EditedMessage("th") != "q1" || len(st.Toasts) != 1 || st.SavingEdit("th") {
+		t.Fatalf("edits %q, toasts %+v", st.EditedMessage("th"), st.Toasts)
 	}
 	hub.after, hub.queue = nil, nil // It was saved and sent.
 	st.SaveQueuedEdit("th", "one!", "one!")
 	wantBox(t, st, "")
-	if st.EditedQueued("th") != "" || len(st.Toasts) != 1 {
-		t.Errorf("edits %q, toasts %+v", st.EditedQueued("th"), st.Toasts)
+	if st.EditedMessage("th") != "" || len(st.Toasts) != 1 {
+		t.Errorf("edits %q, toasts %+v", st.EditedMessage("th"), st.Toasts)
 	}
 }
 
@@ -230,11 +230,11 @@ func TestEditWithoutTextGoesOn(t *testing.T) {
 	st.EditQueued("th", "q1")
 	st.writes("")
 	st = queueApp(t, hub, st.Drafts())
-	if st.EditedQueued("th") != "q1" {
+	if st.EditedMessage("th") != "q1" {
 		t.Fatalf("drafts %+v", st.Drafts())
 	}
 	wantBox(t, st, "")
-	st.CancelQueuedEdit("th")
+	st.CancelEdit("th")
 	wantBox(t, st, "my own")
 	if d := st.Drafts(); len(d) != 1 || hub.queue[0].Text != "one" || hub.queue[0].EditID != "" {
 		t.Errorf("drafts %+v, the hub has %+v", d, hub.queue)
@@ -246,8 +246,8 @@ func TestEditWhoseBeginGetsNoAnswer(t *testing.T) {
 	hub := &queueHub{after: func(protocol.MessageQueueEditParams) error { return errors.New("line cut") }}
 	st := queueApp(t, hub, nil)
 	st.EditQueued("th", "q1")
-	if st.EditedQueued("th") != "" || hub.queue[0].EditID == "" || len(st.Toasts) != 1 {
-		t.Fatalf("edits %q, the hub has %+v", st.EditedQueued("th"), hub.queue)
+	if st.EditedMessage("th") != "" || hub.queue[0].EditID == "" || len(st.Toasts) != 1 {
+		t.Fatalf("edits %q, the hub has %+v", st.EditedMessage("th"), hub.queue)
 	}
 	hub.after, hub.before = nil, hub.after
 	st.ShowQueue("th", slices.Clone(hub.queue)) // The line is still bad.
@@ -276,7 +276,7 @@ func TestEditWhoseBeginFailsLate(t *testing.T) {
 		return errors.New("timeout")
 	}
 	st.EditQueued("th", "q1")
-	if hub.queue[0].EditID != "" || st.EditedQueued("th") != "" {
+	if hub.queue[0].EditID != "" || st.EditedMessage("th") != "" {
 		t.Errorf("the hub has %+v", hub.queue)
 	}
 }
