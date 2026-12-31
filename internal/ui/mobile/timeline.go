@@ -129,15 +129,14 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 	for _, k := range r.keys {
 		row := r.byKey[k]
 		out.add(k, row)
-		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) {
+		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) && !opened[k] {
 			continue
+		}
+		for _, gap := range row.entry.Earlier {
+			out.add("load-"+gap.FirstID, chatRow{earlier: &gap})
 		}
 		items := toolview.MergeTodos(row.entry.Items)
 		for i, it := range items {
-			if it.Earlier != nil {
-				out.add("earlier-"+it.ID, chatRow{earlier: it.Earlier})
-				continue
-			}
 			call := newToolCall(it, names)
 			call.last = i == len(items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
@@ -283,7 +282,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 					}
 					entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
 					if row.entry.Kind == timeline.KindActivityCluster {
-						renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
+						renderActivityCluster(s, k, entry)
 						return
 					}
 					if row.entry.Kind == timeline.KindTurn {
@@ -541,12 +540,12 @@ func cardSlice(el ui.Element, top, bottom func() bool) ui.Element {
 
 // renderActivityCluster is a run of tool calls: one line, which a tap opens to
 // a row for each call.
-func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnItem) {
+func renderActivityCluster(s *Shell, key string, entry func() timeline.Entry) {
 	isOpen := func() bool {
 		_ = s.track()
-		return clusterOpen(s.ExpandedItems, itemsFn())
+		return clusterOpen(s.ExpandedItems, entry().Items) || s.ExpandedItems[key]
 	}
-	statsFn := ui.NewMemo(func() timeline.ClusterStats { return timeline.Stats(itemsFn()) }).Get
+	statsFn := ui.NewMemo(func() timeline.ClusterStats { e := entry(); return timeline.Stats(e.Items, e.Earlier...) }).Get
 
 	card := ui.Column().Key("m-" + key)
 	cardSlice(card, func() bool { return true }, func() bool { return !isOpen() }).Children(func() {
@@ -558,8 +557,12 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				s.holdChat()
-				items := itemsFn()
-				setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
+				items := entry().Items
+				if len(items) == 0 {
+					s.ExpandedItems[key] = !s.ExpandedItems[key]
+				} else {
+					setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
+				}
 				s.touch()
 			})
 		PressFill(head, theme.Palette{}).Children(func() {

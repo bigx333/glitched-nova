@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,27 +34,28 @@ func TestListMessagesLongRun(t *testing.T) {
 	if len(data) > 512<<10 || len(page.Messages) != 1 || page.HasMore {
 		t.Fatalf("newest page: %d bytes, %d messages, hasMore=%v", len(data), len(page.Messages), page.HasMore)
 	}
+	if len(page.Earlier) != 1 {
+		t.Fatalf("missing prefix: %+v", page.Earlier)
+	}
+	gap := page.Earlier[0]
 	items := page.TurnItems
-	var summary protocol.EarlierItems
-	for _, it := range items {
-		summary.Add(it)
+	if gap.Calls+len(items) != n || gap.Failed != 1 || items[0].ID != "call0003" || items[1].ID != "call0005" || items[len(items)-1].ID != "call4999" {
+		t.Fatalf("before loading: %+v", gap)
 	}
-	if summary.Calls != n || summary.Failed != 1 || summary.Running != 2 || items[len(items)-1].ID != "call4999" {
-		t.Fatalf("before loading: %+v", summary)
-	}
-	for i := 0; i < n; i++ {
-		for i < len(items) && items[i].Earlier != nil {
-			r := items[i].Earlier
-			p.ItemRange, p.SinceSeq = &r.TurnItemRange, full.HighSeq
-			older := must(st.ListMessages(ctx, p))(t)
-			if len(older.Messages) != 0 || older.Unchanged || len(older.TurnItems) == 0 || len(must(json.Marshal(older))(t)) > 512<<10 {
-				t.Fatalf("bad continuation for %+v", r)
-			}
-			if first := older.TurnItems[0]; first.Earlier != nil && first.Earlier.Rows >= r.Rows {
-				t.Fatalf("no progress on %+v", r)
-			}
-			items = append(append(items[:i:i], older.TurnItems...), items[i+1:]...)
+	for len(page.Earlier) > 0 {
+		gap = page.Earlier[0]
+		p.BeforeItems, p.SinceSeq = &gap.TurnItemCursor, full.HighSeq
+		page = must(st.ListMessages(ctx, p))(t)
+		if len(page.Messages) != 0 || page.Unchanged || len(page.TurnItems) == 0 || len(must(json.Marshal(page))(t)) > turnItemPageBytes {
+			t.Fatalf("bad continuation for %+v", gap)
 		}
+		if len(page.Earlier) > 0 && page.Earlier[0].Rows >= gap.Rows {
+			t.Fatalf("no progress on %+v", gap)
+		}
+		items = append(items, page.TurnItems...)
+	}
+	slices.SortFunc(items, protocol.CompareTurnItems)
+	for i := 0; i < n; i++ {
 		if i >= len(items) || items[i].ID != fmt.Sprintf("call%04d", i) || items[i].Phase != full.TurnItems[i].Phase || len(items[i].OutputPreview) != 1700 {
 			t.Fatalf("missing or misplaced call %d of %d", i, len(items))
 		}
@@ -67,6 +69,7 @@ func TestListMessagesLongRun(t *testing.T) {
 // machine's copy can answer the same request without losing the full rows.
 func TestPageCopiedItemsByBytes(t *testing.T) {
 	ctx, st := t.Context(), orderTestStore(t)
+	addHosts(t, st, "peer")
 	p := protocol.MessageListParams{ThreadID: "remote", ItemsByPage: true}
 	m := protocol.Message{ID: "m", ThreadID: p.ThreadID, Role: protocol.RoleAssistant, RunID: "r", Text: "Done"}
 	full := protocol.MessageListResult{Messages: []protocol.Message{m}, HighSeq: 12}
@@ -97,24 +100,127 @@ func TestPageCopiedItemsByBytes(t *testing.T) {
 	}
 	p.PageTurnItems = true
 	page := read()
-	var counts protocol.EarlierItems
+	if len(page.Earlier) != 1 {
+		t.Fatal("no earlier steps")
+	}
+	gap := page.Earlier[0]
+	counts := gap
 	for _, it := range page.TurnItems {
 		counts.Add(it)
 	}
-	if counts.Rows != 30 || counts.Calls != 30 || counts.Failed != 26 || counts.Denied != 1 || counts.Stopped != 1 || counts.Running != 2 || len(must(json.Marshal(page))(t)) > 300<<10 {
+	if counts.Rows != 30 || counts.Calls != 30 || counts.Failed != 26 || counts.Denied != 1 || counts.Stopped != 1 || len(must(json.Marshal(page))(t)) > turnItemPageBytes {
 		t.Fatalf("summary %+v, %d rows sent", counts, len(page.TurnItems))
 	}
-	gap := page.TurnItems[0].Earlier
-	if gap == nil {
-		t.Fatal("no earlier steps")
-	}
-	p.ItemRange, p.SinceSeq = &gap.TurnItemRange, full.HighSeq
+	p.BeforeItems, p.SinceSeq = &gap.TurnItemCursor, full.HighSeq
 	older := read()
-	if len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].ID != gap.LastID {
+	if len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].Ordinal != page.TurnItems[2].Ordinal-1 {
 		t.Fatal("wrong range from copy")
 	}
-	p.PageTurnItems, p.ItemRange, p.SinceSeq = false, nil, 0
+	p.PageTurnItems, p.BeforeItems, p.SinceSeq = false, nil, 0
 	if got := len(read().TurnItems); got != 30 {
 		t.Fatalf("old app got %d calls", got)
+	}
+}
+
+// An active run may have more messages than the page. A direct message
+// link wins even when the active run occupies all 5,000 messages.
+func TestOneRunAcrossMessagePages(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Many messages"}))(t)
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "run", false); err != nil {
+		t.Fatal(err)
+	}
+	must(st.writer.Execute(ctx, `WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i<4999)
+		INSERT INTO messages(id,thread_id,run_id,role,created_at,updated_at)
+		SELECT printf('m%04d',i),?,'run','assistant',i+1,i+1 FROM m`, th.ID))(t)
+	must(st.writer.Execute(ctx, `INSERT INTO turn_items(id,thread_id,run_id,message_id,kind,phase,output_preview,created_at,updated_at)
+		SELECT 'step-'||id,thread_id,run_id,id,'command','done',?,created_at,updated_at FROM messages WHERE thread_id=?`, strings.Repeat("&", 500), th.ID))(t)
+	p := protocol.MessageListParams{ThreadID: th.ID, PageTurnItems: true, Limit: 200}
+	for _, first := range []string{"m4800", "m4600"} {
+		page := must(st.ListMessages(ctx, p))(t)
+		if len(page.Messages) != 200 || page.Messages[0].ID != first || !page.HasMore || len(page.Earlier) != 1 {
+			t.Fatalf("page at %s: %d messages, %d gaps", first, len(page.Messages), len(page.Earlier))
+		}
+		g := page.Earlier[0]
+		if len(page.TurnItems)+g.Rows != 200 || g.FirstID != "step-"+first || g.BeforeItemID != page.TurnItems[0].ID || !g.Mixed {
+			t.Fatalf("wrong scope: %+v", g)
+		}
+		rows := protocol.MessageListResult{TurnItems: page.TurnItems, Earlier: page.Earlier}
+		if n := len(must(json.Marshal(rows))(t)); n > turnItemPageBytes {
+			t.Fatalf("rows with summaries = %d bytes", n)
+		}
+		for i, it := range page.TurnItems {
+			if it.MessageID != page.Messages[g.Rows+i].ID {
+				t.Fatalf("step outside suffix: %s", it.ID)
+			}
+		}
+		p.BeforeID = first
+	}
+}
+
+func TestEarlierStepsPreserveCardsAndChildren(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Visible cards"}))(t)
+	m := must(st.CreateMessage(ctx, protocol.Message{ID: "answer", ThreadID: th.ID, RunID: "run", Role: protocol.RoleAssistant, Text: "one two"}))(t)
+	must(st.writer.Execute(ctx, `WITH RECURSIVE calls(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM calls WHERE i<249)
+		INSERT INTO turn_items(id,thread_id,run_id,message_id,kind,phase,tool_call_id,tool_name,meta_json,parent_item_id,text_at,thought_at,created_at,updated_at)
+		SELECT printf('c%03d',i),?,'run',?,CASE i WHEN 1 THEN 'notification' WHEN 5 THEN 'subagent' ELSE 'command' END,
+		CASE i WHEN 2 THEN 'running' WHEN 6 THEN 'failed' WHEN 9 THEN 'forming' ELSE 'done' END,
+		'tool-'||i,CASE i WHEN 3 THEN 'ExitPlanMode' ELSE 'Bash' END,
+		CASE i WHEN 3 THEN '{"plan":"Do it"}' WHEN 4 THEN '{"askedUser":[{"question":"Which?"}]}' END,
+		CASE i WHEN 6 THEN 'c005' ELSE '' END, CASE WHEN i<8 THEN 0 ELSE 3 END,0,i+1,i+1 FROM calls`, th.ID, m.ID))(t)
+	must(st.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ID: "q", ThreadID: th.ID, RunID: "run", ToolCallID: "tool-7", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending}))(t)
+	page := must(st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, PageTurnItems: true}))(t)
+	if len(page.Earlier) != 1 || len(page.Requests) != 1 {
+		t.Fatalf("gaps=%+v, requests=%+v", page.Earlier, page.Requests)
+	}
+	g := page.Earlier[0]
+	if !g.Mixed || g.Failed != 0 || g.Calls+1 != g.Rows || g.Rows+len(page.TurnItems) != 250 {
+		t.Fatalf("child counted or places lost: %+v", g)
+	}
+	for i, id := range []string{"c001", "c002", "c003", "c004", "c007", "c009"} {
+		if page.TurnItems[i].ID != id {
+			t.Fatalf("missing required %s, got %s", id, page.TurnItems[i].ID)
+		}
+	}
+	if plan, ok := page.TurnItems[2].PlanCall(); !ok || plan.Plan != "Do it" {
+		t.Fatal("plan body lost")
+	}
+	older := must(st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, BeforeItems: &g.TurnItemCursor}))(t)
+	if !g.AdvancedBy(older) || len(older.TurnItems) != g.Rows || older.TurnItems[2].ParentID != "c005" {
+		t.Fatalf("wrong continuation, %d rows", len(older.TurnItems))
+	}
+}
+
+func TestStepBudgetIncludesEveryRunSummary(t *testing.T) {
+	var page protocol.MessageListResult
+	// All 200 runs need a prefix. Spending the budget on previews alone
+	// would leave no room for their cursors.
+	for i := range 400 {
+		page.TurnItems = append(page.TurnItems, protocol.TurnItem{ID: fmt.Sprint(i), Ordinal: i, RunID: fmt.Sprintf("run-%d", i%200), Phase: protocol.TurnPhaseDone, OutputPreview: strings.Repeat("x", 2300)})
+	}
+	PageCopiedItems(&page, protocol.MessageListParams{PageTurnItems: true})
+	data := must(json.Marshal(page))(t)
+	if len(page.Earlier) != 200 || len(data) > turnItemPageBytes {
+		t.Fatalf("%d prefixes and %d bytes", len(page.Earlier), len(data))
+	}
+}
+
+func TestOversizedStepDoesNotPunchAHole(t *testing.T) {
+	all := []protocol.TurnItem{{ID: "first", RunID: "r"}, {ID: "large", RunID: "r", Ordinal: 1, OutputPreview: strings.Repeat("x", turnItemPageBytes)}, {ID: "last", RunID: "r", Ordinal: 2}}
+	page := protocol.MessageListResult{TurnItems: all}
+	PageCopiedItems(&page, protocol.MessageListParams{PageTurnItems: true})
+	if len(page.TurnItems) != 1 || page.TurnItems[0].ID != "last" || len(page.Earlier) != 1 || page.Earlier[0].Rows != 2 {
+		t.Fatal("newest page skipped over a large row")
+	}
+	gap := page.Earlier[0]
+	next := protocol.MessageListResult{TurnItems: all}
+	PageCopiedItems(&next, protocol.MessageListParams{BeforeItems: &gap.TurnItemCursor})
+	if !gap.AdvancedBy(next) || len(next.TurnItems) != 1 || next.TurnItems[0].ID != "large" {
+		t.Fatal("oversized step was not retrievable")
+	}
+	next.Earlier = nil
+	if gap.AdvancedBy(next) {
+		t.Fatal("accepted an incomplete continuation")
 	}
 }

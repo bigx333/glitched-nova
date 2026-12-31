@@ -2587,7 +2587,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	switch r := res.(type) {
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
-		if p.ItemRange != nil {
+		if p.BeforeItems != nil {
 			return r, err
 		}
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
@@ -2610,6 +2610,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		p, err := decodeParams[protocol.MessageListParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if c := p.BeforeItems; c != nil {
+			p.BeforeID, p.Limit, p.SinceSeq, p.PageTurnItems = c.BeforeID, c.Limit, 0, true
 		}
 		p.AllTurnItems = !p.ItemsByPage
 		hostID := s.resolveThreadHost(ctx, p.ThreadID)
@@ -2650,9 +2653,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				}
 				return nil, err
 			}
-			if p.ItemRange != nil {
-				if remote.Messages != nil { // A machine from before item ranges sent a message page.
-					return protocol.MessageListResult{TurnItems: store.PageCopiedItems(remote.TurnItems, p.ItemRange)}, nil
+			if p.BeforeItems != nil {
+				if remote.Messages != nil { // An older machine answered the original message page.
+					store.PageCopiedItems(&remote, p)
 				}
 				return remote, nil
 			}
@@ -2661,7 +2664,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			// The replica must remain complete for older apps. Only its
 			// background sync writes it when a reply has gaps.
-			if slices.ContainsFunc(remote.TurnItems, func(it protocol.TurnItem) bool { return it.Earlier != nil }) {
+			if len(remote.Earlier) > 0 {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 				return remote, nil
 			}
@@ -2674,7 +2677,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			if p.PageTurnItems {
-				remote.TurnItems = store.PageCopiedItems(remote.TurnItems, nil)
+				store.PageCopiedItems(&remote, p)
 			}
 			return remote, nil
 		}

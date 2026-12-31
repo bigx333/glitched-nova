@@ -315,6 +315,13 @@ func (c *ClientCache) ThreadHighSeq(ctx context.Context, hubKey, threadID string
 	return clientCacheInt64(rows.Values[0][0])
 }
 
+// Store prefixes with the messages they belong to. This keeps item payloads
+// real and lets existing copies (plain messages) keep working.
+type cachedMessage struct {
+	protocol.Message
+	Earlier []protocol.EarlierItems `json:"earlier,omitempty"`
+}
+
 // LoadThreadHistory reads a cached thread's history for hubKey using indexed
 // SQLite pagination (BeforeID / Limit). Returns (zero, false) on cache miss.
 func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p protocol.MessageListParams) (protocol.MessageListResult, bool) {
@@ -328,19 +335,20 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil || p.BeforeItems != nil {
+		return protocol.MessageListResult{}, false
+	}
+	return loadHistory(ctx, db, normalizeProviderCacheHubKey(hubKey), threadID, p)
+}
+
+func loadHistory(ctx context.Context, db *sqlite.DB, key, threadID string, p protocol.MessageListParams) (protocol.MessageListResult, bool) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 200
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	db := c.getDB()
-	if db == nil {
-		return protocol.MessageListResult{}, false
-	}
-
-	key := normalizeProviderCacheHubKey(hubKey)
 	metaRows, err := db.Query(ctx, `SELECT high_seq, remote_has_more, requests_json, queue_json, reply_actions_json, COALESCE(active_run_id, '')
 		FROM client_thread_meta WHERE hub_key = ? AND thread_id = ?`, key, threadID)
 	if err != nil || len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 6 {
@@ -395,10 +403,12 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 		rawMsgs = rawMsgs[:limit]
 	}
 	messages := make([]protocol.Message, 0, len(rawMsgs))
+	var earlier []protocol.EarlierItems
 	for i := len(rawMsgs) - 1; i >= 0; i-- {
-		var m protocol.Message
+		var m cachedMessage
 		if jerr := json.Unmarshal([]byte(clientCacheString(rawMsgs[i][0])), &m); jerr == nil {
-			messages = append(messages, m)
+			messages = append(messages, m.Message)
+			earlier = append(earlier, m.Earlier...)
 		}
 	}
 
@@ -418,7 +428,13 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 	if !hasBefore {
 		resActiveRunID = activeRunID
 	}
-	turnItems := filterClientTurnItemsForPage(messages, allTurnItems, hasBefore, beforeTime, hasMore, resActiveRunID)
+	scope := resActiveRunID
+	if p.PageTurnItems {
+		// Explicit message links take priority even for an active run.
+		scope = ""
+	}
+	turnItems := filterClientTurnItemsForPage(messages, allTurnItems, hasBefore, beforeTime, hasMore, scope)
+	slices.SortFunc(turnItems, protocol.CompareTurnItems)
 
 	var (
 		requests     []protocol.RuntimeRequest
@@ -432,6 +448,7 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 	return protocol.MessageListResult{
 		Messages:     messages,
 		TurnItems:    turnItems,
+		Earlier:      earlier,
 		Requests:     requests,
 		Queue:        queue,
 		ReplyActions: replyActions,
@@ -469,6 +486,9 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	key := normalizeProviderCacheHubKey(hubKey)
 	now := time.Now().UTC().UnixMilli()
 
+	if p.BeforeItems != nil {
+		return saveEarlierSteps(ctx, db, key, threadID, *p.BeforeItems, res)
+	}
 	if res.Unchanged {
 		if p.SinceSeq <= 0 {
 			return nil
@@ -513,6 +533,15 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		return nil
 	}
 
+	if len(res.Earlier) != 0 {
+		if old, ok := loadHistory(ctx, db, key, threadID, p); ok {
+			res.KeepLoadedSteps(old.TurnItems, old.Earlier)
+		}
+		// Without a message to carry the cursor, ask for a fresh page next time.
+		if len(res.Messages) == 0 {
+			res.HighSeq = 0
+		}
+	}
 	requests := res.Requests
 	if requests == nil {
 		requests = []protocol.RuntimeRequest{}
@@ -628,11 +657,19 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		}
 	}
 
+	byMessage := map[string][]protocol.EarlierItems{}
+	for _, gap := range res.Earlier {
+		id := gap.MessageID
+		if id == "" && len(res.Messages) > 0 {
+			id = res.Messages[0].ID
+		}
+		byMessage[id] = append(byMessage[id], gap)
+	}
 	for _, m := range res.Messages {
 		if strings.TrimSpace(m.ID) == "" {
 			continue
 		}
-		payload, merr := json.Marshal(m)
+		payload, merr := json.Marshal(cachedMessage{m, byMessage[m.ID]})
 		if merr != nil {
 			return fmt.Errorf("client: marshal cached message %s: %w", m.ID, merr)
 		}
@@ -684,12 +721,45 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		}
 	}
 
+	return saveItems(ctx, db, key, threadID, stmts, res, p.BeforeID != "")
+}
+
+// An item-only response advances only the matching cursor. It cannot change
+// the message watermark or replace a newer snapshot of the thread.
+func saveEarlierSteps(ctx context.Context, db *sqlite.DB, key, threadID string, cursor protocol.TurnItemCursor, res protocol.MessageListResult) error {
+	rows, err := db.Query(ctx, `SELECT payload_json FROM client_messages WHERE hub_key=? AND thread_id=? AND json_extract(payload_json,'$.earlier') IS NOT NULL`, key, threadID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.Values {
+		var msg cachedMessage
+		if err := json.Unmarshal([]byte(clientCacheString(row[0])), &msg); err != nil {
+			return err
+		}
+		for i, gap := range msg.Earlier {
+			if gap.TurnItemCursor != cursor || !gap.AdvancedBy(res) {
+				continue
+			}
+			msg.Earlier = slices.Replace(msg.Earlier, i, i+1, res.Earlier...)
+			payload, err := json.Marshal(msg)
+			if err != nil {
+				return err
+			}
+			update := sqlite.Statement{SQL: `UPDATE client_messages SET payload_json=? WHERE hub_key=? AND thread_id=? AND id=?`, Args: []any{string(payload), key, threadID, msg.ID}}
+			return saveItems(ctx, db, key, threadID, []sqlite.Statement{update}, res, true)
+		}
+	}
+	return nil
+}
+
+func saveItems(ctx context.Context, db *sqlite.DB, key, threadID string, stmts []sqlite.Statement, res protocol.MessageListResult, older bool) error {
+	var err error
 	if len(res.TurnItems) > 0 {
 		var (
 			allMsgsStale    bool
 			existingItemMod map[string]time.Time
 		)
-		if p.BeforeID != "" {
+		if older {
 			allMsgsStale, err = allClientMessagesStale(ctx, db, key, threadID, res.Messages)
 			if err != nil {
 				return err
@@ -703,7 +773,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			if strings.TrimSpace(item.ID) == "" {
 				continue
 			}
-			if p.BeforeID != "" {
+			if older {
 				prevMod, exists := existingItemMod[item.ID]
 				itemMod := clientTurnItemUpdatedAt(item)
 				if allMsgsStale {

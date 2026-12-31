@@ -411,6 +411,8 @@ type AppState struct {
 	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
 	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
+	EarlierSteps               map[string][]protocol.EarlierItems
+	refreshingSteps            map[protocol.TurnItemCursor]bool
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
@@ -617,6 +619,7 @@ func NewAppState(backend Backend) *AppState {
 		ThreadErrors:               make(map[string]string),
 		ActiveMessages:             make(map[string][]protocol.Message),
 		ActiveTurnItems:            make(map[string][]protocol.TurnItem),
+		EarlierSteps:               make(map[string][]protocol.EarlierItems),
 		ActiveRequests:             make(map[string][]protocol.RuntimeRequest),
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
@@ -1920,6 +1923,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.forgetChatPlace(id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
+	delete(s.EarlierSteps, id)
 	delete(s.ActiveRequests, id)
 	delete(s.QueuedMessages, id)
 	delete(s.PromptSuggestions, id)
@@ -2068,6 +2072,7 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 		delete(s.ActiveMessages, pendingID)
 	}
 	delete(s.ActiveTurnItems, pendingID)
+	delete(s.EarlierSteps, pendingID)
 	delete(s.ActiveRequests, pendingID)
 	delete(s.QueuedMessages, pendingID)
 
@@ -2732,7 +2737,8 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		s.joinHeldText(threadID, &merged[i])
 	}
 
-	items := keepLoadedItems(res.TurnItems, s.ActiveTurnItems[threadID])
+	res.KeepLoadedSteps(s.ActiveTurnItems[threadID], s.EarlierSteps[threadID])
+	items := slices.Clone(res.TurnItems)
 	itemIDs := make(map[string]struct{}, len(items))
 	for _, it := range items {
 		if it.ID != "" {
@@ -2756,6 +2762,13 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			}
 		}
 	}
+	var earlier []protocol.EarlierItems
+	for _, gap := range s.EarlierSteps[threadID] {
+		if olderMsgIDs[gap.MessageID] || gap.MessageID == "" && olderRunIDs[gap.RunID] {
+			earlier = append(earlier, gap)
+		}
+	}
+	s.EarlierSteps[threadID] = append(earlier, res.Earlier...)
 	for _, cur := range s.ActiveTurnItems[threadID] {
 		if cur.ID != "" {
 			if _, exists := itemIDs[cur.ID]; exists {
@@ -2927,10 +2940,19 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
-	s.mergeOlderTurnItems(threadID, page.TurnItems)
+	s.mergeOlderSteps(threadID, page)
 	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
 		s.NoteEarlierMessages(threadID)
 	}
+}
+
+func (s *AppState) mergeOlderSteps(threadID string, page protocol.MessageListResult) {
+	for _, gap := range page.Earlier {
+		if !slices.ContainsFunc(s.EarlierSteps[threadID], func(g protocol.EarlierItems) bool { return g.FirstID == gap.FirstID }) {
+			s.EarlierSteps[threadID] = append(s.EarlierSteps[threadID], gap)
+		}
+	}
+	s.mergeOlderTurnItems(threadID, page.TurnItems)
 }
 
 func (s *AppState) mergeOlderTurnItems(threadID string, older []protocol.TurnItem) {
@@ -4166,6 +4188,14 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
+			// The delta has no creation position. An unseen ID in a partial
+			// run may already be counted, even if its phase just changed.
+			for _, gap := range s.EarlierSteps[tid] {
+				if gap.RunID == d.RunID && (gap.Mixed || gap.MessageID == "" || ta.MessageID == "" || gap.MessageID == ta.MessageID) {
+					s.refreshSteps(tid, gap.TurnItemCursor)
+					return
+				}
+			}
 			from := ""
 			if ta.Kind == protocol.TurnItemKindNotification {
 				from = ParseNotificationTurnItem(protocol.TurnItem{InputSummary: ta.Input}).FromThreadID

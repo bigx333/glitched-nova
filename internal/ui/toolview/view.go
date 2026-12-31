@@ -398,15 +398,7 @@ func (o object) fields(names Names) []Field {
 }
 
 // IsTodos reports whether a call writes the agent's to-do list.
-func IsTodos(it protocol.TurnItem) bool {
-	name, server := splitName(cmp.Or(it.ToolName, it.Title))
-	if server == "nova" && name == "tool_call" {
-		args, _ := parseObject(it.InputSummary)
-		name = args.text("name", "tool")
-	}
-	spec, _ := lookup(name, server)
-	return spec.with == todos.with
-}
+func IsTodos(it protocol.TurnItem) bool { return it.IsTodos() }
 
 // MergeTodos leaves only the last of updates of the to-do list that directly
 // follow each other. One that failed stays.

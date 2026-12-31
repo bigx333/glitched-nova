@@ -1100,7 +1100,7 @@ func renderTimelineRow(
 			renderThinking(st, ts, threadID, entry.Key, entry.MessageIdx, part, c)
 		}
 	case entryActivityCluster:
-		renderActivityCluster(st, ts, threadID, entry.Key, entry.Items)
+		renderActivityCluster(st, ts, threadID, entry.Key, entry.Items, entry.Earlier)
 	case entryNotificationCard:
 		if len(entry.Items) > 0 {
 			renderNotificationCard(st, ts, entry.Key, entry.Items[0])
@@ -2291,6 +2291,7 @@ func renderActivityCluster(
 	ts *chatViewState,
 	threadID, clusterKey string,
 	items []protocol.TurnItem,
+	earlier []protocol.EarlierItems,
 ) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
@@ -2299,7 +2300,7 @@ func renderActivityCluster(
 		}
 		return threadPaletteCtx(c, st)
 	}
-	stats := timeline.Stats(items)
+	stats := timeline.Stats(items, earlier...)
 	runningCount, failedCount, summary := stats.Running, stats.Failed, stats.Label()
 
 	// Default collapsed; expand only when explicitly toggled by the user.
@@ -2358,13 +2359,12 @@ func renderActivityCluster(
 							}
 							return titles.String()
 						}, func(string) {
+							for _, gap := range earlier {
+								chat.EarlierItemsButton(st, threadID, gap.FirstID, theme.SizeDefault.Height(), func(button ui.Element) {
+									ts.Find.Place.HoldInsertion(clusterKey, button)
+								})
+							}
 							for i, item := range items {
-								if item.Earlier != nil {
-									chat.EarlierItemsButton(st, threadID, item.ID, theme.SizeDefault.Height(), func(button ui.Element) {
-										ts.Find.Place.HoldInsertion(clusterKey, button)
-									})
-									continue
-								}
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)
 							}
 						})

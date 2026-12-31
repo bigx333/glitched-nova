@@ -78,28 +78,25 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	})
 }
 
-// LoadEarlierItems replaces just the requested interval. In particular this
-// reply has no say in the message cursor, queue or live requests.
-func (s *AppState) LoadEarlierItems(threadID string, gap protocol.EarlierItems, done func(bool)) {
+// LoadEarlierItems prepends the preceding steps of just this run. Neither
+// the message cursor nor the queue is part of the reply.
+func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCursor, done func(bool)) {
 	hub, read := s.PinHub(), s.StartMessageRead(threadID)
-	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, ItemRange: &gap.TurnItemRange,
-		CacheOnly: s.ThreadBoatStatus(threadID).DeferReads}
+	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeItems: &cursor,
+		BeforeID: cursor.BeforeID, Limit: cursor.Limit, CacheOnly: s.ThreadBoatStatus(threadID).DeferReads}
 	var page protocol.MessageListResult
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		var err error
 		page, err = hub.ListMessages(ctx, p)
 		return err
 	}, func(err error) {
-		items := s.ActiveTurnItems[threadID]
-		i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.Earlier != nil && *it.Earlier == gap })
+		gaps := s.EarlierSteps[threadID]
+		i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
 		if i < 0 || read.Age(page) != PageCurrent {
 			done(false)
 			return
 		}
-		// A stale copy or a hub that no longer supports ranges must not
-		// erase the button or insert an unrelated message page.
-		rows := page.TurnItems
-		if err == nil && (len(rows) == 0 || rows[0].ID != gap.FirstID || rows[len(rows)-1].ID != gap.LastID || rows[0].Earlier != nil && rows[0].Earlier.Rows >= gap.Rows) {
+		if err == nil && !gaps[i].AdvancedBy(page) {
 			err = errors.New("Reload the chat to try again.")
 		}
 		if err != nil {
@@ -107,44 +104,51 @@ func (s *AppState) LoadEarlierItems(threadID string, gap protocol.EarlierItems, 
 			done(false)
 			return
 		}
-		s.ActiveTurnItems[threadID] = slices.Delete(slices.Clone(items), i, i+1)
-		s.mergeOlderTurnItems(threadID, rows)
+		s.EarlierSteps[threadID] = slices.Replace(slices.Clone(gaps), i, i+1, page.Earlier...)
+		s.mergeOlderTurnItems(threadID, page.TurnItems)
 		done(true)
 	})
 }
 
-// A refresh can send a summary again after the reader opened it. Keep
-// what was loaded if it still accounts for the whole interval and statuses.
-func keepLoadedItems(page, current []protocol.TurnItem) []protocol.TurnItem {
-	items := make([]protocol.TurnItem, 0, len(page))
-	expanded := false
-	for _, it := range page {
-		if gap := it.Earlier; gap != nil {
-			first := slices.IndexFunc(current, func(row protocol.TurnItem) bool { return row.ID == gap.FirstID })
-			if first >= 0 {
-				start := len(items)
-				var known protocol.EarlierItems
-				for _, row := range current[first:] {
-					if row.RunID != it.RunID || row.MessageID != it.MessageID {
-						continue
-					}
-					items = append(items, row)
-					known.Add(row)
-					if known.Rows >= gap.Rows {
-						break
-					}
-				}
-				if known == *gap {
-					expanded = true
-					continue
-				}
-				items = items[:start]
-			}
+// Coalesce updates that arrive during a read, including one final read
+// for changes made while the first reply was already on its way.
+func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor) {
+	if _, busy := s.refreshingSteps[cursor]; busy {
+		s.refreshingSteps[cursor] = true
+		return
+	}
+	if s.refreshingSteps == nil {
+		s.refreshingSteps = make(map[protocol.TurnItemCursor]bool)
+	}
+	s.refreshingSteps[cursor] = false
+	hub, read := s.PinHub(), s.StartMessageRead(threadID)
+	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeID: cursor.BeforeID, Limit: cursor.Limit}
+	var page protocol.MessageListResult
+	s.RunBackend(20*time.Second, func(ctx context.Context) error {
+		var err error
+		page, err = hub.ListMessages(ctx, p)
+		return err
+	}, func(err error) {
+		again := s.refreshingSteps[cursor]
+		delete(s.refreshingSteps, cursor)
+		if err != nil || page.Unchanged || read.Age(page) != PageCurrent {
+			return
 		}
-		items = append(items, it)
-	}
-	if expanded {
-		slices.SortFunc(items, protocol.CompareTurnItems)
-	}
-	return items
+		if p.BeforeID == "" {
+			read.Apply(page)
+		} else {
+			gaps := s.EarlierSteps[threadID]
+			i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
+			if i < 0 {
+				return
+			}
+			page.KeepLoadedSteps(s.ActiveTurnItems[threadID], gaps)
+			s.EarlierSteps[threadID] = slices.Delete(slices.Clone(gaps), i, i+1)
+			s.mergeOlderSteps(threadID, page)
+			s.TouchThreadMessages(threadID)
+		}
+		if again {
+			s.refreshSteps(threadID, cursor)
+		}
+	})
 }

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -71,19 +72,66 @@ func TestRefreshKeepsOpenedSteps(t *testing.T) {
 		return protocol.TurnItem{ID: id, ThreadID: "t", RunID: "r", MessageID: "m", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone}
 	}
 	first, second, third := call("a"), call("b"), call("c")
-	summary := first
-	summary.Earlier = &protocol.EarlierItems{}
-	summary.Earlier.Add(first)
-	summary.Earlier.Add(second)
+	var summary protocol.EarlierItems
+	summary.Add(first)
+	summary.Add(second)
+	summary.BeforeItemID = third.ID
 	st.ActiveTurnItems["t"] = []protocol.TurnItem{first, second, third}
-	page := protocol.MessageListResult{Messages: []protocol.Message{m}, TurnItems: []protocol.TurnItem{summary, third}}
+	page := protocol.MessageListResult{Messages: []protocol.Message{m}, TurnItems: []protocol.TurnItem{third}, Earlier: []protocol.EarlierItems{summary}}
 	st.ApplyMessageList("t", page)
-	if items := st.TurnItemsFor("t"); len(items) != 3 || items[0].Earlier != nil || items[1].ID != "b" {
+	if items := st.TurnItemsFor("t"); len(items) != 3 || len(st.EarlierSteps["t"]) != 0 || items[1].ID != "b" {
 		t.Fatalf("lost loaded steps: %+v", items)
 	}
-	summary.Earlier.Failed++
+	page.Earlier[0].Failed++
 	st.ApplyMessageList("t", page)
-	if items := st.TurnItemsFor("t"); len(items) != 2 || items[0].Earlier == nil || items[0].Earlier.Failed != 1 {
+	if items := st.TurnItemsFor("t"); len(items) != 1 || len(st.EarlierSteps["t"]) != 1 || st.EarlierSteps["t"][0].Failed != 1 {
 		t.Fatalf("lost changed status: %+v", items)
+	}
+}
+
+type changingRun struct {
+	BaseBackend
+	page protocol.MessageListResult
+}
+
+func (h *changingRun) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	return h.page, nil
+}
+
+func TestHiddenStepDelta(t *testing.T) {
+	hub := &changingRun{}
+	st := NewAppState(hub)
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a", BeforeItemID: "c"}, MessageID: "m", Rows: 2, Calls: 2}
+	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", RunID: "r", ThreadID: "t", Role: protocol.RoleAssistant}}, Earlier: []protocol.EarlierItems{gap}, TurnItems: []protocol.TurnItem{{ID: "c", RunID: "r", ThreadID: "t", MessageID: "m", Phase: protocol.TurnPhaseDone}}}
+	st.ApplyMessageList("t", hub.page)
+	gap.Failed = 1
+	hub.page.Earlier = []protocol.EarlierItems{gap}
+	d := protocol.DeltaEvent{ThreadID: "t", RunID: "r", Kind: protocol.DeltaToolActivity, ToolActivity: &protocol.ToolActivityDelta{ItemID: "b", MessageID: "m", Phase: protocol.TurnPhaseFailed}}
+	st.applyDelta(&d)
+	if len(st.ActiveTurnItems["t"]) != 1 || st.EarlierSteps["t"][0].Failed != 1 {
+		t.Fatal("hidden failure counted twice or stale")
+	}
+	hub.page.TurnItems = append([]protocol.TurnItem{{ID: "b", ThreadID: "t", RunID: "r", MessageID: "m", Phase: protocol.TurnPhaseRunning}}, hub.page.TurnItems...)
+	gap.Rows, gap.Calls, gap.Failed = 1, 1, 0
+	hub.page.Earlier = []protocol.EarlierItems{gap}
+	d.ToolActivity.Phase = protocol.TurnPhaseRunning
+	st.applyDelta(&d)
+	if items := st.ActiveTurnItems["t"]; len(items) != 2 || items[0].ID != "b" || items[0].Phase != protocol.TurnPhaseRunning || st.EarlierSteps["t"][0].Calls != 1 {
+		t.Fatalf("running row missing or double counted: %+v", items)
+	}
+}
+
+func TestEarlierStepDeltaKeepsMessageCursor(t *testing.T) {
+	hub := &changingRun{}
+	st := NewAppState(hub)
+	st.ActiveMessages["t"] = []protocol.Message{{ID: "m0"}, {ID: "m1"}, {ID: "m2"}}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{FirstID: "a", BeforeItemID: "b", BeforeID: "m2", RunID: "r"}, MessageID: "m1", Rows: 1, Calls: 1}
+	st.EarlierSteps["t"] = []protocol.EarlierItems{gap}
+	st.NoteEarlierMessages("t")
+	gap.Failed = 1
+	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1"}}, Earlier: []protocol.EarlierItems{gap}}
+	st.applyDelta(&protocol.DeltaEvent{Kind: protocol.DeltaToolActivity, ThreadID: "t", RunID: "r", ToolActivity: &protocol.ToolActivityDelta{ItemID: "a", Phase: protocol.TurnPhaseFailed}})
+	if !st.HasEarlierMessages("t") || st.EarlierSteps["t"][0].Failed != 1 || len(st.ActiveMessages["t"]) != 3 {
+		t.Fatal("refresh lost the message cursor or left the prefix stale")
 	}
 }

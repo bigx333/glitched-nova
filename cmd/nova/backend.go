@@ -846,15 +846,18 @@ func (b *clientBackend) StopThread(ctx context.Context, p protocol.ThreadStopPar
 
 func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	cli, hubKey, err := b.readyWithHubKey()
-	if p.ItemRange != nil {
-		// This isn't a message snapshot. Neither use nor replace the cached
-		// snapshot and its sequence with an item-only reply.
+	if p.BeforeItems != nil {
+		// Fetch just the preceding steps. The cache advances their cursor
+		// without changing the message snapshot or its sequence.
 		if err != nil {
 			return protocol.MessageListResult{}, err
 		}
 		res, err := cli.MessageList(ctx, p)
 		if err != nil || res == nil {
 			return protocol.MessageListResult{}, err
+		}
+		if len(res.TurnItems) != 0 && res.Messages == nil {
+			b.saveCachedMessagesForHub(hubKey, p, *res)
 		}
 		return *res, nil
 	}

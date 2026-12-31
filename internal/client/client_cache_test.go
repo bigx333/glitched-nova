@@ -335,3 +335,58 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedEarlierSteps(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), ClientCacheFileName)
+	c, err := OpenClientCache(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Close() }()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true}
+	call := func(id string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, ThreadID: "t", RunID: "r", MessageID: "m", Phase: protocol.TurnPhaseDone, Title: "real " + id}
+	}
+	a, b, d := call("a"), call("b"), call("d")
+	var gap, smaller protocol.EarlierItems
+	gap.Add(a)
+	gap.Add(b)
+	gap.BeforeItemID = d.ID
+	smaller.Add(a)
+	smaller.BeforeItemID = b.ID
+	latest := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", RunID: "r", Text: "hello"}}, HighSeq: 27, ActiveRunID: "r", TurnItems: []protocol.TurnItem{d}, Earlier: []protocol.EarlierItems{gap}}
+	save := func(cur *protocol.TurnItemCursor, r protocol.MessageListResult) {
+		t.Helper()
+		params := p
+		params.BeforeItems = cur
+		if err := c.SaveThreadHistory(ctx, "hub", params, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(n, missing int) {
+		t.Helper()
+		page, ok := c.LoadThreadHistory(ctx, "hub", p)
+		if !ok || len(page.TurnItems) != n || len(page.Earlier) != missing || len(page.Messages) != 1 || page.Messages[0].Text != "hello" || page.HighSeq != 27 || page.ActiveRunID != "r" {
+			t.Fatalf("bad copy %+v", page)
+		}
+		for _, it := range page.TurnItems {
+			if it.Title != "real "+it.ID {
+				t.Fatalf("lost row %+v", it)
+			}
+		}
+	}
+	save(nil, latest)
+	check(1, 1)
+	save(&gap.TurnItemCursor, protocol.MessageListResult{TurnItems: []protocol.TurnItem{b}, Earlier: []protocol.EarlierItems{smaller}})
+	save(nil, latest)
+	check(2, 1)
+	save(&smaller.TurnItemCursor, protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
+	save(nil, latest)
+	c.Close()
+	c, err = OpenClientCache(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(3, 0)
+}

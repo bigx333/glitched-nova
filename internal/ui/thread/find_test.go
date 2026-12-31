@@ -465,3 +465,14 @@ func TestFindInAPlanAndTheAnswerToIt(t *testing.T) {
 		p.settle()
 	}
 }
+
+func TestFindWithEarlierSteps(t *testing.T) {
+	p, _ := findChat(t, func(*findBackend) {})
+	p.st.Dispatch(func() {
+		p.st.EarlierSteps["t"] = []protocol.EarlierItems{{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "step"}, Rows: 30, Calls: 30}}
+		p.st.Touch(state.DomainMessages, state.DomainData)
+	})
+	p.find("missing-needle")
+	p.says("No matches in loaded steps")
+	p.says("Only loaded steps were searched.")
+}

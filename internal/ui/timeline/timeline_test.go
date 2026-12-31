@@ -212,3 +212,71 @@ func TestNoticeRow(t *testing.T) {
 		t.Errorf("kind %d, %q, %q", timeline.MessageKind(m), timeline.SummaryTitle(m), timeline.SummaryDetail(m))
 	}
 }
+
+func TestEarlierStepsAcrossPlaces(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveMessages[chat] = []protocol.Message{{ID: "m", RunID: "r", ThreadID: chat, Role: protocol.RoleAssistant, Text: "one two", CreatedAt: start}}
+	call := func(id string, at int) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, RunID: "r", MessageID: "m", ThreadID: chat, Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, CreatedAt: start, Place: &protocol.Place{Text: at}}
+	}
+	var gap protocol.EarlierItems
+	gap.Add(call("a", 0))
+	gap.Add(call("b", 3))
+	gap.BeforeItemID = "c"
+	st.ActiveTurnItems[chat] = []protocol.TurnItem{call("c", 3)}
+	st.EarlierSteps[chat] = []protocol.EarlierItems{gap}
+	var seen int
+	for _, e := range timeline.Rows(st, chat, nil) {
+		if e.Kind != timeline.KindActivityCluster {
+			continue
+		}
+		if len(e.Earlier) > 0 && len(e.Items) > 0 {
+			t.Fatalf("prefix from different places attributed to %s", e.Key)
+		}
+		seen += timeline.Stats(e.Items, e.Earlier...).Total
+	}
+	if seen != 3 {
+		t.Fatalf("got %d calls", seen)
+	}
+}
+
+func TestTodoCountAcrossStepBoundary(t *testing.T) {
+	var items []protocol.TurnItem
+	for i, name := range []string{"TodoWrite", "update_plan", "mcp__nova__tool_call", "TodoWrite", "TodoWrite", "Bash"} {
+		items = append(items, protocol.TurnItem{ID: fmt.Sprint(i), Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: name, InputSummary: `{"name":"todos_set"}`})
+	}
+	items[3].Phase = protocol.TurnPhaseFailed
+	for split := 1; split < len(items); split++ {
+		var gap protocol.EarlierItems
+		for _, it := range items[:split] {
+			gap.Add(it)
+		}
+		gap.BeforeItemID = items[split].ID
+		full, partial := timeline.Stats(items), timeline.Stats(items[split:], gap)
+		if full.Total != 4 || partial.Total != full.Total || partial.Failed != 1 {
+			t.Fatalf("split %d: partial %+v, loaded %+v", split, partial, full)
+		}
+	}
+}
+
+func TestChildOfHiddenStepIsNotATopLevelFailure(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveMessages[chat] = []protocol.Message{{ID: "m", RunID: "r", ThreadID: chat, Role: protocol.RoleAssistant, Text: "Done"}}
+	parent := protocol.TurnItem{ID: "agent", MessageID: "m", ThreadID: chat, RunID: "r", Kind: protocol.TurnItemSubagent, Phase: protocol.TurnPhaseDone}
+	child := protocol.TurnItem{ID: "child", MessageID: "m", ThreadID: chat, RunID: "r", ParentID: parent.ID, Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed}
+	var gap protocol.EarlierItems
+	gap.Add(parent)
+	gap.BeforeItemID = child.ID
+	st.EarlierSteps[chat] = []protocol.EarlierItems{gap}
+	st.ActiveTurnItems[chat] = []protocol.TurnItem{child}
+	for _, e := range timeline.Build(st, chat, nil) {
+		if e.Kind == timeline.KindActivityCluster && len(e.Items) != 0 {
+			t.Fatal("child shown on its own while parent is hidden")
+		}
+	}
+	st.EarlierSteps[chat] = nil
+	st.ActiveTurnItems[chat] = []protocol.TurnItem{parent, child}
+	if work := timeline.Work(st.TurnItemsFor(chat), parent.ID); len(work) != 1 || work[0].ID != "child" {
+		t.Fatal("lost the child transcript")
+	}
+}

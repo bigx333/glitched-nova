@@ -516,6 +516,17 @@ func TestLongRunOnOlderMachine(t *testing.T) {
 		case protocol.MethodThreadGet:
 			return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}, nil
 		case protocol.MethodMessageList:
+			p, err := decodeParams[protocol.MessageListParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+			if p.BeforeID == "m" && p.Limit == 1 {
+				before := protocol.MessageListResult{Messages: []protocol.Message{{ID: "past", ThreadID: "far", RunID: "past-run", Role: protocol.RoleAssistant, Text: "Earlier"}}, HighSeq: 1}
+				for i := range 300 {
+					before.TurnItems = append(before.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("old%d", i), ThreadID: "far", RunID: "past-run", MessageID: "past", Ordinal: i, Phase: protocol.TurnPhaseDone})
+				}
+				return before, nil
+			}
 			return whole, nil
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -526,17 +537,29 @@ func TestLongRunOnOlderMachine(t *testing.T) {
 	}
 	p := protocol.MessageListParams{ThreadID: "far", Limit: 200, PageTurnItems: true}
 	first, err := cli.MessageList(ctx, p)
-	if err != nil || len(first.TurnItems) == 0 || len(first.TurnItems) >= 300 || first.TurnItems[0].Earlier == nil {
+	if err != nil || len(first.TurnItems) == 0 || len(first.TurnItems) >= 300 || len(first.Earlier) != 1 {
 		t.Fatalf("expected a partial run, err=%v", err)
 	}
-	p.ItemRange = &first.TurnItems[0].Earlier.TurnItemRange
+	p.BeforeItems = &first.Earlier[0].TurnItemCursor
 	older, err := cli.MessageList(ctx, p)
-	if err != nil || len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].ID != p.ItemRange.LastID {
+	if err != nil || len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].Ordinal != first.TurnItems[0].Ordinal-1 {
 		t.Fatalf("bad tool-only page, err=%v", err)
 	}
-	p.ItemRange, p.PageTurnItems, p.CacheOnly = nil, false, true
+	p.BeforeItems, p.PageTurnItems, p.CacheOnly = nil, false, true
 	old, err := cli.MessageList(ctx, p)
-	if err != nil || len(old.Messages) != 1 || len(old.TurnItems) != 300 || old.TurnItems[0].Earlier != nil {
+	if err != nil || len(old.Messages) != 1 || len(old.TurnItems) != 300 || len(old.Earlier) != 0 {
 		t.Fatalf("old app lost the complete copy, err=%v", err)
+	}
+
+	// This machine ignores BeforeItems. Unless the hub also sends the
+	// original message position, it returns the unrelated newest run.
+	p = protocol.MessageListParams{ThreadID: "far", BeforeID: "m", Limit: 1, PageTurnItems: true}
+	past, err := cli.MessageList(ctx, p)
+	if err != nil || len(past.Earlier) != 1 {
+		t.Fatalf("earlier message: %+v, %v", past, err)
+	}
+	next, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: "far", BeforeItems: &past.Earlier[0].TurnItemCursor})
+	if err != nil || !past.Earlier[0].AdvancedBy(*next) || next.TurnItems[0].RunID != "past-run" {
+		t.Fatalf("older peer lost the position: %+v, %v", next, err)
 	}
 }

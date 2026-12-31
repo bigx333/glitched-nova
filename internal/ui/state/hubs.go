@@ -213,6 +213,8 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.earlierThan = nil
 	s.afterCopy = nil
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
+	s.EarlierSteps = make(map[string][]protocol.EarlierItems)
+	s.refreshingSteps = nil
 	s.ActiveRequests = make(map[string][]protocol.RuntimeRequest)
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)

@@ -242,6 +242,8 @@ func (f *Find) Status() string {
 		return strconv.Itoa(m.total) + " matches"
 	case f.Loading():
 		return ""
+	case len(f.st.EarlierSteps[f.Thread]) > 0:
+		return "No matches in loaded steps"
 	}
 	return "No matches"
 }
@@ -252,6 +254,9 @@ func (f *Find) Note() string {
 		return "Searching earlier messages…"
 	}
 	if f.searches() {
+		if f.failed.Get() == "" && len(f.st.EarlierSteps[f.Thread]) > 0 {
+			return "Only loaded steps were searched."
+		}
 		return f.failed.Get()
 	}
 	return ""
@@ -532,9 +537,6 @@ func (f *Find) find(query string) *findMatches {
 	items := f.st.TurnItemsFor(f.Thread)
 	var addCall func(e timeline.Entry, it protocol.TurnItem)
 	addCall = func(e timeline.Entry, it protocol.TurnItem) {
-		if it.Earlier != nil {
-			return
-		}
 		view := toolview.Of(it, ToolInput(f.st, f.Thread, it.ID), f.Names)
 		// The title is of what the hub gave with the call, as in its row.
 		title := toolview.Of(it, "", f.Names).Title

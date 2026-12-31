@@ -76,7 +76,9 @@ func runOf(e Entry, msgs []protocol.Message) string {
 		return ""
 	case e.MessageIdx >= 0 && e.MessageIdx < len(msgs):
 		return msgs[e.MessageIdx].RunID
-	case e.Kind == KindActivityCluster:
+	case e.Kind == KindActivityCluster && len(e.Earlier) > 0:
+		return e.Earlier[0].RunID
+	case e.Kind == KindActivityCluster && len(e.Items) > 0:
 		return e.Items[0].RunID
 	}
 	return ""
@@ -93,7 +95,7 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 	}
 	for _, e := range entries {
 		for _, it := range e.Items {
-			if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning || it.Earlier != nil && it.Earlier.Running > 0 {
+			if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
 				runs[it.RunID] = true
 			}
 		}
@@ -177,6 +179,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 	}
 	first, lastCard := -1, -1
 	var calls []protocol.TurnItem
+	var earlier []protocol.EarlierItems
 	var cards []int
 	var files []string
 	for i, e := range turn {
@@ -196,13 +199,14 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 		}
 		if e.Kind == KindActivityCluster {
 			calls = append(calls, e.Items...)
+			earlier = append(earlier, e.Earlier...)
 		}
 	}
 	if first < 0 {
 		return nil
 	}
 
-	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
+	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Earlier: earlier, Title: "Worked for " + FormatElapsed(span.took())}
 	out := make([]Entry, 0, len(turn)+2)
 	for i, e := range turn {
 		if i == first {
@@ -221,7 +225,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 
 // TurnWork says what the calls of a KindTurn did, and how many of them failed.
 func TurnWork(e Entry) (what, short string) {
-	s := Stats(e.Items)
+	s := Stats(e.Items, e.Earlier...)
 	what, short = s.What, s.Short
 	if s.Failed > 0 {
 		failed := fmt.Sprintf(" · %d failed", s.Failed)

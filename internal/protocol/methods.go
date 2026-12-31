@@ -1079,9 +1079,9 @@ type MessageListParams struct {
 	// doesn't ask for it expects those of the whole thread with every page.
 	ItemsByPage bool `json:"itemsByPage,omitempty"`
 	// PageTurnItems opts into summaries of older calls within a message page.
-	// ItemRange asks for just the next slice of one such summary.
-	PageTurnItems bool           `json:"pageTurnItems,omitempty"`
-	ItemRange     *TurnItemRange `json:"itemRange,omitempty"`
+	// BeforeItems asks for the preceding steps of a single run on that page.
+	PageTurnItems bool            `json:"pageTurnItems,omitempty"`
+	BeforeItems   *TurnItemCursor `json:"beforeItems,omitempty"`
 	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
 	AllTurnItems bool `json:"-"`
 }
@@ -1089,6 +1089,7 @@ type MessageListParams struct {
 type MessageListResult struct {
 	Messages  []Message        `json:"messages"`
 	TurnItems []TurnItem       `json:"turnItems,omitempty"`
+	Earlier   []EarlierItems   `json:"earlier,omitempty"`
 	Requests  []RuntimeRequest `json:"requests,omitempty"`
 	Queue     []QueuedMessage  `json:"queue,omitempty"`
 	// ReplyActions holds every reply action of the thread, including ones

@@ -637,11 +637,10 @@ func TestLoadEarlierSteps(t *testing.T) {
 	a := toolItem("a", "run-live", now, protocol.TurnPhaseFailed)
 	b := toolItem("b", "run-live", now, protocol.TurnPhaseDone)
 	c := toolItem("c", "run-live", now, protocol.TurnPhaseRunning)
-	gap := protocol.TurnItem{ID: a.ID, ThreadID: toolsThread, RunID: a.RunID, CreatedAt: now, Earlier: &protocol.EarlierItems{
-		TurnItemRange: protocol.TurnItemRange{FirstID: a.ID, LastID: b.ID}, Rows: 2, Calls: 2, Failed: 1,
-	}}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: a.RunID, FirstID: a.ID, BeforeItemID: c.ID}, MessageID: c.MessageID, Rows: 2, Calls: 2, Failed: 1}
 	changeChat(st, tt, func() {
-		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{gap, c}
+		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{c}
+		st.EarlierSteps[toolsThread] = []protocol.EarlierItems{gap}
 		st.Backend = hubAnswer{res: protocol.MessageListResult{TurnItems: []protocol.TurnItem{a, b}}}
 	})
 	tapByLabel(t, tt, "3 tool calls · 1 failed · 1 running")

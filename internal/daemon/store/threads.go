@@ -2759,14 +2759,8 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 	if p.ThreadID == "" {
 		return protocol.MessageListResult{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
-	if p.ItemRange != nil {
-		var page protocol.MessageListResult
-		err := s.withReader(ctx, func(reader *sqlite.DB) error {
-			items, err := earlierTurnItemsConn(ctx, reader, p.ThreadID, *p.ItemRange)
-			page.TurnItems = items
-			return err
-		})
-		return page, err
+	if c := p.BeforeItems; c != nil {
+		p.BeforeID, p.Limit, p.SinceSeq, p.PageTurnItems = c.BeforeID, c.Limit, 0, true
 	}
 	limit := p.Limit
 	if limit <= 0 {
@@ -2891,12 +2885,6 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if turnItems, err = shownTurnItemsConn(ctx, reader, p.ThreadID, turnItems); err != nil {
 			return err
 		}
-		if p.PageTurnItems {
-			turnItems, err = pageTurnItemsConn(ctx, reader, p.ThreadID, turnItems, false)
-			if err != nil {
-				return err
-			}
-		}
 		var lastRun *protocol.Run
 		if !hasBefore {
 			rows, err := reader.Query(ctx, `SELECT `+runColumns+` FROM runs WHERE thread_id = ? AND completed_at IS NOT NULL ORDER BY ordinal DESC LIMIT 1`, p.ThreadID)
@@ -2934,9 +2922,12 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			HighSeq:      globalMaxSeq,
 			LastRun:      lastRun,
 		}
+		if p.PageTurnItems {
+			return pageTurnItems(ctx, reader, &res, p)
+		}
 		return nil
 	})
-	if err == nil {
+	if err == nil && p.BeforeItems == nil {
 		s.separateBlocks(ctx, p.ThreadID, res.Messages)
 	}
 	return res, err
@@ -3179,7 +3170,15 @@ func listTurnItemsForPageConn(
 		if !paged {
 			return listTurnItemsConn(ctx, db, threadID, "")
 		}
-		return turnItemHeaders(ctx, db, threadID, "")
+		rows, err := db.Query(ctx, `SELECT `+cols+` FROM turn_items WHERE thread_id = ? ORDER BY created_at, ordinal, id`, threadID)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]protocol.TurnItem, len(rows.Values))
+		for i, row := range rows.Values {
+			items[i] = scanTurnItem(row)
+		}
+		return items, nil
 	}
 
 	msgIDs := make([]string, 0, len(messages))
@@ -3249,8 +3248,12 @@ func listTurnItemsForPageConn(
 
 	if !hasBefore {
 		if activeRunID != "" {
+			scope := ""
+			if paged {
+				scope = " AND message_id = ''"
+			}
 			activeRows, err := db.Query(ctx, `SELECT `+cols+`
-				FROM turn_items WHERE thread_id = ? AND run_id = ?`, threadID, activeRunID)
+				FROM turn_items WHERE thread_id = ? AND run_id = ?`+scope, threadID, activeRunID)
 			if err != nil {
 				return nil, err
 			}
