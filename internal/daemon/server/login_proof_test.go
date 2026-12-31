@@ -36,7 +36,7 @@ func TestARedialSendsNoLoginToWhoeverSaysNovadsID(t *testing.T) {
 		t.Run(does, func(t *testing.T) {
 			h := newTokenHub(t)
 			var earlier atomic.Pointer[[]byte]
-			behind := h.box.proxy.Config.Handler
+			behind := *h.box.handler.Load()
 			record := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rec := httptest.NewRecorder()
 				behind.ServeHTTP(rec, r)
@@ -45,13 +45,13 @@ func TestARedialSendsNoLoginToWhoeverSaysNovadsID(t *testing.T) {
 				w.WriteHeader(rec.Code)
 				_, _ = w.Write(body)
 			})
-			h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == lifecycle.LoginProofPath && h.box.other.Load() == nil {
 					record(w, r)
 					return
 				}
 				behind.ServeHTTP(w, r)
-			})
+			}))
 			if err := h.reconnect(); err != nil {
 				t.Fatal(err)
 			}
@@ -134,6 +134,16 @@ func TestAnOldNovadKeepsWorking(t *testing.T) {
 	}
 }
 
+// cutOff ends the hub's connection. It also connects by itself, so nothing answers
+// it until the test serves what this returns.
+func (h *tokenHub) cutOff() http.Handler {
+	h.t.Helper()
+	behind := *h.box.handler.Load()
+	h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	h.disconnect()
+	return behind
+}
+
 // The hub asks about both tokens, and sends only the one that novad has.
 func TestAPendingTokenIsNotSentAround(t *testing.T) {
 	const next = "made-up-next-token"
@@ -144,7 +154,7 @@ func TestAPendingTokenIsNotSentAround(t *testing.T) {
 	} {
 		t.Run(has, func(t *testing.T) {
 			h := newTokenHub(t)
-			h.disconnect()
+			behind := h.cutOff()
 			if want.Token == "" {
 				want.Token = h.old
 			}
@@ -152,13 +162,12 @@ func TestAPendingTokenIsNotSentAround(t *testing.T) {
 			token := map[string]string{"the old one": h.old, "the new one": next, "another one": "made-up-other-token"}[has]
 			h.box.setToken(token)
 			var others atomic.Int32
-			behind := h.box.proxy.Config.Handler
-			h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if login := r.Header.Get("Authorization"); login != "" && login != "Bearer "+token {
 					others.Add(1)
 				}
 				behind.ServeHTTP(w, r)
-			})
+			}))
 			_, err := h.cli.HostConnect(t.Context(), h.hostID)
 			if (err != nil) != (has == "another one") || h.saved() != want || others.Load() != 0 {
 				t.Errorf("%v, %d other logins, or the wrong tokens are saved", err, others.Load())
@@ -171,13 +180,12 @@ func TestAPendingTokenIsNotSentAround(t *testing.T) {
 // permission for that and the login, so no proof can either.
 func TestAnOldNovadGetsNoLoginAfterAProof(t *testing.T) {
 	h := newTokenHub(t)
-	h.disconnect()
+	behind := h.cutOff()
 	h.box.old.Store(true)
 	h.save(savedToken{Token: h.old, Next: "made-up-next-token"})
 	proven, _ := json.Marshal(map[string]any{h.hostID: map[string]any{"token": h.old, "next": "made-up-next-token", "proves": true}})
 	var asked, logins, late atomic.Int32
-	behind := h.box.proxy.Config.Handler
-	h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == lifecycle.LoginProofPath && logins.Load() == 0 && asked.Add(1) > 1 {
 			h.write(proven) // Another connection had a proof.
 		} else if r.Header.Get("Authorization") != "" {
@@ -187,7 +195,7 @@ func TestAnOldNovadGetsNoLoginAfterAProof(t *testing.T) {
 			}
 		}
 		behind.ServeHTTP(w, r)
-	})
+	}))
 	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || asked.Load() != 1 || late.Load() != 0 {
 		t.Errorf("%v, asked %d times, %d logins after a proof", err, asked.Load(), late.Load())
 	}
@@ -197,14 +205,13 @@ func TestAnOldNovadGetsNoLoginAfterAProof(t *testing.T) {
 // refused the first one, another login is saved.
 func TestAnOldNovadGetsNoLoginThatIsSavedLater(t *testing.T) {
 	h := newTokenHub(t)
-	h.disconnect()
+	behind := h.cutOff()
 	h.box.old.Store(true)
 	const next, newer = "made-up-next-token", "made-up-newer-token"
 	h.box.setToken(next)
 	h.save(savedToken{Token: h.old, Next: next})
 	var logins, others atomic.Int32
-	behind := h.box.proxy.Config.Handler
-	h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if login := r.Header.Get("Authorization"); login != "" {
 			logins.Add(1)
 			if login != "Bearer "+h.old {
@@ -213,10 +220,45 @@ func TestAnOldNovadGetsNoLoginThatIsSavedLater(t *testing.T) {
 			h.save(savedToken{Token: newer, Next: newer})
 		}
 		behind.ServeHTTP(w, r)
-	})
+	}))
 	_, err := h.cli.HostConnect(t.Context(), h.hostID)
 	if err == nil || logins.Load() != 1 || others.Load() != 0 || h.saved() != (savedToken{Token: newer, Next: newer}) {
 		t.Errorf("%v, %d logins, %d of them later ones, or the wrong ones are saved", err, logins.Load(), others.Load())
+	}
+}
+
+// The user changes only the address, while an old novad's answer about the first of two
+// tokens is on its way. Whatever that says, no other login goes to the old address.
+func TestAnOldNovadGetsNoLoginAfterAMove(t *testing.T) {
+	const next = "made-up-next-token"
+	for name, has := range map[string]string{"it refuses the first one": next, "it takes the first one": "", "it takes the second one": next} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			behind := h.cutOff()
+			h.box.old.Store(true)
+			if has != "" {
+				h.box.setToken(has)
+			}
+			before := savedToken{Token: h.old, Next: next}
+			h.save(before)
+			moveAt := int32(1)
+			if name == "it takes the second one" {
+				moveAt = 2
+			}
+			var logins atomic.Int32
+			h.box.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" && logins.Add(1) == moveAt {
+					elsewhere := "http://elsewhere.invalid"
+					if _, err := h.cli.HostUpdate(r.Context(), protocol.HostUpdateParams{ID: h.hostID, HTTPURL: &elsewhere}); err != nil {
+						t.Error(err)
+					}
+				}
+				behind.ServeHTTP(w, r)
+			}))
+			if _, err := h.cli.HostConnect(t.Context(), h.hostID); err == nil || logins.Load() != moveAt || h.saved() != before {
+				t.Errorf("%v, %d logins, want %d, or other ones are saved", err, logins.Load(), moveAt)
+			}
+		})
 	}
 }
 

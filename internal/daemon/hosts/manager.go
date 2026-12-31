@@ -98,9 +98,9 @@ type Config struct {
 	Logins      func(hostID string) (saved, next string, proves bool, err error)
 	LoginProven func(hostID, token string) error
 	// SettleToken returns which of saved and next a novad takes that is too old for a
-	// proof. It sends one only while they are still the logins of that host, else it
-	// fails with ErrHostChanged, and with ErrNotProven if the host has given a proof.
-	SettleToken func(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string) (string, error)
+	// proof. It runs still right before it sends one, and once more to note the answer
+	// in then, under the lock of the host's record. An error of still ends it.
+	SettleToken func(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string, still func(then func() error) error) (string, error)
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
 	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
@@ -1462,40 +1462,47 @@ func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.B
 }
 
 // oldNovadsLogin is the login for a novad that is too old for a proof: saved or next,
-// which are from before the hub asked at this address. What is saved by now only says
-// whether that may go, in one look at the login and the address: there can be a proof
-// since, or both can be for another machine.
-func (m *Manager) oldNovadsLogin(ctx context.Context, host, record protocol.Host, at protocol.BootstrapConfig, saved, next string, typed, ask bool) (string, error) {
+// which are from before the hub asked at this address. still is the only thing that
+// lets one out: the record is what this dial began with, and there is no proof since.
+func (m *Manager) oldNovadsLogin(ctx context.Context, host, record protocol.Host, at protocol.BootstrapConfig, saved, next string, typed, ask bool) (_ string, err error) {
 	if host.ID == "" {
 		return saved, nil
 	}
-	_, err := m.tryChangeHost(ctx, host.ID, func(now *protocol.Host) (func() error, error) {
-		savedNow, nextNow, proves, err := m.logins(*now)
-		switch {
-		case err != nil:
-			return nil, err
-		case proves:
-			return nil, ErrNotProven
-		case !typed && (savedNow != saved || nextNow != next || !sameWay(*now, record)),
-			host.Transport == protocol.HostTransportSSH && !m.sshTunnels.leadsTo(at.HTTPURL, *host.SSH):
-			return nil, ErrHostChanged
+	still := func(then func() error) error {
+		_, err := m.tryChangeHost(ctx, host.ID, func(now *protocol.Host) (func() error, error) {
+			savedNow, nextNow, proves, err := m.logins(*now)
+			switch {
+			case err != nil:
+				return nil, err
+			case proves:
+				return nil, ErrNotProven
+			case !typed && (savedNow != saved || nextNow != next || !sameWay(*now, record)),
+				host.Transport == protocol.HostTransportSSH && !m.sshTunnels.leadsTo(at.HTTPURL, *host.SSH):
+				return nil, ErrHostChanged
+			}
+			if then != nil {
+				err = then()
+			}
+			return nil, cmp.Or(err, errOnlyLooked)
+		})
+		if errors.Is(err, errOnlyLooked) {
+			return nil
 		}
-		return nil, errOnlyLooked
-	})
-	if errors.Is(err, errOnlyLooked) {
-		err = nil
-		if !typed && (ask || next != "") && m.cfg.SettleToken != nil {
-			at.Token = ""
-			saved, err = m.cfg.SettleToken(ctx, host.ID, at, saved, next)
-		}
+		return err
+	}
+	token := saved
+	if !typed && (ask || next != "") && m.cfg.SettleToken != nil {
+		token, err = m.cfg.SettleToken(ctx, host.ID, at, saved, next, still)
+	} else {
+		err = still(nil)
 	}
 	if errors.Is(err, ErrNotProven) {
-		return "", notProven(host)
+		err = notProven(host)
 	}
 	if err != nil {
 		return "", err
 	}
-	return saved, nil
+	return token, nil
 }
 
 // sameWay reports whether two records of a host lead to the same machine.

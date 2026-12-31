@@ -36,6 +36,7 @@ type tokenBox struct {
 	proxy *httptest.Server
 	fail  atomic.Value // The proxy answers requests with this login with 502.
 
+	handler      atomic.Pointer[http.Handler] // What the proxy does, see serve.
 	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
 	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
 	beforeDial   atomic.Pointer[func()] // Runs once, while the hub connects.
@@ -55,9 +56,12 @@ type tokenBox struct {
 	launch   func(run func()) // Replaces the launch of novad, if set.
 }
 
+// serve changes what the proxy does, also while requests come in.
+func (b *tokenBox) serve(h http.Handler) { b.handler.Store(&h) }
+
 func newTokenBox(t *testing.T) *tokenBox {
 	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir()}
-	b.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	b.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
@@ -110,6 +114,7 @@ func newTokenBox(t *testing.T) *tokenBox {
 			(*after)()
 		}
 	}))
+	b.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*b.handler.Load()).ServeHTTP(w, r) }))
 	t.Cleanup(b.proxy.Close)
 	t.Cleanup(b.stop)
 	return b

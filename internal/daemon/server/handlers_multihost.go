@@ -310,28 +310,19 @@ func (hs *hostSecretStore) logins(hostID string) (saved, next string, proves boo
 // settleSandboxToken finds out which of a host's tokens an old novad takes, and
 // returns that. The old one first: a late start can replace it with the next one, but
 // not back.
-func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string) (string, error) {
+func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string, still func(func() error) error) (string, error) {
 	ep := sandbox.EndpointInfo{HTTPURL: at.HTTPURL, Headers: at.ExtraHeaders, TokenHeader: at.TokenHeader}
 	for _, token := range []string{saved, next} {
-		// Right before the token goes out, with no question in between: a proof that
-		// came since novad said it is old ends the old way, and so does a new login,
-		// which can be for another address.
-		savedNow, nextNow, proves, err := s.hostSecrets.logins(hostID)
-		if err == nil && proves {
-			err = hosts.ErrNotProven
-		} else if err == nil && (savedNow != saved || nextNow != next) {
-			err = hosts.ErrHostChanged
-		}
-		if err != nil {
-			return "", err
-		}
 		if token == "" {
 			continue // Asking without a login says nothing about the other token.
+		}
+		if err := still(nil); err != nil {
+			return "", err
 		}
 		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil {
 			return "", err
 		} else if accepted {
-			return token, s.hostSecrets.accepted(hostID, token, hosts.OldNovad)
+			return token, still(func() error { return s.hostSecrets.accepted(hostID, token, hosts.OldNovad) })
 		}
 	}
 	return "", hosts.ErrTokenRefused
