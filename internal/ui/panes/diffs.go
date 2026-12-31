@@ -370,7 +370,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		ds.ask.Set(diffAsk{name: req.File})
 		ds.selectedPath.Set("")
 		ds.Outdate() // Only the hub's next answer says which file that is now.
-		if !st.ThreadBoatStatus(threadID).DeferReads {
+		if !st.ThreadSandboxStatus(threadID).DeferReads {
 			ds.Load(st, m.runCall(c, st), threadID)
 		}
 	})
@@ -382,7 +382,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 	ui.Watch(func() diffsLoadKey {
 		rev := st.Track(state.DomainThreads, state.DomainData)
 		return diffsLoadKey{
-			deferred: st != nil && st.ThreadBoatStatus(threadID).DeferReads,
+			deferred: st != nil && st.ThreadSandboxStatus(threadID).DeferReads,
 			rev:      rev,
 		}
 	}, func(cur, prev diffsLoadKey) {
@@ -961,17 +961,18 @@ func renderDiffsMissing(m *Manager, st *state.AppState, ds *diffsPaneState, fail
 	c := ui.Current()
 	type wait struct {
 		loading bool
-		machine state.BoatStatus
+		machine state.MachineStatus
 	}
 	ui.DynamicOn(func() wait {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return wait{ds.Loading.Get(), st.ThreadBoatStatus(threadID)}
+		return wait{ds.Loading.Get(), st.ThreadSandboxStatus(threadID)}
 	}, func(w wait) {
 		switch {
 		case w.loading:
 			renderDiffsLoading()
 		case w.machine.DeferReads: // It is loaded once the machine is there.
-			theme.EmptyState(w.machine.Icon(), w.machine.Label, w.machine.Detail, nil)
+			host := resolveThreadHostID(st, threadID)
+			theme.EmptyState(w.machine.Icon(), w.machine.Label, w.machine.Detail, paneWakeAction(st, host, key, w.machine))
 		default:
 			theme.EmptyState("doc.on.doc", failed, body, func() {
 				paneButton("diff-missing-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {

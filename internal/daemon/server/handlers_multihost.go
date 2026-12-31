@@ -1462,6 +1462,14 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if surface == "" {
 			surface = "desktop"
 		}
+		adapter, err := s.sandboxes.Adapter(providerID)
+		if err != nil {
+			return nil, err
+		}
+		caps := adapter.Info().Capabilities
+		if !(surface == "desktop" && caps.SupportsDesktopURL || surface == "browser" && caps.SupportsBrowserURL) {
+			return nil, fmt.Errorf("%w: %s does not support %s streams", sandbox.ErrNotSupported, providerID, surface)
+		}
 		if strings.EqualFold(strings.TrimSpace(existing.State), sandbox.StateStopped) {
 			var hostMeta *protocol.HostSandboxMeta
 			if existing.HostID != "" {
@@ -3709,7 +3717,7 @@ func (s *Server) resolveProjectHost(ctx context.Context, projectID string) strin
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3737,7 +3745,7 @@ func (s *Server) resolveTerminalHost(ctx context.Context, terminalID string) str
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3762,7 +3770,7 @@ func (s *Server) resolveWorktreeHost(ctx context.Context, worktreeID string) str
 		return ""
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3789,7 +3797,7 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}

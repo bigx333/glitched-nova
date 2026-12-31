@@ -280,7 +280,7 @@ func (s *Changes) request(st *state.AppState, threadID string) changesRequest {
 
 // Load asks for the changes of Scope and TurnIdx.
 func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
-	if s.Loading.Peek() {
+	if s.Loading.Peek() || st.ThreadSandboxStatus(threadID).DeferReads {
 		return
 	}
 	s.Loading.Set(true)
@@ -296,7 +296,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		return hub.Call(ctx, protocol.MethodGitDiff, req.GitDiffParams, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)
-		asleep := st.ThreadBoatStatus(threadID).DeferReads
+		asleep := st.ThreadSandboxStatus(threadID).DeferReads
 		if now := s.request(st, threadID); now != req {
 			s.Loaded.Set(false)
 			// It is read again when its hub is back, or its machine awake.
@@ -308,8 +308,8 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		if err != nil {
 			if !asleep {
 				s.Loaded.Set(true)
+				s.Err.Set(err.Error())
 			}
-			s.Err.Set(err.Error())
 			return
 		}
 		s.Loaded.Set(true)
@@ -361,7 +361,7 @@ func (s *Changes) FollowUncommitted(st *state.AppState, run state.RunCall, threa
 		case now == was || now == s.counted || s.Scope != protocol.DiffScopeUncommitted:
 		case s.Loading.Peek():
 			s.outdated++ // The answer on its way can be from before the change.
-		case s.Loaded.Peek() && !st.ThreadBoatStatus(threadID).DeferReads:
+		case s.Loaded.Peek() && !st.ThreadSandboxStatus(threadID).DeferReads:
 			s.Load(st, run, threadID)
 		}
 	})
