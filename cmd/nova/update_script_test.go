@@ -67,7 +67,7 @@ if [[ "\$1" == daemon ]]; then
   [[ $kind == exits ]] && exit 1
   [[ $kind == crashes && ! -e "$TEST_DATA/crashed" ]] && {
     touch "$TEST_DATA/crashed"
-    echo "{\"buildId\":\"\$(source scripts/build-fingerprint.sh; nova_exec_build_id "\$0")\"}" >"$TEST_DATA/daemon.json"
+    echo "novad listening on x (pid=\$\$)"
     exit 1
   }
   [[ $kind == crashes ]] && exec "$TEST_NOVAD" "\$@"
@@ -343,7 +343,7 @@ func testGoesBack(t *testing.T, novad string) {
 			u.env = append(u.env, "NOVA_UPDATE_WAIT=5")
 			out, err := u.update()
 			// Once a hub of the new version was ready, its work stays.
-			if want := map[string]string{"loses": "Another hub has started", "crashes": "at the second try"}[kind]; want != "" {
+			if want := map[string]string{"loses": "Another hub has started", "crashes": "Nova now runs"}[kind]; want != "" {
 				if (err == nil) != (kind == "crashes") || !strings.Contains(lastLine(out), want) {
 					t.Fatalf("update: %v\n%s", err, out)
 				}
@@ -396,7 +396,6 @@ func testChangesNothing(t *testing.T, novad string) {
 		"an unknown version": {func(u *updateTest) {}, []string{"nope"}, `there is no version "nope"`},
 		"no release yet": {func(u *updateTest) {
 			u.git(u.origin, "branch", "-D", "stable")
-			u.git(u.clone, "update-ref", "-d", "refs/remotes/origin/stable")
 		}, nil, "there is no released version yet"},
 		"a commit without a branch": {func(u *updateTest) {
 			u.git(u.clone, "checkout", "-q", "--detach")

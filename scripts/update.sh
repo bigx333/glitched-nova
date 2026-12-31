@@ -78,13 +78,12 @@ database_in_use() {
 
 # read_options finds out how the hub was started, or fails.
 read_options() {
-  local pid="$1" line app="${BIN} daemon --data-dir ${DATA} --port "
+  local pid="$1" line port=28480
+  case "${DIR_OPTS[*]-}" in *--data-dir*) port=0 ;; --dev) port=28481 ;; esac
   if [[ -n "${pid}" && "$(head -n 1 "${DATA}/start-options" 2>/dev/null)" != "${pid}" ]]; then
     # The app starts a hub without options.
-    case "$(ps -ww -o command= -p "${pid}")" in
-      "${app}0"|"${app}28480"|"${app}28481") return 0 ;;
-      *) return 1 ;;
-    esac
+    [[ "$(ps -ww -o command= -p "${pid}")" == "${BIN} daemon --data-dir ${DATA} --port ${port}" ]]
+    return
   fi
   [[ -f "${DATA}/start-options" ]] || return 1
   while IFS= read -r line; do OPTIONS+=("${line}"); done < <(tail -n +2 "${DATA}/start-options")
@@ -105,12 +104,12 @@ check_space() {
 # starts a hub by itself when its own disappears, and without --remote. One that
 # start.sh hasn't opened has a "?", unless it clearly has another folder.
 app_pids() {
-  ps -axww -o pid=,command= | BIN="${BIN}" OPTS="${DIR_OPTS[*]+ ${DIR_OPTS[*]}}" awk '
+  ps -axww -o pid=,command= | BIN="${BIN}" DATA="${DATA}" OPTS="${DIR_OPTS[*]+ ${DIR_OPTS[*]}}" awk '
     { pid = $1; sub(/^ *[0-9]+ /, "") }
     index($0, ENVIRON["BIN"]) != 1 { next }
     { opts = substr($0, length(ENVIRON["BIN"]) + 1) }
     opts == ENVIRON["OPTS"] { print pid; next }
-    opts ~ /^ -/ && opts !~ /^( --dev)?( --data-dir \/.*)?$/ { print "?" pid }'
+    opts ~ /^ -/ && (opts !~ /^( --dev)?( --data-dir \/.*)?$/ || index(opts " ", " --data-dir " ENVIRON["DATA"] " ")) { print "?" pid }'
 }
 
 quit_app() {
@@ -166,15 +165,20 @@ checkout_old() { git -C "${REPO}" checkout -q --no-overwrite-ignore "${OLD_REF}"
 # quoted is the folder's options and $@, for the user to paste.
 quoted() { printf ' %q' ${DIR_OPTS[@]+"${DIR_OPTS[@]}"} "$@" | sed "s/ ''\$//"; }
 
-# go_back ends with a running hub, whatever failed.
+# go_back ends with a running hub, whatever failed. $2 is start.sh's exit code. It
+# returns 0 if the new version runs after all.
 go_back() {
   local why="$1" i note=""
+  if [[ "${2:-0}" -eq 4 ]]; then
+    info "Update failed: the new hub hangs and can't be ended, so nothing was put back. Restart this Mac, then run ./scripts/start.sh$(quoted ${OPTIONS[@]+"${OPTIONS[@]}"}). The database from before is in ${BACKUP}."
+    return 1
+  fi
   if [[ "${SWAPPED}" -eq 1 ]]; then
-    # novad writes daemon.json when it gets ready. Then the database can have new
-    # work, also if it has ended since.
-    if ! nova status >/dev/null 2>&1 && grep -q "\"$(nova_exec_build_id "${BIN}")\"" "${DATA}/daemon.json" 2>/dev/null && start_hub; then
-      info "Nova now runs $(describe HEAD), at the second try."
-      return 0
+    # Once it was ready, the database can have new work.
+    if [[ "${2:-0}" -eq 3 ]]; then
+      info "The new hub ended. Starting it again..."
+      start_hub && return 0
+      [[ "$?" -ne 4 ]] || { go_back "${why}" 4; return; }
     fi
     if nova status >/dev/null 2>&1; then
       # An app that was opened meanwhile, say, has started it.
@@ -221,12 +225,12 @@ replace() {
   copy_database || { go_back "the database couldn't be copied"; return; }
   SWAPPED=1
   mv "${APP}" "${OLD_APP}" && mv "${NEXT_APP}" "${APP}" || { go_back "the new app couldn't be put in place"; return; }
-  start_hub || { go_back "the new version didn't start"; return; }
+  start_hub || go_back "the new version didn't start" "$?" || return
   # It was ready, so from here on the database can have new work in it.
 
-  # Two copies stay.
+  # Two copies stay, and each with a "failed" one, which may have work in it.
   find "${DATA}/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed "s|.*/||" | grep -E '^[0-9]{8}T[0-9]{6}Z-' | sort -r | tail -n +3 | while IFS= read -r old; do
-    rm -rf -- "${DATA}/backups/${old}"
+    [[ -d "${DATA}/backups/${old}/failed" ]] || rm -rf -- "${DATA}/backups/${old}"
   done || true
   open_app
   local res="${APP}/Contents/Resources" behind
@@ -273,11 +277,13 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
     die "no branch has the commit that is checked out. Give it one with: git branch my-changes"
 
   git -C "${REPO}" fetch -q origin || die "the new version couldn't be fetched"
-  commit="$(git -C "${REPO}" rev-parse -q --verify "refs/remotes/origin/${WANTED}^{commit}" ||
-    git -C "${REPO}" rev-parse -q --verify "${WANTED}^{commit}")" || {
-    [[ "${WANTED}" != stable ]] || die "there is no released version yet"
-    die "there is no version \"${WANTED}\""
-  }
+  if [[ "${WANTED}" == stable ]]; then
+    commit="$(git -C "${REPO}" ls-remote origin refs/heads/stable | cut -f 1)" || die "the new version couldn't be fetched"
+    [[ -n "${commit}" ]] || die "there is no released version yet"
+  else
+    commit="$(git -C "${REPO}" rev-parse -q --verify "refs/remotes/origin/${WANTED}^{commit}" ||
+      git -C "${REPO}" rev-parse -q --verify "${WANTED}^{commit}")" || die "there is no version \"${WANTED}\""
+  fi
   if [[ "${commit}" == "${OLD}" ]] && runs_this &&
     [[ "$(cat "${APP}/Contents/Resources/.build-stamp" 2>/dev/null)" == "$(nova_repo_build_fingerprint "${REPO}")" ]]; then
     info "Nova already runs $(describe "${OLD}")."

@@ -58,7 +58,8 @@ Options:
   --stop               Stop the running hub daemon cleanly
   --no-pair            With --remote: don't create a pairing code
   --wait <seconds>     Start a new hub and give it this long to get ready. If it
-                       doesn't, end it and fail. Fail too if another hub runs
+                       doesn't, end it and fail. Fail too if another hub runs.
+                       Exit code 3: it was ready and ended; 4: it can't be ended
   -h, --help           Show this help message
 
 Examples:
@@ -426,7 +427,15 @@ end_child() {
     esac
     sleep 0.1
   done
-  die "the new hub (pid=$1) can't be ended"
+  warn "the new hub (pid=$1) can't be ended"
+  exit 4
+}
+
+# was_ready says whether hub $1 has got ready, also if it has ended since: then
+# its database can have new work. An orderly end removes daemon.json, not the log.
+was_ready() {
+  grep -Eq "\"pid\": *$1(,|\$)" "${DAEMON_INFO_FILE}" 2>/dev/null ||
+    grep -q "listening on .*pid=$1)" "${LOG_FILE}" 2>/dev/null
 }
 
 start_hub() {
@@ -523,6 +532,7 @@ start_hub() {
         tail -n 40 "${LOG_FILE}" >&2 || true
         printf '%s\n' '-------------------------' >&2
       fi
+      if [[ -n "${START_WAIT}" ]] && was_ready "${daemon_pid}"; then exit 3; fi
       exit 1
     fi
 
@@ -537,6 +547,7 @@ start_hub() {
     tail -n 40 "${LOG_FILE}" >&2 || true
     printf '%s\n' '-------------------------' >&2
   fi
+  if [[ -n "${START_WAIT}" ]] && was_ready "${daemon_pid}"; then exit 3; fi
   exit 1
 }
 
