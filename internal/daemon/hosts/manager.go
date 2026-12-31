@@ -818,6 +818,22 @@ const (
 	wakeNoSandboxes
 )
 
+// ErrAsleep is a machine that isn't used because WithoutWaking forbids to wake it.
+var ErrAsleep = errors.New("the machine is asleep")
+
+type withoutWakingKey struct{}
+
+// WithoutWaking has nothing that runs with the returned context wake hostID, or set
+// it up, whatever it calls here.
+func WithoutWaking(ctx context.Context, hostID string) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, strings.TrimSpace(hostID))
+}
+
+// SameWaking returns ctx with what WithoutWaking says in from.
+func SameWaking(ctx, from context.Context) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, from.Value(withoutWakingKey{}))
+}
+
 // Connect establishes a live peer connection to hostID, transparently waking
 // stopped sandbox hosts via SandboxWaker, opening SSH tunnels for ssh hosts,
 // verifying /healthz identity before sending credentials, and starting realtime
@@ -868,6 +884,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	}
+	if ctx.Value(withoutWakingKey{}) == hostID && NeedsWake(host) {
+		return protocol.Host{}, ErrAsleep
 	}
 	// A stop can finish while a background read waits for this host lock.
 	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
@@ -1165,7 +1184,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	host.Status = protocol.HostStatusOnline
 	if host.Sandbox != nil {
 		sb := *host.Sandbox
-		sb.CachedThreads, sb.NeedsBootstrap = nil, false
+		sb.CachedThreads = nil
 		host.Sandbox = &sb
 	}
 	host.LastError = ""
@@ -1192,7 +1211,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
 		h.HasToken = h.HasToken || newToken
 		if h.Sandbox != nil {
-			h.Sandbox.CachedThreads, h.Sandbox.NeedsBootstrap = nil, false
+			h.Sandbox.CachedThreads = nil // NeedsBootstrap is not the connection's to clear.
 		}
 	})
 	if errors.Is(err, ErrHostNotFound) { // Its sandbox was deleted meanwhile.
@@ -2411,6 +2430,11 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 		m.memHosts[id] = h
 	}
 	m.mu.Unlock()
+}
+
+// NoteFailure has the apps show why host can't be used. The caller holds its lock.
+func (m *Manager) NoteFailure(ctx context.Context, host protocol.Host, err error) {
+	m.noteFailure(ctx, host, err)
 }
 
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {

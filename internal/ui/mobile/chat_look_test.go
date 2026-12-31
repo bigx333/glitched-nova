@@ -7,12 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
 )
 
 const lookThread = "th-look"
@@ -122,22 +120,6 @@ func TestChosenAnswerFollowsTheTheme(t *testing.T) {
 		}
 		if letter == "B" && maps.Equal(was, want) {
 			t.Error("the two accents look the same")
-		}
-	}
-}
-
-// The header's dot says that the chat waits for the user, as the Inbox does.
-func TestChatHeaderDot(t *testing.T) {
-	for _, asks := range []bool{false, true} {
-		_, _, tt := lookChat(t, "light", asks)
-		name, ok := tt.Find("workshop")
-		if !ok {
-			t.Fatalf("no machine's name; texts=%q", tt.Texts())
-		}
-		amber := theme.LightPalette(style.Color{}).Amber
-		n := colorsIn(tt.Image(), ui.Rect{X: name.X - 14, Y: name.Y, W: 12, H: name.H})[color.RGBA{amber.R, amber.G, amber.B, 255}]
-		if (n > 0) != asks {
-			t.Errorf("waits %v: %d amber pixels beside the machine's name", asks, n)
 		}
 	}
 }

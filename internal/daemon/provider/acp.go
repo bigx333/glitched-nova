@@ -1122,6 +1122,7 @@ type acpOpenItem struct {
 	InputJSON    string
 	TouchedPaths []string
 	StartedAt    time.Time
+	Content json.RawMessage // The last that came, which can have diffs.
 }
 
 type acpSession struct {
@@ -2430,6 +2431,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 			Status     string            `json:"status"`
 			RawInput   json.RawMessage   `json:"rawInput"`
 			Locations  []acpToolLocation `json:"locations"`
+			Content    json.RawMessage   `json:"content"`
 		} `json:"toolCall"`
 		Options []acpPermissionOption `json:"options"`
 	}
@@ -2492,7 +2494,11 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	content := p.ToolCall.Content
 	s.stateMu.Lock()
+	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && !given(content) {
+		content = item.Content // The request can name the call only.
+	}
 	s.serverRequests[reqID] = &acpPendingRequest{
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
@@ -2504,9 +2510,12 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd)},
 	})
 }
+
+// given reports whether an ACP message has a field: null is as good as none.
+func given(field json.RawMessage) bool { return len(field) > 0 && string(field) != "null" }
 
 func (s *acpSession) recordAvailableCommands(cmds []acpAvailableCommand) {
 	names := make([]string, 0, len(cmds))
@@ -2846,6 +2855,9 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 	if len(paths) > 0 {
 		existing.TouchedPaths = paths
+	}
+	if given(p.Content) {
+		existing.Content = p.Content
 	}
 
 	phase := mapACPToolStatus(p.Status, isInitial)

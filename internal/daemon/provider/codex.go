@@ -1009,6 +1009,7 @@ type codexOpenItem struct {
 	Title        string
 	InputSummary string
 	TouchedPaths []string
+	Edits        []FileEdit
 	StartedAt    time.Time
 }
 
@@ -1037,6 +1038,11 @@ type codexSession struct {
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
 	// runUsage sums the per-response deltas of Codex turn usageTurnID.
 	usageTotal        *protocol.TokenUsage
+	contextTokens     int64 // in the context, as last told
+	compacting        bool
+	compactingFrom    int64 // contextTokens as a compaction began
+	compactedTo       int64 // what Codex counts in the context since then
+	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
 	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
@@ -2278,7 +2284,14 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	edits := codexPatchEdits(p.FileChanges)
 	s.stateMu.Lock()
+	if item := s.openItems[toolCallID]; item != nil && toolName == "fileChange" && len(edits) == 0 {
+		edits = item.Edits
+		if rtReq.TargetPath == "" {
+			rtReq.TargetPath = strings.Join(item.TouchedPaths, ", ")
+		}
+	}
 	s.serverRequests[reqID] = &codexPendingRequest{
 		ReqID:     reqID,
 		RawID:     append(json.RawMessage(nil), rawID...),
@@ -2291,7 +2304,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: edits},
 	})
 }
 
@@ -2475,7 +2488,12 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		})
 
 	case "thread/compacted": // What older versions send.
-		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+		s.stateMu.Lock()
+		told, before := s.compactItems, s.contextTokens
+		s.stateMu.Unlock()
+		if !told {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
+		}
 
 	case "item/completed":
 		var p struct {
@@ -2484,7 +2502,15 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+			s.stateMu.Lock()
+			s.compactItems = true
+			how := CompactedEvent{Before: s.compactingFrom}
+			if s.compactedTo < how.Before {
+				how.After = s.compactedTo
+			}
+			s.compacting, s.compactingFrom, s.compactedTo = false, 0, 0
+			s.stateMu.Unlock()
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &how})
 			return
 		}
 		s.handleItemCompleted(params, rawLine)
@@ -2575,10 +2601,28 @@ type codexItemPayload struct {
 	Arguments        json.RawMessage `json:"arguments"`
 	Result           json.RawMessage `json:"result"`
 	Error            codexWord       `json:"error"`
-	Changes          []struct {
-		Path string    `json:"path"`
-		Kind codexWord `json:"kind"`
-	} `json:"changes"`
+	Changes          []codexChange   `json:"changes"`
+}
+
+type codexChange struct {
+	Path string          `json:"path"`
+	Kind codexChangeKind `json:"kind"`
+	Diff string          `json:"diff"`
+}
+
+// codexChangeKind is "add", "delete" or "update", as a text or as an object.
+type codexChangeKind struct {
+	Type     codexWord
+	MovePath string
+}
+
+func (k *codexChangeKind) UnmarshalJSON(raw []byte) error {
+	var obj struct {
+		MovePath string `json:"move_path"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	k.MovePath = obj.MovePath
+	return k.Type.UnmarshalJSON(raw)
 }
 
 func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte) {
@@ -2590,6 +2634,13 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 	}
 	it := wrapper.Item
 	if it.ID == "" {
+		return
+	}
+	if it.Type == "contextCompaction" {
+		s.stateMu.Lock()
+		s.compactItems, s.compacting, s.compactingFrom, s.compactedTo = true, true, s.contextTokens, 0
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventCompacting})
 		return
 	}
 	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" {
@@ -2605,6 +2656,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 		Title:        title,
 		InputSummary: summary,
 		TouchedPaths: paths,
+		Edits:        codexItemEdits(it.Changes),
 		StartedAt:    time.Now(),
 	}
 	s.stateMu.Unlock()
@@ -2838,6 +2890,11 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		if p.TokenUsage.Total != nil {
 			total := p.TokenUsage.Total.usage()
 			delta = codexUsageDelta(s.usageTotal, total, last)
+			if s.usageTotal != nil && s.usageTotal.TotalTokens == total.TotalTokens {
+				// No response used tokens: Codex has counted the context anew, as
+				// it does before it says that a compaction is over.
+				s.compactedTo = last.TotalTokens
+			}
 			s.usageTotal = &total
 		}
 		// Count only the turn in progress; a late update for a finished
@@ -2868,6 +2925,15 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		}
 	}
 
+	if ctxTokens.TotalTokens > 0 {
+		s.stateMu.Lock()
+		s.contextTokens = ctxTokens.TotalTokens
+		if s.compacting && s.compactingFrom == 0 {
+			// A session that was just resumed tells the size only now, first the old one.
+			s.compactingFrom = s.contextTokens
+		}
+		s.stateMu.Unlock()
+	}
 	var ctxUsage *protocol.ContextUsage
 	if p.TokenUsage.ModelContextWindow > 0 && ctxTokens.TotalTokens > 0 {
 		ctxUsage = &protocol.ContextUsage{

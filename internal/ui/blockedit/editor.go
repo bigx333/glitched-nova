@@ -20,6 +20,10 @@ type Options struct {
 	OnKey func(key ui.Key, mods ui.Modifiers) bool
 	// KeyFirst is OnKey before code's own keys.
 	KeyFirst func(key ui.Key, mods ui.Modifiers) bool
+	// EnterNewLine has Enter do what Shift+Enter does and the other way
+	// round: OnKey gets Shift+Enter as Enter, in code too, and Enter only
+	// reaches KeyFirst.
+	EnterNewLine func() bool
 	// WindowKey gets the keys the editor keeps from rich text's
 	// formatting, which never reach the window's shortcuts, to run the
 	// window's action on one.
@@ -85,6 +89,14 @@ func Editor(d *Doc, o Options) ui.Element {
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
 			if o.KeyFirst != nil && o.KeyFirst(key, mods) {
 				return true
+			}
+			if key == ui.KeyEnter && o.EnterNewLine != nil && o.EnterNewLine() {
+				switch mods {
+				case 0:
+					return d.key(key, ui.Shift)
+				case ui.Shift:
+					return o.OnKey != nil && o.OnKey(key, 0)
+				}
 			}
 			// Code's keys come first: Enter in code never reaches the app.
 			if d.key(key, mods) {
@@ -181,7 +193,7 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 			return true
 		}
 		if s := c.Clipboard().Text(); s != "" {
-			d.Paste(s, d.inOneCodeBlock(start, end) && !d.clearsBlock(start, end))
+			d.PasteText(s)
 		}
 		return true
 	case "bold", "italic", "underline", "strikethrough", "code", "link", "bullets", "numbers", "tasks",
@@ -215,6 +227,14 @@ func (d *Doc) noteSpans(p int, spans []ui.Span) {
 		d.composing = n > pe-ps
 		return struct{}{}
 	})
+}
+
+// PasteText pastes s at the selection as the editor does: into code as it is.
+func (d *Doc) PasteText(s string) {
+	a, z := d.rt.Selection()
+	start, end := min(a, z), max(a, z)
+	d.cleared = -1
+	d.Paste(s, d.inOneCodeBlock(start, end) && !d.clearsBlock(start, end))
 }
 
 // inOneCodeBlock reports whether the runes from start to end are in one

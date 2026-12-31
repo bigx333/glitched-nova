@@ -236,11 +236,14 @@ type AppState struct {
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
 	chats []*shownChat   // See ShowChat.
+	// Away is set while the phone has another app in front, see SetAway.
+	Away bool
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
 	domainSigs    [domainCount]*ui.Signal[uint64]
 	threadMsgSigs map[string]*ui.Signal[uint64]
+	focusSig      *ui.Signal[uint64] // of WindowFocused
 	windWakeSig   *ui.Signal[uint64]
 
 	idSeq atomic.Int64
@@ -516,6 +519,7 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	afterPulls      map[*ProjectPullsSync][]func() // run once the fetch under way has ended
 	issuesListed    bool   // see IssuesListed
 	issuesProblem   string // see IssuesProblem
 	issuesApplied   IssuesApplied
@@ -624,6 +628,15 @@ func (s *AppState) AttachWindow(win *mygo.Window) {
 	s.winMu.Lock()
 	s.win = win
 	s.winMu.Unlock()
+}
+
+// SetAway notes whether the phone has another app in front. A window tells that
+// by itself (ui.Context.WindowActive), but on a phone it stays active.
+func (s *AppState) SetAway(away bool) {
+	if s.Away != away {
+		s.Away = away
+		s.Touch(DomainNav)
+	}
 }
 
 // Window returns the attached *mygo.Window, or nil in headless mode.
@@ -3055,43 +3068,32 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 		return false
 	}
 	found := false
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			fn(&s.Threads[i])
+	s.eachListedThread(func(th *protocol.Thread) {
+		if th.ID == threadID {
+			fn(th)
 			found = true
 		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			fn(&s.Captains[i])
-			found = true
-		}
-	}
-	for i := range s.Subagents {
-		if s.Subagents[i].ID == threadID {
-			fn(&s.Subagents[i])
-			found = true
-		}
-	}
-	for i := range s.Archived.List {
-		if s.Archived.List[i].ID == threadID {
-			fn(&s.Archived.List[i])
-			found = true
-		}
-	}
-	for _, roster := range s.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == threadID {
-				fn(&roster[i])
-				found = true
-			}
-		}
-	}
+	})
 	if th := s.read.byID[threadID]; th != nil {
 		fn(th)
 		found = true
 	}
 	return found
+}
+
+// eachListedThread calls fn for every copy of a thread but those that were read
+// on their own.
+func (s *AppState) eachListedThread(fn func(*protocol.Thread)) {
+	for _, list := range [][]protocol.Thread{s.Threads, s.Captains, s.Subagents, s.Archived.List} {
+		for i := range list {
+			fn(&list[i])
+		}
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			fn(&roster[i])
+		}
+	}
 }
 
 // ApplyPendingRequestSnapshot replaces the pending runtime requests with the
@@ -4162,7 +4164,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		show := func(th *protocol.Thread) {
-			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
@@ -4172,11 +4174,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 			}
 		}
-		for i := range s.Threads {
-			show(&s.Threads[i])
-		}
+		s.eachListedThread(show)
 		for _, th := range s.read.byID {
-			show(th)
+			if th != nil {
+				show(th)
+			}
 		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)

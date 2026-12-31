@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -34,6 +35,9 @@ type takeoverUIState struct {
 	// EnvironmentRequestTakeover per-request field values (reqID -> key -> value)
 	EnvValues  map[string]map[string]*ui.Signal[string]
 	EnvReveals map[string]map[string]*ui.Signal[bool]
+
+	// AllFiles has the requests whose card shows all of their changes.
+	AllFiles map[string]*ui.Signal[bool]
 
 	// Element ref to guard A-Z / 1-9 / Enter hotkeys when typing in "Other" field
 	OtherInput ui.Element
@@ -94,7 +98,17 @@ func newTakeoverUIState() *takeoverUIState {
 		ClarifyUseOther: make(map[string]map[string]*ui.Signal[bool]),
 		EnvValues:       make(map[string]map[string]*ui.Signal[string]),
 		EnvReveals:      make(map[string]map[string]*ui.Signal[bool]),
+		AllFiles:        make(map[string]*ui.Signal[bool]),
 	}
+}
+
+func (ts *takeoverUIState) allFiles(reqID string) *ui.Signal[bool] {
+	sig, ok := ts.AllFiles[reqID]
+	if !ok {
+		sig = ui.NewSignal(false)
+		ts.AllFiles[reqID] = sig
+	}
+	return sig
 }
 
 func (ts *takeoverUIState) clarifyStep(reqID string) *ui.Signal[int] {
@@ -894,7 +908,11 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			}
 		})
 
-		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), 0, func() {
+		all, noticeHeight := ts.allFiles(req.Key()), float32(0)
+		if cut, _ := panes.RequestedFilesCut(req.Files, panes.RequestedLines, false); cut != "" {
+			noticeHeight = 36 + float32(len(cut)/90)*18 // more lines for a note
+		}
+		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), noticeHeight, func() {
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
 			}
@@ -902,8 +920,18 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 				theme.Label(theme.Body, state.RequestReason(req), p.Text)
 			}
 
+			if len(req.Files) > 0 {
+				panes.RenderRequestedFiles("perm-"+req.Key(), req.Files, all.Get, panes.RequestedFilesLook{
+					Path:     func(text string, col s.Color) ui.Element { return theme.Label(theme.Mono, text, col) },
+					Note:     func(text string, col s.Color) ui.Element { return theme.Label(theme.Small, text, col) },
+					FontSize: st.Preferences.CodeFontSize,
+					Lines:    panes.RequestedLines,
+				})
+			}
+
 			// The command or target in a mono well.
-			if req.Command != "" || req.TargetPath != "" {
+			target := state.RequestTarget(req)
+			if req.Command != "" || target != "" {
 				ui.Column().Key("perm-cmd-"+req.Key()).
 					Style(
 						s.Width(s.Fill),
@@ -916,11 +944,26 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if req.Command != "" {
 							theme.Label(theme.Mono, "$ "+req.Command, p.Text)
 						}
-						if req.TargetPath != "" {
-							theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
+						if target != "" {
+							theme.Label(theme.Mono, "Target: "+target, p.TextMuted)
 						}
 					})
 			}
+		})
+
+		// Beside the buttons, where no scrolling hides it.
+		ui.DynamicOn(all.Get, func(shown bool) {
+			cut, more := panes.RequestedFilesCut(req.Files, panes.RequestedLines, shown)
+			if cut == "" {
+				return
+			}
+			ui.Row().Key("perm-cut-"+req.Key()).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+				theme.Label(theme.Small, cut, s.Color{}).Style(s.MinWidth(0), s.TextColor(func() s.Color { return theme.Current().Text }))
+				if more {
+					theme.Button("perm-all-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show all"}).
+						OnClick(func() { all.Set(true) })
+				}
+			})
 		})
 
 		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.
