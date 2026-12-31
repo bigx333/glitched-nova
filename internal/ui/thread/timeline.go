@@ -409,7 +409,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, timelineEnd, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
@@ -520,7 +520,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					}
 					view, docked := root.Size(), dock.Size()
 					// The header stays, and two lines of the conversation.
-					const above = theme.HeaderHeight + 2*composerLineHeight
+					const above = theme.HeaderHeight + theme.Space16 + timelineEnd + 2*composerLineHeight
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
 						Room:      func() float32 { return view.Get().Height - docked.Get().Height - above },
@@ -2173,6 +2173,9 @@ func renderActivityCluster(
 // toolRailWidth is the gutter of an expanded tool cluster: a node per action
 // on a vertical hairline.
 const toolRailWidth float32 = 20
+
+// timelineEnd is the space under the last message.
+const timelineEnd float32 = 48
 
 func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
 	c := ui.Current()

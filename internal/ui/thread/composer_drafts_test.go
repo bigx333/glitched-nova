@@ -249,6 +249,10 @@ func TestADraftKeepsItsFiles(t *testing.T) {
 // written in: all of it scrolls in its editor, above buttons that show.
 func TestALongDraftKeepsItsButtonsInView(t *testing.T) {
 	a := openDraftApp(t, nil, true)
+	a.st.MergeOlderMessages("th-1", []protocol.Message{
+		{ID: "m1", ThreadID: "th-1", Role: protocol.RoleUser, Text: "an older message"},
+		{ID: "m2", ThreadID: "th-1", Role: protocol.RoleUser, Text: "the last message"},
+	})
 	a.open("th-1")
 	a.write(strings.Repeat("a long draft line that wraps ", 60))
 	var shot bytes.Buffer
@@ -266,9 +270,9 @@ func TestALongDraftKeepsItsButtonsInView(t *testing.T) {
 		if send, ok := a.Find("Send"); !ok || send.Y+send.H > step.h {
 			t.Errorf("%s: Send is at %+v (found %v) in a view %v high", step.name, send, ok, step.h)
 		}
-		// The conversation keeps some room under the header.
-		if box, ok := a.Find(draftPrompt); !ok || box.Y < theme.HeaderHeight+40 {
-			t.Errorf("%s: the editor is at %+v (found %v), over the conversation", step.name, box, ok)
+		box, _ := a.Find(draftPrompt)
+		if last, ok := a.Find("the last message"); !ok || last.Y < theme.HeaderHeight || last.Y+last.H > box.Y {
+			t.Errorf("%s: the last message is at %+v (found %v), the editor at %+v", step.name, last, ok, box)
 		}
 	}
 	a.attachData("shot.png", shot.Bytes())
