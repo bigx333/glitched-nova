@@ -648,12 +648,12 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 	return nil
 }
 
-// RetitleThread gives a thread a title that nobody chose, if its title is still
-// from and nobody chose that one either. It reports whether it did.
-func (s *Store) RetitleThread(ctx context.Context, threadID, from, to string) (bool, error) {
+// RetitleThread gives a thread a title that nobody chose, if its title hasn't
+// changed since th was read, nor whether someone chose it. It reports whether it did.
+func (s *Store) RetitleThread(ctx context.Context, th protocol.Thread, title string) (bool, error) {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = 0`,
-		Args: []any{ThreadTitle(to), timeToInt64(nowUTC()), threadID, from},
+		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = ?`,
+		Args: []any{ThreadTitle(title), timeToInt64(nowUTC()), th.ID, th.Title, boolToInt(th.TitleCustom)},
 	}})
 	if err != nil {
 		return false, err

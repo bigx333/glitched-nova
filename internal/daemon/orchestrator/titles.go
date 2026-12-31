@@ -50,10 +50,10 @@ func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayl
 		return nil
 	}
 	if shouldAutoTitle(thread.Title) {
-		if _, err := e.retitle(ctx, thread, title); err != nil {
+		if ok, err := e.retitle(ctx, thread, title); err != nil || !ok {
 			return err
 		}
-		thread.Title = title
+		thread.Title, thread.TitleCustom = title, false
 	}
 	if thread.TitleCustom || thread.Title != title {
 		return nil // Someone named it.
@@ -67,10 +67,10 @@ func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayl
 	return nil
 }
 
-// retitle gives the thread a title that nobody chose, unless it has another one
-// by now than in thread.
+// retitle gives the thread a title that nobody chose, unless it was renamed since
+// thread was read.
 func (e *Engine) retitle(ctx context.Context, thread protocol.Thread, title string) (bool, error) {
-	changed, err := e.store.RetitleThread(ctx, thread.ID, thread.Title, title)
+	changed, err := e.store.RetitleThread(ctx, thread, title)
 	if err != nil || !changed {
 		return false, err
 	}
@@ -87,6 +87,10 @@ func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt 
 	prefs, err := e.store.GetPreferences(ctx)
 	if err != nil || !prefs.WrittenTitlesEnabled() {
 		return
+	}
+	_, prompt = protocol.SplitMessageLinkedThreads(prompt)
+	if strings.TrimSpace(prompt) == "" {
+		return // Only links: "Linked: …" says it.
 	}
 	adapter, err := e.registry.Get(thread.ProviderID)
 	if err != nil {
