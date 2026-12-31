@@ -236,7 +236,6 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
-	deleting     sync.Map   // thread IDs, set and checked under threadLocks
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
@@ -1471,9 +1470,6 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 }
 
 func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (_ protocol.MessageSendResult, err error) {
-	if err := e.checkDeleting(p.ThreadID); err != nil {
-		return protocol.MessageSendResult{}, err
-	}
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
