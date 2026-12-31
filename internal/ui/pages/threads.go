@@ -242,20 +242,26 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	type shown struct {
 		filteredOut, loading bool
-		problem              string
+		problem, unknown     string
 	}
 	ui.DynamicOn(func() shown {
-		st.Track(state.DomainThreads)
+		st.Track(state.DomainThreads, state.DomainConnection)
 		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || threads.Count(st).Archived > 0}
 		if ts.ViewTab.Get() == threads.ViewArchived {
 			if v.loading = a.Loading && !a.Loaded; !a.Loading && a.Err != nil {
 				v.problem = a.Err.Error()
 			}
+		} else {
+			v.unknown = st.ThreadsUnknown()
 		}
 		return v
 	}, func(v shown) {
 		if v.loading {
 			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "tray.full", Title: "Loading archived threads…"})
+			return
+		}
+		if v.unknown != "" {
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "bubble.left.and.bubble.right", Title: v.unknown})
 			return
 		}
 		if v.problem != "" {
@@ -453,10 +459,10 @@ func threadStatusGlyph(th protocol.Thread) {
 			theme.Lamp(s.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
 			theme.Lamp(s.Palette.Danger)
+		case th.UnreadCount > 0:
+			hollowDot(s.Palette.Accent)
 		case th.Settled:
 			theme.Icon("checkmark", 12, s.Palette.Success)
-		case th.UnreadCount > 0:
-			hollowDot(s.Palette.TextMuted)
 		default:
 			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(func() s.Color { return theme.Current().TextFaint }), s.NoShrink(true))
 		}
@@ -508,7 +514,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 			}
 			recordLines(narrow, func() {
 				t := rowTitle(title)
-				if th.UnreadCount == 0 && th.Settled {
+				if th.UnreadCount == 0 && (th.Settled || th.Status == protocol.ThreadStatusError) {
 					t.Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
 				}
 				switch {

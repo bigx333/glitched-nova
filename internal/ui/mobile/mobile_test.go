@@ -540,6 +540,18 @@ func tapByLabel(t *testing.T, tt *ui.Tester, label string) {
 	tapRect(tt, r)
 }
 
+// pickEffort taps the level i of n on the slider of the model sheet.
+func pickEffort(t *testing.T, tt *ui.Tester, i, n int) {
+	t.Helper()
+	slider, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !ok {
+		t.Fatalf("no effort to pick; texts=%q", tt.Texts())
+	}
+	const inset = 10
+	r := slider.Bounds
+	tapRect(tt, ui.Rect{X: r.X + inset + (r.W-2*inset)*float32(i)/float32(n-1), Y: r.Y, H: r.H})
+}
+
 // newPhoneTester is a phone showing s, closed as t ends: the app's own signals
 // would keep it to the end of the process.
 func newPhoneTester(t testing.TB, st *state.AppState, s *Shell) *ui.Tester {
@@ -586,21 +598,21 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 			ID:   "claude",
 			Name: "Claude Code",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true},
+				{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
 			ID:   "codex",
 			Name: "Codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
 			ID:   "antigravity",
 			Name: "Antigravity",
 			Models: []protocol.ModelInfo{
-				{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true},
+				{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -694,7 +706,7 @@ func TestFourTabNavigation(t *testing.T) {
 	if sh.ActiveTab != TabAgents {
 		t.Fatalf("expected TabAgents after tapping Agents, got %d", sh.ActiveTab)
 	}
-	if _, ok := tt.Find("Release Captain, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
+	if _, ok := tt.Find("Release Captain, Running, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
@@ -744,23 +756,29 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 	}
 	advanceFrames(tt, 1*time.Second)
 
-	tapByLabel(t, tt, "High")
+	pickEffort(t, tt, 2, 4)
 	if sh.DraftEffort != protocol.EffortHigh {
 		t.Fatalf("expected DraftEffort=high, got %q", sh.DraftEffort)
 	}
 
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	tapByLabel(t, tt, "OpenAI")
+	tt.Frame()
+	tapByLabel(t, tt, "GPT-5 Codex")
 	advanceFrames(tt, 1*time.Second)
 	if sh.DraftModelID != "gpt-5-codex" || sh.DraftProviderID != "codex" {
 		t.Fatalf("expected codex/gpt-5-codex selected, got %q/%q", sh.DraftProviderID, sh.DraftModelID)
 	}
-	if sh.ModelSheetOpen {
-		t.Fatalf("expected ModelSheetOpen=false after selecting model")
+	// It stays open as on the desktop, to choose an effort for the model.
+	if !sh.ModelSheetOpen {
+		t.Fatalf("expected ModelSheetOpen=true after selecting model")
 	}
+	sh.ModelSheetOpen = false
+	sh.Sync()
+	advanceFrames(tt, 1*time.Second)
 
 	// Open Access bottom sheet, pick Full access. The end of its chip is under
 	// the attach button.
-	chip := findRect(t, tt, "Access Ask for approval")
+	chip := findRect(t, tt, "Access Supervised")
 	chip.W = findRect(t, tt, "Attach photos or files").X - chip.X
 	tapRect(tt, chip)
 	if !sh.AccessSheetOpen {
@@ -833,7 +851,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	sh.ActiveTab, sh.ActiveThreadID, sh.LastThreadID = TabChat, th.ID, th.ID
 	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
-	if _, ok := tt.Find("Project and host Sleeping · build"); !ok || be.listMessagesCalls != 0 {
+	if _, ok := tt.Find("Project and host Sleeping · build · capy-swarm"); !ok || be.listMessagesCalls != 0 {
 		t.Fatalf("sleeping chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
 	}
 	sh.DraftText = "Keep this message"
@@ -876,7 +894,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
 	st.UpsertHost(h)
 	tt.Frame()
-	if _, ok := tt.Find("Project and host Awake · build"); !ok || be.listMessagesCalls != prevCalls+1 {
+	if _, ok := tt.Find("Project and host Awake · build · capy-swarm"); !ok || be.listMessagesCalls != prevCalls+1 {
 		t.Fatalf("awake chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
 	}
 }
@@ -1161,7 +1179,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
@@ -1170,7 +1188,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Approve for me, Edit files automatically; ask before shell commands")
+	tapByLabel(t, tt, "Auto-accept edits, Edit files without asking; other actions may still ask")
 	advanceFrames(tt, 600*time.Millisecond)
 	if sh.DraftPermission != protocol.PermissionAutoEdit {
 		t.Fatalf("expected PermissionAutoEdit, got %q", sh.DraftPermission)
@@ -1190,8 +1208,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "claude-opus-4-6",
 					ProviderID: "claude",
 					Name:       "Claude Opus 4.6",
-					Enabled:    true,
-					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+					Enabled:    true, SupportsEffort: true,
+					Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
 				},
 			},
 		},
@@ -1203,7 +1221,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "gpt-5-codex",
 					ProviderID: "codex",
 					Name:       "GPT-5 Codex",
-					Enabled:    true,
+					Enabled:    true, SupportsEffort: true,
 					// No Speeds supported!
 				},
 			},
@@ -1216,8 +1234,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "gemini-2.5-pro",
 					ProviderID: "antigravity",
 					Name:       "Gemini 2.5 Pro",
-					Enabled:    true,
-					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled:    true, SupportsEffort: true,
+					Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -1281,14 +1299,15 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	// Switch to GPT-5 Codex (no Speeds supported) -> Speed resets to standard and toggles hide.
 	tapByLabel(t, tt, "Model Claude Opus 4.6 · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	tapByLabel(t, tt, "OpenAI")
+	tt.Frame()
+	tapByLabel(t, tt, "GPT-5 Codex")
 	advanceFrames(tt, 600*time.Millisecond)
 	if sh.DraftSpeed != protocol.ModelSpeedStandard {
 		t.Fatalf("expected DraftSpeed cleared on unsupported model, got %q", sh.DraftSpeed)
 	}
-	tapByLabel(t, tt, "Model GPT-5 Codex · Medium")
-	advanceFrames(tt, 600*time.Millisecond)
-	if tt.HasText("Superfast") || tt.HasText("Fast") {
+	findRect(t, tt, "Model GPT-5 Codex · Medium")
+	if texts := tt.Texts(); slices.Contains(texts, "Superfast") || slices.Contains(texts, "Fast") {
 		t.Fatalf("expected no Fast/Superfast toggles for model without Speeds; texts=%q", tt.Texts())
 	}
 
@@ -1554,7 +1573,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
 	}
 
-	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker).
+	// Tap New Captain to open the launch bottom sheet. It starts with Full access, whatever a new chat has.
 	st.Hosts = append(st.Hosts, protocol.Host{
 		ID: "host-gpu-1", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
@@ -1577,16 +1596,15 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		"Where it runs",
 		"Project",
 		"Model",
-		"Anthropic",
-		"OpenAI",
-		"Antigravity",
+		"Access",
+		"Full access",
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile New Captain sheet; texts=%q", want, tt.Texts())
 		}
 	}
-	for _, forbid := range []string{"Access", "Ask for approval", "Approve for me", "Full access", "Plan only", "Promote"} {
+	for _, forbid := range []string{"Supervised", "Auto-accept edits", "Plan only", "Promote"} {
 		if tt.HasText(forbid) {
 			t.Fatalf("expected no %q in mobile New Captain sheet; texts=%q", forbid, tt.Texts())
 		}
@@ -1605,8 +1623,17 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	tt.Frame()
 
 	// Pick model GPT-5 Codex, keep optional name empty, and launch!
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
-	tt.Frame()
+	openCaptainModels(t, tt)
+	for _, want := range []string{"Anthropic", "OpenAI", "Antigravity"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in the model sheet; texts=%q", want, tt.Texts())
+		}
+	}
+	tapByLabel(t, tt, "OpenAI")
+	advanceFrames(tt, 300*time.Millisecond)
+	tapByLabel(t, tt, "GPT-5 Codex")
+	sh.modelSheetSig.Set(false)
+	advanceFrames(tt, time.Second)
 	tapByLabel(t, tt, "Launch Captain")
 	advanceFrames(tt, 1*time.Second)
 
@@ -1640,7 +1667,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	tt.Frame()
 	findRect(t, tt, "Access Full access")
-	for _, forbidLabel := range []string{"Access Ask for approval", "Access Approve for me"} {
+	for _, forbidLabel := range []string{"Access Supervised", "Access Auto-accept edits"} {
 		if _, found := tt.Find(forbidLabel); found {
 			t.Fatalf("the mobile Captain composer shows %q", forbidLabel)
 		}
@@ -1680,7 +1707,7 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -1751,7 +1778,7 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -1940,7 +1967,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1951,7 +1978,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "gpt-5.4",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true},
+				{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1969,7 +1996,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "claude-opus-5-0",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true},
+				{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
 			},
 		},
@@ -2034,15 +2061,15 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-2.5-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -2064,7 +2091,10 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	if shCap.NewCaptainProviderID != "antigravity" || shCap.NewCaptainModelID != "gemini-2.5-pro" {
 		t.Fatalf("expected Docker mobile New Captain to keep antigravity/gemini-2.5-pro, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
 	}
-	for _, wantModel := range []string{"Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
+	openCaptainModels(t, ttCap)
+	for lab, wantModel := range map[string]string{"Antigravity": "Gemini 2.5 Pro", "Anthropic": "Claude Opus 4.6", "OpenAI": "GPT-5.4"} {
+		tapByLabel(t, ttCap, lab)
+		ttCap.Frame()
 		if !ttCap.HasText(wantModel) {
 			t.Fatalf("expected %q selectable in Docker mobile New Captain models; texts=%q", wantModel, ttCap.Texts())
 		}
@@ -2096,9 +2126,11 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	shChat.ModelSheetOpen = true
 	shChat.Sync()
 	advanceFrames(ttChat, 600*time.Millisecond)
-	for _, wantText := range []string{"Antigravity", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
-		if !ttChat.HasText(wantText) {
-			t.Fatalf("expected %q in Docker mobile Model sheet; texts=%q", wantText, ttChat.Texts())
+	for lab, model := range map[string]string{"Antigravity": "Gemini 2.5 Pro", "Anthropic": "Claude Opus 4.6", "OpenAI": "GPT-5.4"} {
+		tapByLabel(t, ttChat, lab)
+		ttChat.Frame()
+		if !ttChat.HasText(model) {
+			t.Fatalf("expected %q of %s in Docker mobile Model sheet; texts=%q", model, lab, ttChat.Texts())
 		}
 	}
 	if ttChat.HasText("Gemini (Antigravity) is available on Local Mac only.") {
@@ -2250,7 +2282,7 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -3679,7 +3711,7 @@ func TestShortModelLabelFallsBackToHubModels(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Providers = []protocol.ProviderInfo{{
 		ID: "claude", Available: true,
-		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 	}}
 	// A remote host that has not reported its models yet.
 	st.Hosts = []protocol.Host{{ID: "host-vps", Name: "Nova VPS"}}

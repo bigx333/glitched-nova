@@ -179,7 +179,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 
 	backend := newClientBackend(cli)
 	backend.SetDispatcher(queue.Post)
-	backend.SetNotifyFunc(func(title, subtitle, body, group string) {
+	backend.SetNotifyFunc(func(_, title, _, _ string) {
 		notifMu.Lock()
 		notifTitles = append(notifTitles, title)
 		notifMu.Unlock()
@@ -734,7 +734,7 @@ func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testin
 		t.Fatalf("unexpected uploaded attachment metadata: %+v", att)
 	}
 
-	// Hydrate UI state and exercise Overview pane Todo add + toggle through thread.update.
+	// Hydrate UI state and check the Overview pane's to-dos.
 	st1 := state.NewAppState(backend1)
 	st1.Sound.SetMuted(true)
 	if err := backend1.Hydrate(ctx, st1); err != nil {
@@ -755,24 +755,17 @@ func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testin
 	}, 1440, 900)
 	tt.Frame()
 
-	// Add two todos via the Overview pane UI.
-	tt.Click("Add")
+	// The agent writes its list, and the Overview pane shows it.
+	todos := []protocol.TodoItem{{ID: "1", Title: "Verify SQLite reload", Status: "completed"}, {ID: "2", Title: "Keep pending item", Status: "pending"}}
+	updated, err := cli1.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Todos: &todos})
+	if err != nil {
+		t.Fatalf("ThreadUpdate todos: %v", err)
+	}
+	st1.UpdateThreadCopies(th.ID, func(t *protocol.Thread) { t.Todos = updated.Todos })
 	tt.Frame()
-	tt.Click("Add thread todo...")
-	tt.Type("Verify SQLite reload")
-	tt.Click("Save")
-	tt.Frame()
-
-	tt.Click("Add")
-	tt.Frame()
-	tt.Click("Add thread todo...")
-	tt.Type("Keep pending item")
-	tt.Click("Save")
-	tt.Frame()
-
-	// Toggle the first todo to completed.
-	tt.Click("Toggle Verify SQLite reload")
-	tt.Frame()
+	if !tt.HasText("Keep pending item") {
+		t.Fatalf("the Overview pane doesn't show the list; got %q", tt.Texts())
+	}
 
 	// Shut down first server cleanly to force a full SQLite reopen on the same DataDir.
 	_ = cli1.Close()

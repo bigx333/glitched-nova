@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,9 @@ const threadSelectCols = `
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
-	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised')`
+	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot', '` + protocol.ContinuesStopped + `') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at`
 
 // --- Threads ---
 
@@ -109,7 +112,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
-					title, boolToInt(p.Title != ""), captainMetaJSON, nullString(p.FolderID),
+					title, boolToInt(p.Title != "" && title != "New Thread"), captainMetaJSON, nullString(p.FolderID),
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),
@@ -427,6 +430,8 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
+		} else if p.Title != nil {
+			thr.TitleCustom = true // Whoever names a thread has chosen the name.
 		}
 		if p.FolderID != nil {
 			thr.FolderID = *p.FolderID
@@ -521,9 +526,6 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		if p.Todos != nil {
 			thr.Todos = *p.Todos
 		}
-		if p.TodoChange != nil {
-			thr.Todos = p.TodoChange.Apply(thr.Todos)
-		}
 		if len(p.PaneLayoutJSON) > 0 {
 			thr.PaneLayoutJSON = p.PaneLayoutJSON
 		}
@@ -584,9 +586,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	thr, err := s.GetThread(ctx, p.ID)
-	thr.TodoChangeDone = err == nil && p.TodoChange != nil
-	return thr, err
+	return s.GetThread(ctx, p.ID)
 }
 
 // UpdateThreadRuntimeState updates execution status, active run ID, and attention flag.
@@ -648,6 +648,19 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 	return nil
 }
 
+// RetitleThread gives a thread a title that nobody chose, if its title hasn't
+// changed since th was read, nor who chose it. It reports whether it did.
+func (s *Store) RetitleThread(ctx context.Context, th protocol.Thread, title string) (bool, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = ?`,
+		Args: []any{ThreadTitle(title), timeToInt64(nowUTC()), th.ID, th.Title, boolToInt(th.TitleCustom)},
+	}})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
 // UpdateThreadBranch records the branch of the folder that th works in. It returns
 // ErrNotFound if the thread has moved to another folder since th was read.
 func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, branch string) error {
@@ -665,23 +678,42 @@ func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, bran
 	return nil
 }
 
-// UpdateThreadDiffStat stores the latest diff summary on a thread.
-func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
-	raw, err := marshalOptionalJSON(stat)
+// otherUncommitted is of the threads of this machine that work in the folder ?2,
+// their own or their project's, and have another diff stat than ?1. No thread
+// without one, which ?3 stands for, has another if nothing changed.
+const otherUncommitted = `(worktree_path = ?2 OR worktree_path = '' AND project_id IN (SELECT id FROM projects WHERE root_path = ?2))
+	AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?3) != ?1`
+
+// SetUncommitted stores how much is uncommitted in the folder dir for its threads. It
+// reports whether that is news for any of them.
+func (s *Store) SetUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil || dir == "" {
+		return false, err
+	}
+	// The times stay: the threads didn't do anything.
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET diff_stat_json = ?1 WHERE ` + otherUncommitted,
+		Args: []any{raw, dir, noDiffStat},
+	}})
 	if err != nil {
-		return err
+		return false, err
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET diff_stat_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
-	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return len(results) > 0 && results[0].Changes > 0, nil
 }
+
+// UncommittedIs reports whether all threads of the folder dir have stat.
+func (s *Store) UncommittedIs(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil {
+		return false, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM threads WHERE `+otherUncommitted+` LIMIT 1`, raw, dir, noDiffStat)
+	return err == nil && len(rows.Values) == 0, err
+}
+
+// noDiffStat is a diff_stat_json that counts nothing, as a thread without one.
+var noDiffStat = func() string { raw, _ := json.Marshal(protocol.DiffStat{}); return string(raw) }()
 
 // UpdateThreadContextUsage stores context window consumption metadata on a thread.
 func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, usage *protocol.ContextUsage) error {
@@ -845,24 +877,6 @@ func (s *Store) SetThreadSettled(ctx context.Context, id string, settled bool) (
 	return s.GetThread(ctx, id)
 }
 
-// MarkThreadRead marks a thread read (unreadCount=0) or unread (unreadCount>=1).
-func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (protocol.Thread, error) {
-	count := 0
-	if unread {
-		count = 1
-	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`, Args: []any{count, timeToInt64(nowUTC()), id}},
-	})
-	if err != nil {
-		return protocol.Thread{}, err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return protocol.Thread{}, ErrNotFound
-	}
-	return s.GetThread(ctx, id)
-}
-
 // DeleteThread permanently removes a thread, see deleteThreads.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
 	n, err := s.deleteThreads(ctx, []string{id})
@@ -899,6 +913,7 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
 					freeCrew(`captain_id = ?`, tid),
 					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+					sqlite.Statement{SQL: `DELETE FROM thread_reads WHERE thread_id=?`, Args: []any{tid}},
 					sqlite.Statement{SQL: `DELETE FROM threads WHERE id=?`, Args: []any{tid}},
 				)
 			}
@@ -965,34 +980,6 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 // deleteThreads.
 func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
 	return s.deleteThreads(ctx, ids)
-}
-
-// BulkMarkThreadsRead marks multiple threads read or unread in one transaction.
-func (s *Store) BulkMarkThreadsRead(ctx context.Context, ids []string, unread bool) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	count := 0
-	if unread {
-		count = 1
-	}
-	nowNS := timeToInt64(nowUTC())
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{count, nowNS, id},
-		})
-	}
-	results, err := s.WriteTx(ctx, stmts)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, r := range results {
-		total += r.Changes
-	}
-	return total, nil
 }
 
 // BulkAssignFolder assigns multiple threads to a folder (or clears folder when folderID == "").
@@ -1726,11 +1713,11 @@ func (s *Store) CreateRun(ctx context.Context, run protocol.Run) (protocol.Run, 
 		}
 		_, err := writer.Transaction(ctx, []sqlite.Statement{
 			{
-				SQL: `INSERT INTO runs (id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at)
-				      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				SQL: `INSERT INTO runs (id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by)
+				      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ProviderSessionID, run.ModelID,
-					string(run.Status), run.Error, usageJSON, timeToInt64(run.StartedAt), nullTime(run.CompletedAt),
+					string(run.Status), run.Error, usageJSON, timeToInt64(run.StartedAt), nullTime(run.CompletedAt), string(run.StartedBy),
 				},
 			},
 			{
@@ -1745,7 +1732,7 @@ func (s *Store) CreateRun(ctx context.Context, run protocol.Run) (protocol.Run, 
 
 // GetRun returns a single run by ID.
 func (s *Store) GetRun(ctx context.Context, id string) (protocol.Run, error) {
-	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+`
 		FROM runs WHERE id = ?`, id)
 	if err != nil {
 		return protocol.Run{}, err
@@ -1758,7 +1745,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (protocol.Run, error) {
 
 // ListRuns lists all runs for a thread ordered by ordinal ASC.
 func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, error) {
-	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+`
 		FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
 	if err != nil {
 		return nil, err
@@ -1768,6 +1755,17 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 		out = append(out, scanRun(r))
 	}
 	return out, nil
+}
+
+// RunIsByUser notes that the user's words have come into a run.
+func RunIsByUser(runID string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE runs SET started_by = ? WHERE id = ?`, Args: []any{string(protocol.RunByUser), runID}}
+}
+
+// SetRunAnswer stores how the answer of a run begins.
+func (s *Store) SetRunAnswer(ctx context.Context, id, answer string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET answer = ? WHERE id = ?`, Args: []any{answer, id}}})
+	return err
 }
 
 func runIsOver(status protocol.RunStatus) bool {
@@ -1796,7 +1794,7 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 	}
 	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
-			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status FROM runs WHERE id = ?`, id)
+			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status, error FROM runs WHERE id = ?`, id)
 		if err != nil {
 			return err
 		}
@@ -1820,6 +1818,13 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			}
 			_, err := writer.Execute(ctx, `UPDATE runs SET provider_session_id = ? WHERE id = ?`, providerSessionID, id)
 			return err
+		}
+		if asString(rows.Values[0][5]) == runStopped {
+			if !runIsOver(status) {
+				errMsg = runStopped // It can only just have begun.
+			} else if errMsg == protocol.RunErrorRestarted {
+				status, errMsg = protocol.RunStatusInterrupted, ""
+			}
 		}
 		if providerSessionID == "" {
 			providerSessionID = asString(rows.Values[0][1])
@@ -1852,7 +1857,11 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			if managed {
 				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
 			} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
-				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS))
+				answeredAt := nowNS
+				if completedAt != nil {
+					answeredAt = completedAt.UnixNano()
+				}
+				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS), threadAnswered(threadID, id, answeredAt))
 			}
 		}
 
@@ -1874,11 +1883,12 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
-			SQL:  `UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE status IN ('starting', 'running', 'waiting')`,
-			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
+			SQL: `UPDATE runs SET status = CASE error WHEN ?1 THEN 'interrupted' ELSE 'aborted' END,
+				error = CASE error WHEN ?1 THEN '' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
+			Args: []any{runStopped, reason, nowNS},
 		},
 		{
-			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status='aborted' AND completed_at=?)`,
+			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('aborted','interrupted') AND completed_at=?)`,
 			Args: []any{nowNS, nowNS},
 		},
 		{
@@ -1904,6 +1914,131 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	return results[0].Changes, nil
 }
 
+// runStopped is the error of a run that the user has stopped until it has ended.
+const runStopped = "stopped by the user"
+
+// StopRuns notes that the user stops the thread's run, in case the daemon ends
+// before the run does. One that was cut off and has yet to go on doesn't then.
+func StopRuns(threadID string) []sqlite.Statement {
+	return []sqlite.Statement{
+		{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+	}
+}
+
+const (
+	// A run that was cut off goes on by itself while its continues is empty. That is
+	// the run it went on with, or why it doesn't: the user decides ("user"), the PR
+	// Autopilot checks its own work ("autopilot"), or the user stopped the thread.
+	cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
+
+	ofAutopilot = `EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`
+
+	// Its thread is archived, works elsewhere than on ?1, has gone on or waits for an answer.
+	forUser = `(NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.archived = 0 AND t.host_id IN ('', 'local', ?1))
+		OR thread_id IN (SELECT thread_id FROM subagent_peers)
+		OR EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
+		OR EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending'))`
+
+	mayContinue = cutOffRun + ` AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + `
+		AND COALESCE((SELECT NULLIF(MAX(json_extract(value_json, '$.maxConcurrentAgents'), 0), 0) FROM settings WHERE key = '` + settingKeyPreferences + `'), 1000000)
+			> (SELECT COUNT(DISTINCT thread_id) FROM runs busy WHERE busy.status IN ('starting', 'running', 'waiting'))`
+)
+
+// SetLocalHost tells the store the ID of its own machine, which its threads can
+// have instead of "local". Call it before anything else uses the store.
+func (s *Store) SetLocalHost(id string) { s.localHost = id }
+
+// SortCutOff settles which of the runs that were cut off don't go on by themselves.
+// That can change until they go on.
+func (s *Store) SortCutOff(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + ` AND ` + ofAutopilot},
+		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND ` + forUser, Args: []any{s.localHost}},
+	})
+	return err
+}
+
+// AdmitContinuation makes the transaction that has a run go on by itself fail if by
+// now it may not: MayContinue. It comes before what stores the new run.
+func (s *Store) AdmitContinuation(runID string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE runs SET continues = CASE WHEN ` + mayContinue + ` THEN continues END WHERE id = ?2`, Args: []any{s.localHost, runID}} // It can't be NULL.
+}
+
+// MayContinue reports whether a run that was cut off may go on by itself now: it
+// still does so, and fewer agents work, or are about to, than the user allows.
+func (s *Store) MayContinue(ctx context.Context, runID string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runs WHERE id = ?2 AND `+mayContinue, s.localHost, runID)
+	return err == nil && len(rows.Values) > 0, err
+}
+
+// LeaveCutOff leaves it to the user whether a run that was cut off goes on.
+func (s *Store) LeaveCutOff(ctx context.Context, runID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'user' WHERE id = ? AND ` + cutOffRun, Args: []any{runID}}})
+	return err
+}
+
+// RunsToContinue returns the runs that were cut off and go on by themselves.
+func (s *Store) RunsToContinue(ctx context.Context) ([]protocol.Run, error) {
+	if err := s.SortCutOff(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE `+cutOffRun+` ORDER BY started_at`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Run, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
+// ThreadsWithRuns returns the thread of each run that isn't over, also of those
+// whose agent has yet to start.
+func (s *Store) ThreadsWithRuns(ctx context.Context) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting')`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
+	}
+	return out, nil
+}
+
+// markCutOff tells the answers that a restart cut off from those that the user stopped.
+func markCutOff(ctx context.Context, db *sqlite.DB, messages []protocol.Message) error {
+	for i, m := range messages {
+		if m.Status != "aborted" || m.RunID == "" {
+			continue
+		}
+		rows, err := db.Query(ctx, `SELECT 1 FROM runs WHERE id = ? AND status = 'aborted' AND error = ?`, m.RunID, protocol.RunErrorRestarted)
+		if err != nil {
+			return err
+		}
+		messages[i].CutOff = len(rows.Values) > 0
+	}
+	return nil
+}
+
+// ClearLeftAttention takes the threads that wait for nobody out of "Needs you": an
+// agent that asked has ended with the Nova before. A card that is still open and an
+// autopilot that needs the user keep theirs. It also heals what earlier
+// restarts left.
+func (s *Store) ClearLeftAttention(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET needs_attention = 0 WHERE needs_attention = 1 AND active_run_id = ''
+			AND id NOT IN (SELECT thread_id FROM subagent_peers)
+			AND NOT EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = threads.id AND q.status = 'pending')
+			AND NOT EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = threads.id AND a.needs_user = 1)`,
+	}})
+	return err
+}
+
+const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues`
+
 func scanRun(r []any) protocol.Run {
 	run := protocol.Run{
 		ID:                asString(r[0]),
@@ -1916,6 +2051,9 @@ func scanRun(r []any) protocol.Run {
 		Error:             asString(r[7]),
 		StartedAt:         asTime(r[9]),
 		CompletedAt:       asTimePtr(r[10]),
+		StartedBy:         protocol.RunStarter(asString(r[11])),
+		Continues:         asString(r[13]),
+		Answer:            asString(r[12]),
 	}
 	if u := asString(r[8]); u != "" {
 		var tu protocol.TokenUsage
@@ -2487,6 +2625,9 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			}
 			messages[i] = m
 		}
+		if err := markCutOff(ctx, reader, messages); err != nil {
+			return err
+		}
 
 		var activeRunID string
 		if !hasBefore {
@@ -2506,6 +2647,17 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 		if turnItems, err = shownTurnItemsConn(ctx, reader, p.ThreadID, turnItems); err != nil {
 			return err
+		}
+		var lastRun *protocol.Run
+		if !hasBefore {
+			rows, err := reader.Query(ctx, `SELECT `+runColumns+` FROM runs WHERE thread_id = ? AND completed_at IS NOT NULL ORDER BY ordinal DESC LIMIT 1`, p.ThreadID)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) > 0 {
+				run := scanRun(rows.Values[0])
+				lastRun = &run
+			}
 		}
 		requests, err := listRuntimeRequestsConn(ctx, reader, protocol.RequestListParams{ThreadID: p.ThreadID})
 		if err != nil {
@@ -2530,6 +2682,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			ActiveRunID:  activeRunID,
 			HasMore:      hasMore,
 			HighSeq:      globalMaxSeq,
+			LastRun:      lastRun,
 		}
 		return nil
 	})
@@ -2961,18 +3114,22 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	filesJSON, err := marshalOptionalJSON(req.Files)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
 
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only, raw_input
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input, files_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput), filesJSON,
 			},
 		},
 		{
@@ -3017,7 +3174,7 @@ func listRuntimeRequestsConn(ctx context.Context, db *sqlite.DB, p protocol.Requ
 		where = append(where, "status = ?")
 		args = append(args, string(p.Status))
 	}
-	query := `SELECT `+requestColumns+` FROM runtime_requests`
+	query := `SELECT ` + requestColumns + ` FROM runtime_requests`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -3145,6 +3302,10 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 			req.Resolution = &rr
 		}
 	}
+	// Nobody decides on an answered one any more, and a thread can have many.
+	if f := asString(r[20]); f != "" && req.Status == protocol.RequestStatusPending {
+		_ = unmarshalJSONString(f, &req.Files)
+	}
 	return req
 }
 
@@ -3209,8 +3370,8 @@ func (s *Store) enqueueMessage(ctx context.Context, qm protocol.QueuedMessage, r
 			{
 				// ON CONFLICT(id) DO NOTHING: callers with a deterministic ID can retry
 				// without double-queueing while still surfacing FK/constraint errors.
-				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt)},
+				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, started_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt), string(qm.StartedBy)},
 			},
 		})
 		return err
@@ -3242,7 +3403,7 @@ func listQueuedMessagesConn(ctx context.Context, db *sqlite.DB, threadID string)
 	return out, nil
 }
 
-const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json`
+const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by`
 
 func queuedMessageOf(r []any) protocol.QueuedMessage {
 	qm := protocol.QueuedMessage{
@@ -3252,6 +3413,7 @@ func queuedMessageOf(r []any) protocol.QueuedMessage {
 		Mode:      asString(r[4]),
 		Position:  asInt(r[5]),
 		CreatedAt: asTime(r[6]),
+		StartedBy: protocol.RunStarter(asString(r[8])),
 	}
 	if a := asString(r[3]); a != "" {
 		_ = unmarshalJSONString(a, &qm.Attachments)
@@ -3592,6 +3754,25 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 40 {
 		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
+	}
+	if len(r) > 42 {
+		status, started, _ := strings.Cut(asString(r[41]), " ")
+		started, cutOff, _ := strings.Cut(started, " ")
+		thr.LastRunCutOff = cutOff
+		thr.LastRunStatus = protocol.RunStatus(status)
+		if ns, err := strconv.ParseInt(started, 10, 64); err == nil {
+			thr.LastRunStartedAt = asTimePtr(ns)
+		}
+		if asBool(r[42]) {
+			thr.WaitingMessage = protocol.MessageHeld
+			switch thr.LastRunStatus { // The queue goes on when a run completed. Any other end holds it.
+			case protocol.RunStatusCompleted, protocol.RunStatusStarting, protocol.RunStatusRunning, protocol.RunStatusWaiting:
+				thr.WaitingMessage = protocol.MessageComing
+			}
+		}
+	}
+	if len(r) > 43 {
+		thr.AnsweredAt = asTimePtr(r[43])
 	}
 	return thr
 }

@@ -153,13 +153,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 	// The keyboard goes to the terminal once it is there, unless something
 	// that opened since has it.
 	giveKeyboard := func() {
-		if !sh.View.Valid() {
-			return
-		}
-		if !st.TakeShellFocus(threadID, tab.ID) {
-			return
-		}
-		if !st.CommandPalette.Open && st.Modal == nil && !st.AddProjectModal.Open {
+		if sh.View.Valid() && st.TakeShellFocus(threadID, tab.ID) {
 			ui.Flush()
 			sh.View.Focus()
 		}
@@ -309,7 +303,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 	})
 
 	ui.Watch(func() uint64 {
-		return st.Track(state.DomainTiles)
+		return st.Track(state.DomainTiles, state.DomainNav, state.DomainModal, state.DomainPalette)
 	}, func(_, _ uint64) {
 		m.consumeStagedShellCommand(c, st, sh, threadID, tab.ID, leafID, workspaceRoot)
 		giveKeyboard()

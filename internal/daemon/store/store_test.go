@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 37 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (37, nil)", ver, err)
+	if err != nil || ver != 41 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (41, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -826,6 +826,9 @@ func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
 	resolved, err := s.ResolveEnvVars(ctx, proj.ID, "thr_1")
 	if err != nil || resolved["API_KEY"] != "proj-secret" || resolved["MODE"] != "fast" {
 		t.Fatalf("ResolveEnvVars = %+v, err=%v", resolved, err)
+	}
+	if plain, err := s.PlainEnvVars(ctx, proj.ID, "thr_1"); err != nil || len(plain) != 1 || plain["MODE"] != "fast" {
+		t.Fatalf("PlainEnvVars = %+v, err=%v", plain, err)
 	}
 
 	// Worktrees CRUD + archive/restore.
@@ -2339,7 +2342,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`}, {SQL: `DROP TABLE thread_reads`}, {SQL: `ALTER TABLE threads DROP COLUMN answered_at`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`}, {SQL: `ALTER TABLE runs DROP COLUMN answer`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`}, {SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`}, {SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(ctx); err != nil {

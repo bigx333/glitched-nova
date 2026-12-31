@@ -92,7 +92,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			if len(e.Items) > 0 { // a subagent
 				add(e.Key, chatRow{entry: e})
 			} else {
-				add(rowThinking, chatRow{})
+				add(rowThinking+e.Title, chatRow{entry: e})
 			}
 		case timeline.KindBackgroundMarker:
 			add(rowBackground, chatRow{})
@@ -153,15 +153,15 @@ func (s *Shell) holdChat() {
 }
 
 // renderChatTimeline is the conversation. It makes only the rows in view, opens
-// at its end and follows it while it shows it. Elsewhere the row at the top
+// at its end or where it was left scrolled up, and follows its end while it shows
+// it (chat.Place). Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
 // renderChatTimeline returns the height that the other parts of the chat leave
 // to the messages.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
 	s.ensureMaps()
-	// Its own for every opening, for the chat to open at its end. Only the way
-	// back leads to where it was left.
+	// Its own for every opening. Where the chat opens is up to its chat.Place.
 	s.ChatScroll = s.screenScroll(st)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -190,7 +190,15 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+			listed := ui.NewMemoFunc(func() []string {
+				all := keys()
+				if len(all) > 0 && chat.HasRoom(st, threadID) {
+					all = append(slices.Clip(all), chat.RoomKey)
+				}
+				return all
+			}, slices.Equal).Get
+			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin}
+			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
@@ -199,6 +207,12 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				}
 				// The gap above a row is its own: the calls of a group have none.
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
+					if row.entry.Kind == timeline.KindWaitingMarker && len(row.entry.Items) == 0 {
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WorkingSign(row.entry.Title, "", typeScale[Meta].Size)
+						})
+						return
+					}
 					switch k {
 					case rowReplyActions:
 						renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
@@ -211,11 +225,6 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 							if pl := st.PendingLaunch(threadID); pl != nil {
 								renderMobileSetupProgressCard(st, s, theme.Current(), pl)
 							}
-						})
-						return
-					case rowThinking:
-						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
-							theme.WorkingSign(state.WorkingTitle, "", typeScale[Meta].Size)
 						})
 						return
 					case rowNeedsYou:
@@ -243,20 +252,28 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						renderWorkRow(st, s, theme.Current(), threadID, same.Get())
 					})
 				})
+			}
+			list := ui.List(listed, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+				place.Row(k, func() { drawRow(k) })
 			}).
 				FollowEnd()
 			s.chatHold = list.HoldPlace
-			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
-				list.HoldPlace() // back where it was left, not at its end
+			if ui.Untrack(func() bool { _, _, asked := s.ChatScroll.Target(); return !asked && s.ChatScroll.Y() > 0 }) {
+				// The place knows better where the chat was left: rows may
+				// have come above that since.
+				s.scroll = ui.NewScrollState()
+				s.ChatScroll = s.scroll
 			}
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side))
+			chat.WatchPlace(st, place, list)
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
 			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
 			shown.Set(&chat.JumpList{
 				Show: func(row int) {
+					place.Linked()
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
@@ -527,6 +544,9 @@ type toolCall struct {
 
 func newToolCall(it protocol.TurnItem) toolCall {
 	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	if timeline.Denied(it) {
+		call.phase = "" // It says so, and nothing failed.
+	}
 	if it.DurationMs > 0 {
 		call.took = timeline.FormatDuration(it.DurationMs)
 	}

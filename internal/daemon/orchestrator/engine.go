@@ -170,6 +170,8 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
+	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -326,6 +328,7 @@ type activeSession struct {
 	skillsRoot        string
 	skillsOff []provider.SkillOff
 	poolSignature     string
+	hubSignature      string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -385,8 +388,11 @@ type activeSession struct {
 	// streamingBlock is the provider's name for the block of text or reasoning
 	// that came last, until the output after it: a split waits for its end.
 	splitBeforeOutput   bool
+	answerAt            int  // Where in assistantText the text after the last tool call begins.
+	toolSinceText       bool // A tool was called after the text so far.
 	streamingBlock      string
 	interleavedAt       time.Time
+	compaction          compactionNote
 	splitSteers         map[string]bool
 	notificationSteers  map[string]bool
 	pendingSteerID      string
@@ -433,6 +439,8 @@ type activeSession struct {
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
 	ledgerNotifications map[string]bool
+	// automaticSteers are the steers that weren't the user's.
+	automaticSteers map[string]bool
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -587,6 +595,8 @@ func (e *Engine) syncKeepAwake() {
 // does, so a live session restarts when its routing goes stale.
 type AccountPoolRouter interface {
 	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
+	// WaitForAccounts returns once a session can start, or with why it can't.
+	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
 }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
@@ -596,11 +606,29 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Unlock()
 }
 
+// SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it,
+// for an agent of driverID that runs model.
+// Every turn and compaction asks, so it must not take long.
+func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model string) provider.AgentSettings) {
+	e.hubSettings.Store(&ask)
+}
+
+func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
+	if ask := e.hubSettings.Load(); ask != nil {
+		return (*ask)(ctx, adapter.DriverID(), model)
+	}
+	return provider.AgentSettings{}
+}
+
 // SetExtraRedactions adds secrets that no thread's vault holds to what is kept
 // out of transcripts, events and requests. values is asked each time.
 func (e *Engine) SetExtraRedactions(values func() map[string]string) {
 	e.extraRedactions.Store(&values)
 }
+
+// SetOnTurnFiles sets what runs after a turn in a repository, whose files it may
+// have changed. fn must not wait.
+func (e *Engine) SetOnTurnFiles(fn func(dir string)) { e.onTurnFiles.Store(&fn) }
 
 // redactValues returns every secret to hide in what threadID says, by name.
 func (e *Engine) redactValues(threadID string) map[string]string {
@@ -627,6 +655,16 @@ func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (
 		return nil, nil, ""
 	}
 	return r.SessionRouting(ctx, providerID, threadID)
+}
+
+func (e *Engine) waitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error {
+	e.poolRouterMu.RLock()
+	r := e.poolRouter
+	e.poolRouterMu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	return r.WaitForAccounts(ctx, adapter, threadID)
 }
 
 func applyPoolRouting(req *provider.SessionRequest, env map[string]string, args []string) {
@@ -783,7 +821,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
-	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
+	cut, err := e.store.ThreadsWithRuns(ctx)
+	if err != nil {
+		return report, fmt.Errorf("find active runs: %w", err)
+	}
+	aborted, err := e.store.AbortActiveRuns(ctx, protocol.RunErrorRestarted)
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
@@ -811,6 +853,15 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
+	}
+	if err := e.store.ClearLeftAttention(ctx); err != nil {
+		return report, fmt.Errorf("clear left attention: %w", err)
+	}
+	if err := e.store.SortCutOff(ctx); err != nil {
+		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
+	}
+	for _, id := range cut { // An app that has the chat learns by it that its end is new.
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -1095,6 +1146,8 @@ type turnSteerEffectPayload struct {
 	Notification  bool     `json:"notification,omitempty"`
 	StopEpoch     uint64   `json:"stopEpoch,omitempty"` // The thread's stops when it was sent.
 	News          bool     `json:"news,omitempty"`      // Crew news, which stays unread until the provider has it.
+	// StartedBy tells whose the steer is. Empty is the user's.
+	StartedBy protocol.RunStarter `json:"startedBy,omitempty"`
 }
 
 type turnInterruptEffectPayload struct {
@@ -1296,6 +1349,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	if e.threadBusy(thread) {
+		if p.Continues != "" { // The thread has gone on without it.
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
@@ -1479,9 +1535,9 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 				SQL: `UPDATE threads SET subagent_report_turns=0 WHERE id=?`, Args: []any{thread.ID},
 			},
 			{
-				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json)
-				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON)},
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by)
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON), string(p.StartedBy)},
 			},
 		},
 		Events: []store.EventInput{
@@ -1533,6 +1589,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		Text:          p.Text,
 		AttachmentIDs: attIDs,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
+		StartedBy:     p.StartedBy,
 	})
 
 	hint := protocol.HintEvent{
@@ -1551,6 +1608,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		messageID:     userMsg.ID,
 		text:          p.Text,
 		attachmentIDs: attIDs,
+		startedBy:     p.StartedBy,
 	})
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
@@ -1573,6 +1631,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
 			dequeue(p),
+			joins(p.StartedBy, thread.ActiveRunID),
 		},
 		Events: []store.EventInput{
 			{
@@ -1675,6 +1734,8 @@ func (e *Engine) startTurnLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  p.StartedBy,
+		Continues:  p.Continues,
 	}
 
 	// The thread's settings aren't among them: they were stored if they were
@@ -1707,21 +1768,26 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// Trigger smart local heuristic title generation on the first user turn
-	// unless the user already assigned a non-placeholder custom title.
-	if shouldAutoTitle(thread.Title) && strings.TrimSpace(p.Text) != "" {
+	// A thread without a title gets one from its first message, at once so that no
+	// client shows it without. The effect then has a model write a better one.
+	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+		projections = append(projections, sqlite.Statement{
+			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
+			Args: []any{title, thread.ID, thread.Title},
+		})
 		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{
 			ThreadID: thread.ID,
 			Prompt:   p.Text,
 		})
-		effects = append(effects, store.EffectInput{
+		// First: the turn's own effect takes until its agent has started.
+		effects = append([]store.EffectInput{{
 			ThreadID:    thread.ID,
 			Kind:        EffectThreadTitleGenerate,
 			Payload:     titlePayload,
 			ReplaySafe:  true,
 			MaxAttempts: 3,
 			AvailableAt: now,
-		})
+		}}, effects...)
 	}
 
 	msgHint := protocol.HintEvent{
@@ -1755,19 +1821,23 @@ func (e *Engine) startTurnLocked(
 	threadHintRaw, _ := json.Marshal(threadHint)
 	runDeltaRaw, _ := json.Marshal(runDelta)
 
+	var admit []sqlite.Statement
+	if run.Continues != "" {
+		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.send",
 		ThreadID:    thread.ID,
-		ProjectionStatements: append([]sqlite.Statement{
+		ProjectionStatements: slices.Concat(admit, []sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+					status, error, usage_json, started_at, completed_at, started_by, continues
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(),
+					string(run.Status), now.UnixNano(), string(run.StartedBy), run.Continues,
 				},
 			},
 			msgStmt,
@@ -1782,7 +1852,7 @@ func (e *Engine) startTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		}, projections...),
+		}, projections),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -1852,7 +1922,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -2136,6 +2206,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	resolved.Status = newStatus
 	resolved.Resolution = &resCopy
 	resolved.ResolvedAt = &now
+	var answeredBy protocol.RunStarter // An answer is the user's words. A permission isn't.
+	if resolved.Kind == protocol.RequestKindClarify && newStatus == protocol.RequestStatusResolved {
+		answeredBy = protocol.RunByUser
+	}
 
 	hint := protocol.HintEvent{
 		Table:     protocol.TableRuntimeRequests,
@@ -2173,6 +2247,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
+			joins(answeredBy, resolved.RunID),
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE
@@ -2440,7 +2515,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	_ = e.store.UpdateThreadCacheExpires(ctx, thread.ID, nil)
 	ended()
 	unlock = e.threadLocks.Lock(p.ThreadID)
-	return e.noteCompaction(ctx, commandID, p, out.context)
+	return e.noteCompaction(ctx, commandID, p, out)
 }
 
 // askedCompactionTimeout is the most a compaction may take. Long
@@ -2449,22 +2524,19 @@ const askedCompactionTimeout = 10 * time.Minute
 
 // noteCompaction puts the note into the chat, with how full the context is
 // now, as the agent says.
-func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, usage *protocol.ContextUsage) error {
+func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, out compactOutcome) error {
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
 	}
 	now := e.nowFn()
 	msgID := uuid.NewString()
-	note := "Context compacted"
-	if strings.TrimSpace(p.Instructions) != "" {
-		note = "Context compacted: " + strings.TrimSpace(p.Instructions)
-	}
-	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: "compact", Text: note}})
+	note := protocol.CompactionText(out.before, out.after, false, p.Instructions)
+	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: protocol.PartCompact, Text: note}})
 
 	cu := thread.ContextUsage
-	if usage != nil {
-		cu = usage
+	if out.context != nil {
+		cu = out.context
 	}
 	if cu == nil {
 		cu = &protocol.ContextUsage{LimitTokens: 200000}
@@ -2534,10 +2606,9 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
-	unlock := e.threadLocks.Lock(threadID)
+	defer e.threadLocks.Lock(threadID)()
 
 	if rec, err := e.receiptOf(ctx, commandID, threadID, append([]string{"message.queueSendNow"}, sendReceiptTypes...)...); err != nil || rec != nil {
-		unlock()
 		if err != nil || rec.CommandType == "message.queueSendNow" {
 			return protocol.MessageSendResult{}, err
 		}
@@ -2545,7 +2616,6 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	items, err := e.store.ListQueuedMessages(ctx, threadID)
 	if err != nil {
-		unlock()
 		return protocol.MessageSendResult{}, err
 	}
 	var target *protocol.QueuedMessage
@@ -2556,40 +2626,52 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		}
 	}
 	if target == nil {
-		unlock()
 		return protocol.MessageSendResult{}, store.ErrNotFound
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	// Steer the item into the running turn when the provider supports it;
-	// interrupting is only the fallback, since it tears the turn down.
+	// interrupting is only the fallback, since it tears the turn down. A turn
+	// that was stopped takes nothing more while it ends.
 	delivery := "interrupt"
-	if e.canSteer(threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) && !e.stoppedTurnEnds(thread) {
 		delivery = "steer"
 	}
 	gone := func() {
 		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
 	}
+	p := queuedSendParams(*target, attIDs, delivery)
 	if target.Mode != queuedMessageModeSteerRedispatch {
-		defer unlock()
-		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, p, nil)
 		if err == nil && res.Queued == nil {
 			gone()
 		}
 		return res, err
 	}
-	err = e.store.DeleteQueuedMessage(ctx, threadID, itemID)
-	unlock()
-	if err != nil {
-		return protocol.MessageSendResult{}, err
+	taken := []sqlite.Statement{dequeue(p)}
+	if commandID != "" {
+		taken = append(taken, store.ReceiptStatement(commandID, threadID, "message.queueSendNow", e.nowFn()))
 	}
-	gone()
-	if err := e.RecordCommand(ctx, commandID, "message.queueSendNow", threadID); err != nil {
-		return protocol.MessageSendResult{}, err
+	res, err := e.sendWithoutUserMessageLocked(startedFor(ctx, p.StartedBy), threadID, strings.TrimSpace(p.Text), attIDs, delivery, target.Mode, taken...)
+	if err == nil {
+		gone()
 	}
-	return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
+	return res, err
+}
+
+// joins has the run that a message goes into count as the user's, if the
+// message is.
+func joins(by protocol.RunStarter, runID string) sqlite.Statement {
+	if by != protocol.RunByUser {
+		runID = ""
+	}
+	return store.RunIsByUser(runID)
 }
 
 // dequeue takes p out of the queue, if it is there, along with its sending.
@@ -2599,7 +2681,7 @@ func dequeue(p protocol.MessageSendParams) sqlite.Statement {
 
 // queuedSendParams sends qm, which is still in its queue, with its own settings.
 func queuedSendParams(qm protocol.QueuedMessage, attachmentIDs []string, delivery string) protocol.MessageSendParams {
-	p := protocol.MessageSendParams{ThreadID: qm.ThreadID, Text: qm.Text, AttachmentIDs: attachmentIDs, Delivery: delivery, FromQueue: qm.ID}
+	p := protocol.MessageSendParams{ThreadID: qm.ThreadID, Text: qm.Text, AttachmentIDs: attachmentIDs, Delivery: delivery, FromQueue: qm.ID, StartedBy: qm.StartedBy}
 	if own := qm.Settings; own != nil {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = own.ProviderID, own.ModelID, own.Effort, own.Speed
 		p.PermissionMode = own.PermissionMode
@@ -2641,6 +2723,7 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 			Text:          p.Text,
 			AttachmentIDs: attachmentIDs(edited.Attachments),
 			Delivery:      "interrupt",
+			StartedBy:     protocol.RunByUser,
 		}, &edited)
 		if err != nil {
 			return protocol.MessageSendResult{Message: &edited}, err
@@ -2702,6 +2785,7 @@ func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.
 		AttachmentIDs: attachmentIDs(msg.Attachments),
 		ModelID:       p.ModelID,
 		Delivery:      "interrupt",
+		StartedBy:     protocol.RunByUser,
 	})
 }
 
@@ -2869,6 +2953,7 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 			ThreadID:      child.ID,
 			Text:          p.InitialPrompt,
 			AttachmentIDs: p.AttachmentIDs,
+			StartedBy:     protocol.RunByItself,
 		})
 	}
 	return child, nil
@@ -3188,6 +3273,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
 	as.reasonRedactHeld = ""
@@ -3282,12 +3368,14 @@ func (e *Engine) dispatchTurnToSession(
 				as.mu.Unlock()
 				return // tryResumeFallback was told first, and has the run.
 			}
+			compaction := as.takeCompactionLocked()
 			as.activeRunID = ""
 			as.activeMessageID = ""
 			as.activeTurnID = ""
 			as.resumeRetry = nil
 			as.resumeRetried = true
 			as.mu.Unlock()
+			e.dropCompactionNote(ctx, as.threadID, compaction)
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
@@ -3425,6 +3513,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 		return false
 	}
 	retry := *as.resumeRetry
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -3435,6 +3524,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	}
 	as.mu.Unlock()
 
+	e.dropCompactionNote(context.Background(), as.threadID, compaction)
 	next := e.nextAttempt(as, said)
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
@@ -3663,7 +3753,12 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
+	if err := e.waitForAccounts(ctx, adapter, thread.ID); err != nil {
+		return nil, err
+	}
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	hub := e.askHubSettings(ctx, adapter, modelID)
+	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
@@ -3693,6 +3788,7 @@ func (e *Engine) ensureSessionAttempt(
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
 			speedMatches &&
 			effortMatches &&
+			existing.hubSignature == hubSignature &&
 			existing.poolSignature == poolSignature
 		if reusable {
 			existing.speed = speed
@@ -3784,6 +3880,7 @@ func (e *Engine) ensureSessionAttempt(
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Skills:            runSkills,
+		Hub:               hub,
 		Env:               envVars,
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
@@ -3828,6 +3925,7 @@ func (e *Engine) ensureSessionAttempt(
 		skillsRoot:        runSkills.Root,
 		skillsOff:         runSkills.Off,
 		poolSignature:     poolSignature,
+		hubSignature:      hubSignature,
 		resumedFrom:       resumeID,
 		secondResume:      attempt.resume != "",
 		replaces:          attempt.replaces,
@@ -4085,7 +4183,11 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 					if text == "" && len(attIDs) == 0 {
 						continue
 					}
-					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
+					var ids []string
+					for _, st := range groups[notification] {
+						ids = append(ids, st.ID)
+					}
+					_ = e.redispatchSteer(startedFor(context.Background(), as.steersBy(ids...)), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
 				}
 				for _, id := range news {
 					e.newsNotSteered(threadID, id, stopEpoch)
@@ -4141,7 +4243,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions, out.Files = "", "", "", "", "", nil, nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
 	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
@@ -4181,6 +4283,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
+		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
@@ -4195,6 +4298,11 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		cp := *ev.TurnCompleted
 		cp.Error = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals))
 		ev.TurnCompleted = &cp
+	}
+	if ev.Compacted != nil {
+		cp := *ev.Compacted
+		cp.Error = provider.HideSecrets(secrets.RedactCut(cp.Error, vals))
+		ev.Compacted = &cp
 	}
 	if ev.PromptSuggestion != nil {
 		cp := *ev.PromptSuggestion
@@ -4327,7 +4435,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4392,6 +4500,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
 
+	case provider.EventCompacting:
+		e.noteTurnCompacts(ctx, as)
+
+	case provider.EventCompacted:
+		e.noteTurnCompacted(ctx, as, ev.Compacted)
+
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)
 
@@ -4435,6 +4549,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
+		heldText := len(as.textRedactHeld)
 		deltaText := as.textBlocks.next(ev.TextDelta.BlockID, ev.TextDelta.Delta, as.assistantText.String(), as.textRedactHeld)
 		if len(redactVals) > 0 {
 			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
@@ -4443,6 +4558,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.textRedactHeld = ""
 		}
 		textAt := as.assistantText.Len()
+		if as.toolSinceText && strings.TrimSpace(ev.TextDelta.Delta) != "" {
+			as.answerAt, as.toolSinceText = textAt+heldText, false
+		}
 		if deltaText != "" {
 			as.assistantText.WriteString(deltaText)
 		}
@@ -4573,6 +4691,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				as.streamingBlock = ""
 			}
 			as.activeMsgItems++
+			as.toolSinceText = true
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -4742,7 +4861,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				}
 				return
 			}
-			if err := e.enqueueSteerRedispatch(context.Background(), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
+			if err := e.enqueueSteerRedispatch(startedFor(context.Background(), as.steersBy(st.ID)), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
 				// Keep it in the ledger: the session-end drain re-dispatches it.
 				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
 			}
@@ -4811,7 +4930,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			if e.tryResumeFallback(as, nil, said) {
 				return
 			}
-			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
+			outcome, errMsg := e.whyTurnEnded(as, "error", ev.Error.Message)
+			e.settleTurnTerminal(ctx, as, outcome, errMsg, nil)
 		}
 
 	case provider.EventTurnCompleted:
@@ -4918,6 +5038,8 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 	switch {
 	case stopped && (outcome == "aborted" || outcome == "interrupted"):
 		return "interrupted", ""
+	case e.closed.Load() && (outcome == "aborted" || outcome == "interrupted" || outcome == "error"):
+		return "aborted", protocol.RunErrorRestarted // Shutdown ended the agent.
 	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
@@ -5012,6 +5134,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
+	answerAt := as.answerAt
 	if len(redactVals) > 0 {
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
@@ -5030,6 +5153,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		openReqs = append(openReqs, rq)
 	}
 
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5166,6 +5290,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	stored()
 
+	e.dropCompactionNote(ctx, as.threadID, compaction)
+
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone
 	if runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted || runStatus == protocol.RunStatusInterrupted {
@@ -5199,7 +5325,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	// 3. Cancel any still-pending runtime requests for this run.
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
-		if err == nil && current.Status == protocol.RequestStatusPending {
+		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
 			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
@@ -5273,6 +5399,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			}
 		}
 	}
+	if said := answerFrom(textSnap, answerAt); said != "" {
+		_ = e.store.SetRunAnswer(ctx, runID, said)
+	}
 	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
@@ -5326,12 +5455,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		ThreadID:  as.threadID,
 		RunID:     runID,
 		Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{
-			RunID:  runID,
-			Status: runStatus,
-			Error:  errMsg,
-			Usage:  runUsage,
-		},
+		RunEnd:    e.runEnd(ctx, runID, runStatus, errMsg, runUsage),
 	}
 	threadHint := protocol.HintEvent{
 		Table:     protocol.TableThreads,
@@ -5574,17 +5698,11 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			}
 		}
 		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		if internal && e.store.DeleteQueuedMessage(ctx, threadID, next.ID) != nil {
-			next = nil
-		}
 		gone := func() {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
-		}
-		if internal && next != nil {
-			gone()
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5597,11 +5715,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		for _, a := range next.Attachments {
 			attIDs = append(attIDs, a.ID)
 		}
+		p := queuedSendParams(*next, attIDs, "auto")
 		if internal {
-			_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
+				gone()
+			}
 			return
 		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
+		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
 			gone()
 		}
 	}()
@@ -5642,7 +5763,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			e.newsNotSteered(p.ThreadID, p.SteerID, p.StopEpoch)
 			return nil
 		}
-		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
+		return e.redispatchSteer(startedFor(ctx, p.StartedBy), p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
 	e.finalReports.Delete(p.ThreadID) // What the run says from now on isn't in it.
 	if as == nil {
@@ -5691,8 +5812,15 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 		as.ledgerNotifications[p.SteerID] = true
 	}
+	if p.StartedBy == protocol.RunByItself {
+		if as.automaticSteers == nil {
+			as.automaticSteers = make(map[string]bool)
+		}
+		as.automaticSteers[p.SteerID] = true
+	}
 	as.mu.Unlock()
 	e.armSteer(as, p.SteerID, p.Notification)
+	e.joinRun(ctx, p.StartedBy, runID) // It may have begun since the steer was stored.
 	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
 		if e.isAnswerSteer(p.SteerID) {
 			// Refused, as when the turn just ended. It is owed again before a
@@ -5754,7 +5882,7 @@ func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (a
 	if len(steerIDs) == 0 || as.closed {
 		return func() {}
 	}
-	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)}
+	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...), startedBy: as.steersByLocked(steerIDs...)}
 	as.followUp = fu
 	return func() {
 		as.mu.Lock()
@@ -5767,7 +5895,7 @@ func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (a
 
 // createFollowUpRun inserts the run a follow-up turn after an errored run
 // streams into. openFollowUpTurn sets the thread's runtime state.
-func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (protocol.Run, error) {
+func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession, by protocol.RunStarter) (protocol.Run, error) {
 	now := e.nowFn()
 	existing, _ := e.store.ListRuns(ctx, as.threadID)
 	run := protocol.Run{
@@ -5778,13 +5906,14 @@ func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (prot
 		ModelID:    as.modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  by,
 	}
 	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO runs (
 			id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-			status, error, usage_json, started_at, completed_at
-		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
-		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano()},
+			status, error, usage_json, started_at, completed_at, started_by
+		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
+		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano(), string(run.StartedBy)},
 	}})
 	return run, err
 }
@@ -5834,6 +5963,9 @@ func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, att
 		return err
 	}
 	_, err := e.sendWithoutUserMessageLocked(ctx, threadID, strings.TrimSpace(text), attachmentIDs, "auto", mode)
+	if errors.Is(err, errThreadArchived) {
+		return nil
+	}
 	return err
 }
 
@@ -5855,6 +5987,7 @@ func (e *Engine) enqueueSteerRedispatch(ctx context.Context, threadID, steerID, 
 		Text:        text,
 		Attachments: e.resolveAttachments(ctx, attachmentIDs),
 		Mode:        mode,
+		StartedBy:   starterOf(ctx, mode == queuedMessageModeNotification),
 	})
 	if err != nil {
 		log.Printf("orchestrator: queue undelivered steer %s for thread %s: %v", steerID, threadID, err)
@@ -5880,6 +6013,7 @@ func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectP
 		Text:        p.Text,
 		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
 		Mode:        steerQueueMode(p.Notification),
+		StartedBy:   p.StartedBy,
 	}
 	enqueueAndHint := func(fn func() (protocol.QueuedMessage, error)) error {
 		saved, err := fn()
@@ -6088,6 +6222,9 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			}
 		}
 	}
+	if turned := e.onTurnFiles.Load(); turned != nil {
+		(*turned)(p.WorktreePath)
+	}
 
 	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
 		ThreadID:     p.ThreadID,
@@ -6155,7 +6292,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		CreatedAt:    e.nowFn(),
 	}
 	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
-	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
@@ -6172,40 +6308,8 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Branch:       thread.Branch,
 			HeadSHA:      createdCP.BaseSHA,
 			Cause:        "turn",
-			DiffStat:     &diffStat,
 			DirtyPaths:   changedPaths,
 		},
-	})
-	return nil
-}
-
-func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	if !shouldAutoTitle(thread.Title) {
-		return nil
-	}
-	title := GenerateLocalTitle(p.Prompt)
-	if title == "" {
-		return nil
-	}
-	custom := false
-	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
-		ID:          thread.ID,
-		Title:       &title,
-		TitleCustom: &custom,
-	})
-	if err != nil {
-		return err
-	}
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
-		ProjectID: updated.ProjectID,
-		ThreadID:  updated.ID,
 	})
 	return nil
 }
@@ -6328,11 +6432,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 		ThreadID:  thread.ID,
 		RunID:     runID,
 		Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{
-			RunID:  runID,
-			Status: protocol.RunStatusFailed,
-			Error:  errMsg,
-		},
+		RunEnd:    e.runEnd(ctx, runID, protocol.RunStatusFailed, errMsg, nil),
 	})
 
 	scopes := protocol.HintScopes{
@@ -6470,14 +6570,11 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	if err != nil {
 		return err
 	}
-	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 5})
 	if err != nil {
 		return err
 	}
-	last := ""
-	if len(page.Messages) > 0 {
-		last = page.Messages[0].ID
-	}
+	last := protocol.LastMessageID(page.Messages)
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}

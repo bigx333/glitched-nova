@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -28,6 +29,7 @@ type PaletteItem struct {
 	Place    state.HostPlace // where a thread runs, or zero if that needs no mark
 	Route    state.Route
 	Run      func()
+	parent   string // of a subagent, the thread it is listed below
 }
 
 func (it PaletteItem) open(st *state.AppState) {
@@ -143,7 +145,7 @@ func CommandPalette(st *state.AppState) {
 				return
 			}
 			st.CloseCommandPalette()
-			items[idx].open(st)
+			st.ByKeyboard(func() { items[idx].open(st) })
 		}
 
 		moveSelection := func(delta int) {
@@ -297,7 +299,7 @@ func CommandPalette(st *state.AppState) {
 							})
 							row.OnClick(func() {
 								st.CloseCommandPalette()
-								it.open(st)
+								st.ByKeyboard(func() { it.open(st) })
 							})
 
 							row.Children(func() {
@@ -512,7 +514,7 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
 		prompt := strings.Join(pq.words, " ")
 		add(PaletteItem{
-			ID:       "quick-new-thread",
+			ID:       quickNewThread,
 			Category: "Quick start",
 			Title:    "New thread: " + pq.rawText,
 			Subtitle: "Start a local agent thread",
@@ -663,7 +665,7 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 	}
 
 	if pq.actionsOnly {
-		return items
+		return byName(items, pq.words)
 	}
 
 	// Navigation Pages
@@ -774,6 +776,7 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 					Category: "Threads",
 					Title:    sub.Title,
 					Subtitle: "Subagent of " + th.Title,
+					parent:   tid,
 					Icon:     "arrow.turn.down.right",
 					Place:    markedPlace(st, sub.Thread),
 					Route:    state.Route{Kind: state.RouteThread, ID: sub.ID},
@@ -839,9 +842,86 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 		}
 	}
 
+	items = byName(items, pq.words)
 	const maxItems = 40
 	if len(items) > maxItems {
 		items = items[:maxItems]
+	}
+	return items
+}
+
+const quickNewThread = "quick-new-thread"
+
+// startsAWord reports whether part is in text at the start of a word.
+func startsAWord(text, part string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], part)
+		if i < 0 {
+			return false
+		}
+		if i += from; i == 0 {
+			return true
+		}
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return true
+		}
+		_, n := utf8.DecodeRuneInString(text[i:])
+		from = i + n
+	}
+}
+
+// byName puts what is called just that first, then what starts with it, then
+// what has a word that starts with it, and leaves the rest in its order. Subagents stay below their thread.
+func byName(items []PaletteItem, words []string) []PaletteItem {
+	name := strings.ToLower(strings.Join(words, " "))
+	if name == "" {
+		return items
+	}
+	rank := func(it PaletteItem) int {
+		title := strings.ToLower(strings.TrimSpace(it.Title))
+		if it.ID == quickNewThread {
+			return 3 // It has the words because they were typed.
+		}
+		best := 3
+		names := []string{title}
+		if it.Category == "Issues" || it.Category == "Pull requests" { // Their number comes first.
+			number, rest, _ := strings.Cut(title, " ")
+			names = append(names, rest, number, strings.TrimPrefix(number, "#"))
+		}
+		for _, n := range names {
+			if n == name {
+				return 0
+			}
+			if strings.HasPrefix(n, name) {
+				best = min(best, 1)
+			} else if startsAWord(n, name) {
+				best = min(best, 2)
+			}
+		}
+		return best
+	}
+	type group struct {
+		thread string
+		items  []PaletteItem
+		rank   int
+	}
+	var groups []group
+	for _, it := range items {
+		if n := len(groups); n > 0 && it.parent != "" && groups[n-1].thread == it.parent {
+			g := &groups[n-1]
+			g.items, g.rank = append(g.items, it), min(g.rank, rank(it))
+			continue
+		}
+		thread := it.parent
+		if it.Route.Kind == state.RouteThread && thread == "" {
+			thread = it.Route.ID
+		}
+		groups = append(groups, group{thread, []PaletteItem{it}, rank(it)})
+	}
+	slices.SortStableFunc(groups, func(a, b group) int { return a.rank - b.rank })
+	items = items[:0:0]
+	for _, g := range groups {
+		items = append(items, g.items...)
 	}
 	return items
 }

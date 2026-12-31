@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +82,7 @@ func (s *PortScanner) List(ctx context.Context, worktreePath string, ptyPIDs []i
 // markWorkspacePorts adds each port's folder, marks the ones that belong to the
 // workspace and puts those first.
 func markWorkspacePorts(ports []protocol.ListeningPort, cwds map[int]string, ppids map[int]int, worktreePath string, ptyPIDs []int) []protocol.ListeningPort {
+	ports = slices.DeleteFunc(ports, func(p protocol.ListeningPort) bool { return isNova(p) })
 	ptySet := make(map[int]bool, len(ptyPIDs))
 	for _, pid := range ptyPIDs {
 		if pid > 0 {
@@ -109,6 +112,12 @@ func markWorkspacePorts(ports []protocol.ListeningPort, cwds map[int]string, ppi
 		return ports[i].Port < ports[j].Port
 	})
 	return ports
+}
+
+// isNova reports whether a Nova itself listens there, this one or another. There
+// is no page to preview.
+func isNova(p protocol.ListeningPort) bool {
+	return p.PID != 0 && p.PID == os.Getpid() || p.Command == "novad" || p.Command == "nova"
 }
 
 // Probe performs a fast 250ms TCP dial check against 127.0.0.1:<port>.

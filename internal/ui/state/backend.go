@@ -8,6 +8,7 @@ package state
 import (
 	"context"
 	"errors"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -66,6 +67,8 @@ type Backend interface {
 	PinThread(ctx context.Context, id string, pinned bool) error
 	SettleThread(ctx context.Context, id string, settled bool) error
 	MarkThreadRead(ctx context.Context, id string, unread bool) error
+	// SawThread tells the hub that the user saw a thread with its answer of then.
+	SawThread(ctx context.Context, id string, answeredAt *time.Time) error
 	StopThread(ctx context.Context, p protocol.ThreadStopParams) error
 
 	ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error)
@@ -156,6 +159,7 @@ func (BaseBackend) ArchiveThread(context.Context, string, bool) error  { return 
 func (BaseBackend) PinThread(context.Context, string, bool) error      { return ErrBackendUnavailable }
 func (BaseBackend) SettleThread(context.Context, string, bool) error   { return ErrBackendUnavailable }
 func (BaseBackend) MarkThreadRead(context.Context, string, bool) error { return ErrBackendUnavailable }
+func (BaseBackend) SawThread(context.Context, string, *time.Time) error { return ErrBackendUnavailable }
 func (BaseBackend) StopThread(context.Context, protocol.ThreadStopParams) error {
 	return ErrBackendUnavailable
 }

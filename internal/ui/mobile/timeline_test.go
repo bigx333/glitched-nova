@@ -379,7 +379,8 @@ func TestChatOpensAtItsNewestMessage(t *testing.T) {
 		tt.Frame()
 		inChat(t, tt, "keyboard closed", "From the hub 29")
 
-		// Opened again after reading further up, it is at the newest again.
+		// Opened again after reading further up, it is where it was read, and one
+		// tap leads to the newest.
 		sh.ChatScroll.ScrollTo(0, 0)
 		tt.Frame()
 		st.Dispatch(func() { sh.openThread(st, "th-1") })
@@ -388,7 +389,13 @@ func TestChatOpensAtItsNewestMessage(t *testing.T) {
 		st.Dispatch(func() { sh.openThread(st, toolsThread) })
 		tt.Frame()
 		tt.Frame()
-		inChat(t, tt, "opened again", "From the hub 29")
+		if y := sh.ChatScroll.Y(); y > 1 {
+			t.Errorf("opened again at %v, was left at its start", y)
+		}
+		tapByLabel(t, tt, "Jump to latest")
+		tt.Frame()
+		tt.Frame()
+		inChat(t, tt, "at the newest again", "From the hub 29")
 
 		// So it is when it is opened while it shows, as from a notification.
 		sh.ChatScroll.ScrollTo(0, 0)

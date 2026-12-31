@@ -126,9 +126,35 @@ func (s *AppState) CopyThreadLink(copyText func(string), threadID string) {
 	s.PushToast(ToastInfo, "Link copied", "")
 }
 
-// ArchiveThread archives a thread.
+// OfferUnarchive tells of threads that were archived, with a way to undo that.
+func (s *AppState) OfferUnarchive(title, body string, ids []string) {
+	epoch := s.HubEpoch()
+	s.PushToastAction(ToastSuccess, title, body, "Undo", func() {
+		if s.HubEpoch() != epoch { // The toast outlives a switch to another hub.
+			s.PushToast(ToastError, "Not unarchived", "The app uses another hub now.")
+			return
+		}
+		for _, id := range ids {
+			s.BringBack(id)
+		}
+	})
+}
+
+// ArchiveThread archives a thread, and offers to bring it back.
 func (s *AppState) ArchiveThread(run RunCall, threadID string) {
-	s.TryThreadChange(run, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+	title := ""
+	if th, ok := s.KnownThread(threadID); ok {
+		title = th.Title
+	}
+	_, onHub := s.OnHub(run)
+	told := func(timeout time.Duration, work func(context.Context) error, done func(error)) {
+		onHub(timeout, work, func(err error) {
+			if done(err); err == nil {
+				s.OfferUnarchive("Archived", title, []string{threadID})
+			}
+		})
+	}
+	s.TryThreadChange(told, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		Back(&cur.Archived, tried.Archived, was.Archived)
 	}, func(ctx context.Context, hub Backend) error {
 		return hub.ArchiveThread(ctx, threadID, true)
@@ -520,15 +546,19 @@ func (s *AppState) ConfirmDeleteCaptain(run RunCall, captainID, title string, go
 		s.DeleteCaptain(run, captainID, title, gone)
 		return
 	}
-	s.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() {
+	s.ConfirmDeleteThreads(run, []string{captainID}, fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", func(how protocol.ThreadDeleteParams) {
 		if s.stillCaptain(captainID) {
-			s.DeleteCaptain(run, captainID, title, gone)
+			s.deleteCaptain(run, captainID, title, how, gone)
 		}
 	})
 }
 
 // DeleteCaptain deletes a Captain. gone, if set, runs once it is.
 func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func()) {
+	s.deleteCaptain(run, captainID, title, protocol.ThreadDeleteParams{}, gone)
+}
+
+func (s *AppState) deleteCaptain(run RunCall, captainID, title string, how protocol.ThreadDeleteParams, gone func()) {
 	if s == nil || captainID == "" {
 		return
 	}
@@ -540,7 +570,8 @@ func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func
 	// Another client may make it a thread before the user answers about its sandbox.
 	still := func() bool { return s.stillCaptain(captainID) }
 	hub, run := s.OnHub(run)
-	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: captainID}, still, func(err error) {
+	how.ID = captainID
+	s.deleteThread(hub, run, how, still, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Failed to delete Captain", err.Error())
 			return

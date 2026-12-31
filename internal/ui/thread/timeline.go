@@ -210,6 +210,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 	cs := newComposerStateFor(st, threadID)
+	cs.takeDraft(st, threadID)
+	cs.keepDraft(c, st)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
@@ -231,7 +233,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 	c.Post(applyRequestedComposerFocus)
 	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainNav) + st.TrackThreadMessages(threadID)
+		return st.Track(state.DomainData, state.DomainNav, state.DomainModal, state.DomainPalette) + st.TrackThreadMessages(threadID)
 	}, func(_, _ uint64) {
 		if applyChatQuotes(st, cs, threadID) && cs.Editor.Valid() {
 			ui.Flush()
@@ -307,6 +309,26 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		return entries
 	}, nil)
 	entriesFn := entriesMemo.Get
+	// The rows of the list: the entries, and the room below a message just sent.
+	rowsMemo := ui.NewMemoFunc(func() []timelineEntry {
+		rows := entriesFn()
+		if len(rows) > 0 && chat.HasRoom(st, threadID) {
+			rows = append(slices.Clip(rows), timelineEntry{Key: chat.RoomKey, MessageIdx: -1})
+		}
+		return rows
+	}, nil)
+	place := &chat.Place{
+		Thread: threadID,
+		Prompt: func(messageID string) string { return "user-" + messageID },
+		Keys: ui.NewMemoFunc(func() []string {
+			var keys []string
+			for _, e := range rowsMemo.Get() {
+				keys = append(keys, e.Key)
+			}
+			return keys
+		}, slices.Equal).Get,
+		Top: theme.Space16, Bottom: timelineEnd, Side: theme.Space24, Gap: theme.Space16,
+	}
 
 	stopActiveRun := func() { st.StopThread(threadRunCall(st), threadID) }
 
@@ -366,6 +388,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return &chat.JumpList{
 							Show: func(row int) {
 								ts.FollowEnd.Set(false)
+								place.Linked()
 								list.ScrollTo(row, mygostyle.Start)
 							},
 							Loading: ts.OlderLoading.Get,
@@ -388,26 +411,29 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						}
 					})
 				}, func() {
-					list := ui.List(entriesFn, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
-						maxW := theme.ReadingWidth
-						if entry.Kind == entryVisual || entry.Kind == entryImageGallery {
-							maxW = max(theme.ReadingWidth, visualTimelineMaxWidth)
-						}
-						ui.Column().
-							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
-							Children(func() {
-								ui.Column().
-									Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(maxW)).
-									Children(func() {
-										renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
-									})
-							})
+					list := ui.List(rowsMemo.Get, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
+						place.Row(entry.Key, func() {
+							maxW := theme.ReadingWidth
+							if entry.Kind == entryVisual || entry.Kind == entryImageGallery {
+								maxW = max(theme.ReadingWidth, visualTimelineMaxWidth)
+							}
+							ui.Column().
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
+								Children(func() {
+									ui.Column().
+										Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(maxW)).
+										Children(func() {
+											renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
+										})
+								})
+						})
 					}).
 						FollowEnd().
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side), mygostyle.Gap(place.Gap))
+					chat.WatchPlace(st, place, list)
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
@@ -498,6 +524,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderArchivedBanner(st, threadID)
+						renderCutOffBanner(st, threadID)
 						renderRateLimitBanner(st, threadID)
 						renderSandboxGitHubBanner(st, threadID)
 					})
@@ -508,6 +535,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						}
 					})
 					renderMessageQueue(st, threadID)
+					renderTodoLine(st, threadID)
 
 					submitAs := func(text, delivery string) {
 						if st.PendingLaunch(threadID) != nil {
@@ -516,8 +544,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
 						toEnd()
 					}
+					view, docked := root.Size(), dock.Size()
+					// The header stays, and two lines of the conversation.
+					const above = theme.HeaderHeight + theme.Space16 + timelineEnd + 2*composerLineHeight
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
+						Room:      func() float32 { return view.Get().Height - docked.Get().Height - above },
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
@@ -937,13 +969,14 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			if id, ok := st.ParsePullLink(threadID, dest); ok {
+			if st.FollowPullLink(c.Now(), threadID, dest, func() bool { return st.ThreadOnScreen(threadID) }, func(id string) {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
 					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
 					ResourceID: id,
 					Closable:   true,
 				})
+			}, func(url string) { c.OpenURL(url) }) {
 				return
 			}
 			if state.IsWebLink(dest) {
@@ -1233,7 +1266,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 					}
 					theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
 						OnClick(func() {
-							st.DismissPendingLaunch(pendingID)
+							st.DismissLaunchToDraft(pendingID)
 						})
 				})
 			}
@@ -1691,7 +1724,7 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	postThreadMessage(st, cs, threadID, prompt, nil, false, false, "")
 }
 
-func deleteThread(st *state.AppState, th *protocol.Thread, threadID string) {
+func deleteThread(st *state.AppState, th *protocol.Thread, threadID string, how protocol.ThreadDeleteParams) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1707,7 +1740,8 @@ func deleteThread(st *state.AppState, th *protocol.Thread, threadID string) {
 	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
 		runBackendWithTimeout(st, timeout, work, done)
 	}
-	st.DeleteThread(run, threadID, func(err error) {
+	how.ID = threadID
+	st.DeleteThreadAsAgreed(run, how, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return
@@ -1791,7 +1825,7 @@ func renderThreadErrorBanner(
 					}
 					theme.Button("chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).
 						OnClick(func() {
-							deleteThread(st, th, threadID)
+							deleteThread(st, th, threadID, protocol.ThreadDeleteParams{})
 						})
 				})
 			})
@@ -1949,8 +1983,8 @@ func renderAgentMessage(
 						}
 						p := pFn()
 						ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-							if m.Status == "aborted" {
-								theme.TonalChip(theme.ToneWarning, "Stopped")
+							if why := chat.StoppedLabel(*m); why != "" {
+								theme.TonalChip(theme.ToneWarning, why)
 							}
 							if m.ModelID != "" && answered() {
 								theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))
@@ -2196,6 +2230,9 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
+// timelineEnd is the space under the last message.
+const timelineEnd float32 = 48
+
 func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
@@ -2258,7 +2295,11 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
 							theme.Spinner(12, p.AccentInk)
 						} else {
-							icon, col := toolKindMeta(item.Kind, item.Phase, p)
+							phase := item.Phase
+							if timeline.Denied(item) {
+								phase = "" // Nothing failed.
+							}
+							icon, col := toolKindMeta(item.Kind, phase, p)
 							theme.Icon(icon, theme.IconControl, col)
 						}
 					})
@@ -2697,12 +2738,20 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 	}
 	isOpen := func() bool { return openSig != nil && openSig.Get() }
 
-	// A quiet centered divider that discloses the summary.
+	// A quiet centered divider that discloses the summary, if there is any.
 	ui.Column().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12)).Children(func() {
 				ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+				if detail == "" {
+					ui.Row().Style(mygostyle.Height(theme.SizeCompact.Height()), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
+						ui.Dynamic(func() { theme.Icon("arrow.down.right.and.arrow.up.left", 11, pFn().TextMuted) })
+						theme.Small.Apply(ui.Text(title)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true))
+					})
+					ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+					return
+				}
 				hovered := ui.NewSignal(false)
 				fgFn := func() mygostyle.Color {
 					p := pFn()
@@ -2824,19 +2873,12 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
 	for _, a := range attachments {
+		att := a.file()
+		att.ThreadID, att.CreatedAt = threadID, now
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.SHA256, a.Thumb)
 		cacheSentCard(a.ID, a.SHA256, a.Card)
-		atts = append(atts, protocol.Attachment{
-			ID:        a.ID,
-			ThreadID:  threadID,
-			Filename:  a.Filename,
-			LocalPath: a.Path,
-			MimeType:  a.MimeType,
-			Size:      a.Size,
-			SHA256:    a.SHA256,
-			CreatedAt: now,
-		})
+		atts = append(atts, att)
 	}
 
 	return attIDs, atts

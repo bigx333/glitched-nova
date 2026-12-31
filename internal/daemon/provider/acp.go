@@ -393,6 +393,11 @@ type acpAgentCapabilities struct {
 	LoadSession        bool                  `json:"loadSession"`
 	PromptCapabilities acpPromptCapabilities `json:"promptCapabilities"`
 	MCPCapabilities    acpMCPCapabilities    `json:"mcpCapabilities"`
+	Meta               struct {
+		Antigravity struct {
+			TurnUsage bool `json:"turnUsage"`
+		} `json:"antigravity"`
+	} `json:"_meta"`
 }
 
 type acpPromptCapabilities struct {
@@ -994,7 +999,7 @@ func sortedACPNameValues(m map[string]string) []acpNameValue {
 // resumes a session (`session/load` with fallback to `session/new`), injects
 // MCP servers, and applies requested model, permission mode, and effort.
 func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
-	if req.DisableTools {
+	if req.DisableTools || req.OneQuestion {
 		return nil, fmt.Errorf("%w: acp provider cannot enforce a tool-free read-only review boundary", ErrUnsupported)
 	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, a.cfg.DefaultBinary)
@@ -1117,6 +1122,7 @@ type acpOpenItem struct {
 	InputJSON    string
 	TouchedPaths []string
 	StartedAt    time.Time
+	Content json.RawMessage // The last that came, which can have diffs.
 }
 
 type acpSession struct {
@@ -1157,6 +1163,7 @@ type acpSession struct {
 	blockSeq          int
 	textBlock         acpTextBlock
 	thoughtBlock      acpTextBlock
+	failure           agyFailure
 	availableCommands []string
 	commandsKnown     bool
 	commandsCh        chan struct{}
@@ -1791,7 +1798,8 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
-	s.textBlock.ended, s.thoughtBlock.ended = true, true
+	s.textBlock, s.thoughtBlock = acpTextBlock{}, acpTextBlock{} // Its message IDs may start anew.
+	s.failure = agyFailure{}
 	s.activePromptRPCID = rpcID
 	s.firstTurnSent = true
 	s.cost.next()
@@ -2129,6 +2137,7 @@ func (s *acpSession) failPendingRPCs(err error) {
 }
 
 func (s *acpSession) settleOnExit(waitErr error) {
+	s.releaseHeldText()
 	s.stateMu.Lock()
 	openItems := s.openItems
 	s.openItems = make(map[string]*acpOpenItem)
@@ -2288,9 +2297,31 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	s.activeTurnID = ""
 	s.activeMessageID = ""
 	s.activePromptRPCID = 0
+	held := s.failure.held
+	s.failure.held = nil
+	stopped := s.ctrl.StopRequested()
 	s.stateMu.Unlock()
 
 	defer s.ctrl.EndTurn()
+
+	var p struct {
+		StopReason string           `json:"stopReason"`
+		Usage      *acpUsagePayload `json:"usage,omitempty"`
+		Meta       *struct {
+			Usage *acpUsagePayload `json:"usage,omitempty"`
+		} `json:"_meta,omitempty"`
+	}
+	_ = json.Unmarshal(result, &p)
+
+	stopReason := strings.TrimSpace(p.StopReason)
+	failed := ""
+	if held != nil {
+		if rpcErr == nil && !stopped && stopReason == "end_turn" {
+			failed = agyFailureText(*held)
+		} else {
+			s.emit(*held)
+		}
+	}
 
 	if turnID == "" {
 		return
@@ -2323,15 +2354,6 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 		return
 	}
 
-	var p struct {
-		StopReason string           `json:"stopReason"`
-		Usage      *acpUsagePayload `json:"usage,omitempty"`
-		Meta       *struct {
-			Usage *acpUsagePayload `json:"usage,omitempty"`
-		} `json:"_meta,omitempty"`
-	}
-	_ = json.Unmarshal(result, &p)
-
 	usagePayload := p.Usage
 	if usagePayload == nil && p.Meta != nil {
 		usagePayload = p.Meta.Usage
@@ -2354,9 +2376,19 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	}
 
 	outcome := "settled"
-	stopReason := strings.TrimSpace(p.StopReason)
-	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || s.ctrl.StopRequested() {
+	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || stopped {
 		outcome = "interrupted"
+	}
+	errMsg := ""
+	if failed != "" {
+		var code string
+		outcome = "error"
+		code, errMsg = explainAgyFailure(failed, s.adapter.loginHint())
+		s.emit(AgentEvent{
+			Kind:  EventError,
+			Raw:   append(json.RawMessage(nil), rawLine...),
+			Error: &ErrorEvent{Code: code, Message: errMsg},
+		})
 	}
 
 	s.emit(AgentEvent{
@@ -2366,6 +2398,7 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 			TurnID:     turnID,
 			MessageID:  msgID,
 			Outcome:    outcome,
+			Error:      errMsg,
 			StopReason: stopReason,
 			Usage:      tokenUsage,
 		},
@@ -2398,6 +2431,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 			Status     string            `json:"status"`
 			RawInput   json.RawMessage   `json:"rawInput"`
 			Locations  []acpToolLocation `json:"locations"`
+			Content    json.RawMessage   `json:"content"`
 		} `json:"toolCall"`
 		Options []acpPermissionOption `json:"options"`
 	}
@@ -2460,7 +2494,11 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	content := p.ToolCall.Content
 	s.stateMu.Lock()
+	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && !given(content) {
+		content = item.Content // The request can name the call only.
+	}
 	s.serverRequests[reqID] = &acpPendingRequest{
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
@@ -2472,9 +2510,12 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd)},
 	})
 }
+
+// given reports whether an ACP message has a field: null is as good as none.
+func given(field json.RawMessage) bool { return len(field) > 0 && string(field) != "null" }
 
 func (s *acpSession) recordAvailableCommands(cmds []acpAvailableCommand) {
 	names := make([]string, 0, len(cmds))
@@ -2588,6 +2629,7 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		return
 	}
 
+	s.releaseHeldText()
 	switch head.SessionUpdate {
 	case "agent_message_chunk":
 		text := extractACPChunkText(env.Update)
@@ -2596,9 +2638,9 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID
+		before := s.textBlock.id
 		blockID := s.chunkBlockLocked(&s.textBlock, &s.thoughtBlock, env.Update)
-		s.stateMu.Unlock()
-		s.emit(AgentEvent{
+		ev := AgentEvent{
 			Kind: EventTextDelta,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			TextDelta: &TextDeltaEvent{
@@ -2606,7 +2648,12 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 				BlockID:   blockID,
 				Delta:     text,
 			},
-		})
+		}
+		held := blockID != before && s.activeTurnID != "" && s.agentCaps.Meta.Antigravity.TurnUsage && s.failure.holdLocked(ev)
+		s.stateMu.Unlock()
+		if !held {
+			s.emit(ev)
+		}
 
 	case "agent_thought_chunk":
 		text := extractACPChunkText(env.Update)
@@ -2628,12 +2675,20 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		})
 
 	case "tool_call", "tool_call_update":
+		s.stateMu.Lock()
+		s.failure.answered = false
+		s.stateMu.Unlock()
 		s.handleToolCallUpdate(env.Update, rawLine, head.SessionUpdate == "tool_call")
 
 	case "plan":
 		s.handlePlanUpdate(env.Update, rawLine)
 
 	case "usage_update":
+		if reportsAgyTurnUsage(env.Update) {
+			s.stateMu.Lock()
+			s.failure.answered = true
+			s.stateMu.Unlock()
+		}
 		s.handleUsageUpdate(env.Update, rawLine)
 
 	case "config_option_update":
@@ -2800,6 +2855,9 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 	if len(paths) > 0 {
 		existing.TouchedPaths = paths
+	}
+	if given(p.Content) {
+		existing.Content = p.Content
 	}
 
 	phase := mapACPToolStatus(p.Status, isInitial)

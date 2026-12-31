@@ -2,9 +2,7 @@ package thread
 
 import (
 	"fmt"
-	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -74,7 +72,7 @@ type contextMeterModel struct {
 
 func buildContextMeterModel(usage *protocol.ContextUsage, estimated bool, trackWidth float32) contextMeterModel {
 	m := contextMeterModel{Estimated: estimated, CompactAtTokens: max(usage.CompactAtTokens, 0), LimitTokens: usage.LimitTokens}
-	used := formatContextTokens(usage.UsedTokens)
+	used := protocol.FormatTokens(usage.UsedTokens)
 	m.HeaderValue, m.ShortLabel = used, used
 	if usage.LimitTokens > 0 {
 		m.LimitKnown = true
@@ -82,7 +80,7 @@ func buildContextMeterModel(usage *protocol.ContextUsage, estimated bool, trackW
 		if m.Pct <= 0 {
 			m.Pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
 		}
-		m.HeaderValue = fmt.Sprintf("%s / %s (%.0f%%)", used, formatContextTokens(usage.LimitTokens), m.Pct)
+		m.HeaderValue = fmt.Sprintf("%s / %s (%.0f%%)", used, protocol.FormatTokens(usage.LimitTokens), m.Pct)
 		m.ShortLabel = fmt.Sprintf("%.0f%%", m.Pct)
 	}
 	m.TickFrac, m.HasTick = contextMeterCompactTickFraction(usage)
@@ -232,21 +230,6 @@ func normalizeContextSegment(seg protocol.ContextSegment) (id, label string) {
 	return "other", string(unicode.ToUpper(r)) + seg.Label[n:]
 }
 
-// formatContextTokens formats a token count as 516, 6.7K, 301.8K or 1.3M,
-// dropping a trailing ".0".
-func formatContextTokens(n int64) string {
-	trim := func(v float64, unit string) string {
-		return strings.TrimSuffix(strconv.FormatFloat(v, 'f', 1, 64), ".0") + unit
-	}
-	if n < 1_000 {
-		return strconv.FormatInt(n, 10)
-	}
-	if k := math.Round(float64(n)/100) / 10; k < 1_000 {
-		return trim(k, "K")
-	}
-	return trim(math.Round(float64(n)/100_000)/10, "M")
-}
-
 // contextMeterCompactTickFraction places the auto-compact marker along a
 // bar scaled to the full context window. ok is false when there is no
 // threshold inside the window to mark.
@@ -343,7 +326,7 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 				return style.Attr{}
 			}),
 		).
-		Tooltip("Context window usage").
+		Tooltip(func() string { return "Context " + snapFn().HeaderValue }).
 		Label(func() string { return "Context " + snapFn().HeaderValue })
 	anchor.OnClick(func() {
 		cs.ShowContextPop.Set(!cs.ShowContextPop.Peek())
@@ -466,7 +449,7 @@ func ContextDetails(st *state.AppState, threadID string, width func() float32, s
 							)
 							theme.Label(theme.Small, row.Label, labelCol)
 						})
-						theme.Tabular(theme.Label(theme.Small, formatContextTokens(row.Tokens), p.TextMuted))
+						theme.Tabular(theme.Label(theme.Small, protocol.FormatTokens(row.Tokens), p.TextMuted))
 					})
 				}
 			})
@@ -483,9 +466,9 @@ func ContextDetails(st *state.AppState, threadID string, width func() float32, s
 			).Children(func() {
 				theme.Label(theme.Small, "Compact at", p.TextSecondary)
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
-					theme.Tabular(theme.Label(theme.SmallStrong, formatContextTokens(s.CompactAtTokens), p.Text))
+					theme.Tabular(theme.Label(theme.SmallStrong, protocol.FormatTokens(s.CompactAtTokens), p.Text))
 					if s.LimitKnown {
-						theme.Tabular(theme.Label(theme.Small, "/ "+formatContextTokens(s.LimitTokens), p.TextMuted))
+						theme.Tabular(theme.Label(theme.Small, "/ "+protocol.FormatTokens(s.LimitTokens), p.TextMuted))
 					}
 				})
 			})

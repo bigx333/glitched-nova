@@ -110,7 +110,11 @@ func untilRelativeChange(now, ts time.Time) time.Duration {
 
 // RelativeTime returns how long ago at was, for a label: a view that shows it
 // updates as time passes. Call it while building the label, once at is set.
-func RelativeTime(at func() time.Time) func() string {
+func RelativeTime(at func() time.Time) func() string { return FollowTime(at, state.FormatRelativeAgo) }
+
+// FollowTime is RelativeTime in the words of format, which change no sooner than
+// those of state.FormatRelativeAgo.
+func FollowTime(at func() time.Time, format func(now, at time.Time) string) func() string {
 	c := ui.Current()
 	tick := ui.NewSignal(0)
 	type wake struct {
@@ -130,7 +134,7 @@ func RelativeTime(at func() time.Time) func() string {
 	})
 	return func() string {
 		_ = wakeFn()
-		return state.FormatRelativeAgo(c.Now(), at())
+		return format(c.Now(), at())
 	}
 }
 

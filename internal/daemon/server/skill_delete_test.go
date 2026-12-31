@@ -351,13 +351,17 @@ func TestSavedSkillsDontShareAFolder(t *testing.T) {
 	before := f.read(tidy)
 	link := filepath.Join(t.TempDir(), "link")
 	elsewhere := t.TempDir()
-	for from, to := range map[string]string{link: f.project.RootPath, f.global("beta"): tidy, f.global("gamma"): elsewhere} {
+	for from, to := range map[string]string{link: t.TempDir(), f.global("beta"): tidy, f.global("gamma"): elsewhere} {
 		if err := os.Symlink(to, from); err != nil {
 			t.Skip(err)
 		}
 	}
 	linked, err := f.cli.ProjectCreate(context.Background(), protocol.ProjectCreateParams{Name: "Linked", RootPath: link})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A new project can't have the folder of another, but its link can lead there later.
+	if err := errors.Join(os.Remove(link), os.Symlink(f.project.RootPath, link)); err != nil {
 		t.Fatal(err)
 	}
 	for why, p := range map[string]protocol.SkillSaveParams{

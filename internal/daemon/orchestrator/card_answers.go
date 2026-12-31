@@ -269,11 +269,14 @@ func (e *Engine) startAnswerTurnLocked(ctx context.Context, thread protocol.Thre
 		SQL:  `UPDATE runtime_requests SET answer_state = 'sent', answer_via = (SELECT active_run_id FROM threads WHERE id = ?) WHERE id = ?`,
 		Args: []any{thread.ID, req.ID},
 	}
-	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text}, providerID, modelID, effort, speed, mode, &msg, sent)
+	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, sent)
 }
 
 func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) error {
-	steerID, text, quiet := uuid.NewString(), cardAnswerText(req), dismissed(req)
+	steerID, text, quiet, by := uuid.NewString(), cardAnswerText(req), dismissed(req), protocol.RunByUser
+	if quiet {
+		by = ""
+	}
 	if !quiet {
 		msg, err := e.answerMessage(ctx, thread, req, thread.ActiveRunID)
 		if err != nil {
@@ -294,6 +297,7 @@ func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, 
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
 			store.AnswerSentProjection(req.ID, steerID),
+			joins(by, thread.ActiveRunID),
 		},
 		Effects: []store.EffectInput{{
 			ThreadID: thread.ID, Kind: EffectProviderTurnSteer, Payload: payload, MaxAttempts: 1, AvailableAt: now,
@@ -347,6 +351,7 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 			if _, err := e.answerMessage(ctx, thread, req, p.RunID); err != nil {
 				log.Printf("orchestrator: show answer to card %s: %v", req.ID, err)
 			}
+			shown = append(shown, store.RunIsByUser(p.RunID))
 		}
 		texts = append(texts, cardAnswerText(req))
 		// A message from an earlier try is this run's now, not history.
@@ -456,6 +461,7 @@ func (e *Engine) deliverOwedAnswers(ctx context.Context) {
 		}
 		e.deliverAnswers(ctx, id, answerSteers)
 	}
+	e.continueCutOff(ctx) // After them, as an answer goes on with its thread.
 }
 
 // --- The words ---

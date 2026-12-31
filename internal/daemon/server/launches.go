@@ -490,7 +490,7 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	}
 }
 
-func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
+func (s *Server) handleLaunchRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if req.Method == protocol.MethodLaunchList {
 		return protocol.LaunchListResult{Launches: s.launches.list()}, nil
 	}
@@ -504,6 +504,9 @@ func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
 		}
 		if p.Crew != nil {
 			return nil, refuse(protocol.ErrCodeInvalidRequest, "crew are started with %s", protocol.MethodCaptainCrewStart)
+		}
+		if p.Thread != nil {
+			p.Thread.StartedBy = startedBy(ctx, p.Thread.StartedBy)
 		}
 		return s.launches.start(p)
 	}
@@ -768,7 +771,11 @@ var (
 // cloneFailure says in one sentence why git could not clone, without the
 // command. Errors of others, such as a lost connection, are kept whole.
 func cloneFailure(err error) *protocol.RPCError {
+	const says = "Git could not clone the repository: "
 	rpcErr := *mapRPCError(err)
+	if strings.HasPrefix(rpcErr.Message, says) {
+		return &rpcErr // project.clone has said it already.
+	}
 	m := gitSaid.FindStringSubmatch(rpcErr.Message)
 	if m == nil {
 		rpcErr.Message = "The repository could not be cloned: " + rpcErr.Message
@@ -802,7 +809,7 @@ func cloneFailure(err error) *protocol.RPCError {
 		reason = strings.TrimRight(reason, ".:")
 		break
 	}
-	rpcErr.Message = "Git could not clone the repository: " + reason + "."
+	rpcErr.Message = says + reason + "."
 	return &rpcErr
 }
 

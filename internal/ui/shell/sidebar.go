@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -175,6 +176,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "models", RowID: "default-model", Title: "Default model & effort", Keywords: "default provider model effort reasoning"},
 				{Group: "Personal", Section: "models", RowID: "compact-at", Title: "Auto-compaction thresholds", Keywords: "context tokens compact"},
 				{Group: "Personal", Section: "models", RowID: "busy-delivery", Title: "Messages sent while the agent is working (Steer / Queue)", Keywords: "steer queue busy running follow-up message interrupt send"},
+				{Group: "Personal", Section: "models", RowID: "enter-key", Title: "Enter in the message field (Sends / New line)", Keywords: "enter return shift send new line newline message keyboard"},
 			},
 		},
 		{
@@ -285,6 +287,8 @@ func AppSidebar(st *state.AppState) ui.Element {
 			style.Background(func() style.Color { return pal.Get().Chrome }),
 		)
 	holdRowsForPress(sb, act)
+	holdRowsForPointer(st, sb, act)
+	act.moved = st.MoveRow
 
 	isSplit := ui.NewMemo(func() bool {
 		st.Track(state.DomainSidebar)
@@ -719,10 +723,64 @@ func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...st
 // sidebarRows makes rows with build, anew after each of the sidebarUpdates.
 // New colors, which build reads, reach them at once.
 func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
-	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme, state.DomainConnection)
 	ui.Dynamic(func() {
 		updates.Get()
 		build()
+	})
+}
+
+// threadsList names the sidebar's threads for state.ShowGroups.
+const threadsList = "threads"
+
+func captainsGroup(captains []protocol.Thread) []state.ThreadGroup {
+	return []state.ThreadGroup{{Key: captainsGroupKey, Threads: captains}}
+}
+
+func threadsIn(groups []state.ThreadGroup) (out []protocol.Thread) {
+	for _, g := range groups {
+		out = append(out, g.Threads...)
+	}
+	return out
+}
+
+// stillCaptains are the Captains as the sidebar lists them.
+func stillCaptains(st *state.AppState) []protocol.Thread {
+	visible, _ := st.SidebarCaptains()
+	return threadsIn(st.StillGroups(captainsGroupKey, st.SidebarView(), captainsGroup(visible)))
+}
+
+// pointerRest is how long the mouse may lie still on the sidebar before its rows
+// move again: the user is elsewhere, and the list would only get old.
+const pointerRest = 30 * time.Second
+
+// holdRowsForPointer keeps the threads in their order while the mouse is over
+// the sidebar.
+func holdRowsForPointer(st *state.AppState, sb ui.Element, act *sidebarActivityState) {
+	c := ui.Current()
+	stop := func() {}
+	release := func() {
+		stop()
+		if st.HoldRows(false) {
+			act.bump()
+		}
+	}
+	hold := func() {
+		stop()
+		st.HoldRows(true)
+		stop = c.After(pointerRest, release)
+	}
+	sb.OnHover(func(in bool) {
+		if in {
+			hold()
+		} else {
+			release()
+		}
+	})
+	sb.OnPointerMove(func(_, _ float32) { hold() })
+	ui.OnCleanup(func() {
+		stop()
+		st.HoldRows(false)
 	})
 }
 
@@ -773,6 +831,7 @@ func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collap
 			return nil
 		}
 		visible, _ := st.SidebarCaptains()
+		visible = threadsIn(st.ShowGroups(captainsGroupKey, st.SidebarView(), captainsGroup(visible)))
 		ids := make([]string, len(visible))
 		for i, capThread := range visible {
 			ids[i] = capThread.ID
@@ -793,8 +852,7 @@ func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collap
 		}, func() {
 			sidebarRows(st, act, func() {
 				if capThread, ok := findCaptain(st, id); ok {
-					visible, _ := st.SidebarCaptains()
-					renderCaptainRow(st, capThread, threadIDsOf(visible))
+					renderCaptainRow(st, capThread, threadIDsOf(stillCaptains(st)))
 				}
 			})
 		})
@@ -1128,6 +1186,13 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
 	filtered := st.SidebarThreads()
 
+	if unknown := st.ThreadsUnknown(); unknown != "" {
+		if st.Sidebar.ThreadGrouping == state.GroupProjects && filter == "" {
+			defer renderSidebarAddProjectButton(st)
+		}
+		theme.Label(theme.Small, unknown, p.TextSecondary).Key("sb-threads-loading").Style(style.Padding(16, 10))
+		return
+	}
 	if len(filtered) == 0 {
 		msg := "No threads yet"
 		if filter != "" {
@@ -1157,13 +1222,13 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 }
 
 func renderThreadsFlat(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range state.FlatThreadGroups(threads) {
+	for _, g := range st.ShowGroups(threadsList, st.SidebarView(), state.FlatThreadGroups(threads)) {
 		renderThreadGroup(st, act, g.Key, g.Title, g.Threads)
 	}
 }
 
 func renderThreadsByProject(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range st.GroupThreads(threads) {
+	for _, g := range st.ShowGroups(threadsList, st.SidebarView(), st.GroupThreads(threads)) {
 		if g.ProjectID != "" {
 			projID := g.ProjectID
 			renderThreadGroupWithMenu(st, act, g.Key, g.Title, g.Threads, func(m *ui.Menu) {
@@ -1225,7 +1290,7 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 }
 
 func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range st.GroupThreads(threads) {
+	for _, g := range st.ShowGroups(threadsList, st.SidebarView(), st.GroupThreads(threads)) {
 		renderFolderDropSection(st, act, g.FolderID, g.Key, g.Title, g.Threads)
 	}
 }
@@ -1366,6 +1431,11 @@ func formatRelativeTime(now, ts time.Time) string {
 	}
 }
 
+// followShortTime is formatRelativeTime for a label, which goes on by itself.
+func followShortTime(ts time.Time) func() string {
+	return thread.FollowTime(func() time.Time { return ts }, formatRelativeTime)
+}
+
 // workMark draws the activity display of a thread at work. It stands still
 // while the thread only waits for its work in the background.
 func workMark(th protocol.Thread) {
@@ -1377,7 +1447,7 @@ func workMark(th protocol.Thread) {
 
 // sidebarStatusGlyph draws the fixed 16px leading status column of a thread
 // row: spinner while running, amber dot when it needs you, danger dot when it
-// failed, check when settled, hollow dot when idle and unread.
+// failed, hollow dot when idle and unread, check when settled.
 func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 	p := theme.Current()
 	ui.Row().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
@@ -1388,10 +1458,10 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 			theme.Lamp(p.Warning)
 		case th.AtWork():
 			workMark(th)
-		case th.Settled || th.Disposition == protocol.DispositionSettled:
-			theme.Icon("checkmark", 10, p.TextFaint)
 		case th.UnreadCount > 0:
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+		case th.Settled || th.Disposition == protocol.DispositionSettled:
+			theme.Icon("checkmark", 10, p.TextFaint)
 		}
 	})
 }
@@ -1527,7 +1597,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					buildThreadContextMenu(m, st, act, threadID, stop)
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
-					theme.Tabular(theme.Label(theme.Readout, relTime, p.TextMuted)).Style(
+					theme.Tabular(theme.Readout.Apply(ui.Text(followShortTime(ts)))).Style(
+						style.TextColor(p.TextMuted),
 						style.SingleLine(true),
 						style.Shrink(0),
 						style.Opacity(func() float32 {
@@ -1601,7 +1672,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	})
 
 	if th.Kind != protocol.ThreadKindCaptain {
-		for _, sub := range state.SubagentTree(th.ID, st.SubagentsForParent) {
+		for _, sub := range st.ShowSubagentTree(th.ID) {
 			renderSubagentRow(st, groupKey, sub.Thread, sub.Depth)
 		}
 	}
@@ -1972,7 +2043,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		}
 		m.Separator()
 		m.Item("Delete").Danger().OnClick(func() {
-			st.DismissPendingLaunch(threadID)
+			st.DismissLaunchToDraft(threadID)
 		})
 		return
 	}
@@ -2129,7 +2200,8 @@ var activitySettledSection = activitySectionSpec{
 }
 
 func collectActivityBuckets(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) [4][]protocol.Thread {
-	return collectActivityBucketsAt(st, act, threads, ui.Current().Now())
+	groups := activityGroups(st, act, threads, ui.Current().Now())
+	return activityBucketsOf(st.ShowGroups(threadsList, st.SidebarView(), groups))
 }
 
 func renderSidebarActivity(st *state.AppState, act *sidebarActivityState, buckets [4][]protocol.Thread) {
@@ -2204,7 +2276,7 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 		}
 
 		if len(items) == 0 && spec.emptyText != "" {
-			theme.Label(theme.Small, spec.emptyText, p.TextFaint).
+			theme.Label(theme.Small, cmp.Or(st.ThreadsUnknown(), spec.emptyText), p.TextFaint).
 				Key("act-empty-" + spec.key).
 				Style(style.Padding(theme.Space4, 10, theme.Space6, 10))
 			return
@@ -2454,7 +2526,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
 	default:
 		if rel := formatRelativeTime(now, ts); rel != "" {
-			theme.Tabular(theme.Label(theme.Small, rel, dim)).Style(style.SingleLine(true), style.Shrink(0))
+			theme.Tabular(theme.Small.Apply(ui.Text(followShortTime(ts)))).Style(style.TextColor(dim), style.SingleLine(true), style.Shrink(0))
 		}
 	}
 }

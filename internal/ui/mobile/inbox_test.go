@@ -453,6 +453,42 @@ func TestInboxSearchFindsSubagents(t *testing.T) {
 	wantNoTexts(t, tt, "Parser of")
 }
 
+// The search finds threads on every tab, whichever is open.
+func TestInboxSearchFindsThreadsOfAllTabs(t *testing.T) {
+	st, sh, tt := settledPhone(t, 1)
+	st.UpsertThread(protocol.Thread{ID: "w", Title: "Busy thread", Status: protocol.ThreadStatusWorking})
+	st.UpsertThread(protocol.Thread{ID: "i", Title: "Idle thread", Status: protocol.ThreadStatusIdle})
+	st.Touch(state.DomainThreads)
+	for _, bucket := range []string{bucketInbox, bucketWorking, bucketSettled} {
+		sh.ActivityBucket = bucket
+		sh.searchQuerySig.Set("thread")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Inbox, 1, expanded", "Idle thread", "Working, 1, expanded", "Busy thread", "Settled, 1, expanded", "Settled thread 0")
+		wantNoTexts(t, tt, "Filter Working")
+		sh.searchQuerySig.Set("")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Filter Working")
+	}
+}
+
+func TestInboxSaysThatThreadsLoad(t *testing.T) {
+	st, sh, tt := settledPhone(t, 0)
+	st.Threads, st.ThreadsListed = nil, false
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading threads…")
+	wantNoTexts(t, tt, "zero", "No settled")
+	sh.searchQuerySig.Set("parser")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading threads…")
+	wantNoTexts(t, tt, "No matching")
+	sh.searchQuerySig.Set("")
+	st.ShowThreads(nil)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, "Loading threads…")
+}
+
 // A query that finds nothing also ends the folds of the one before it.
 func TestInboxFoldsEndWithTheirQuery(t *testing.T) {
 	st, sh, tt := settledPhone(t, 2)
@@ -468,5 +504,54 @@ func TestInboxFoldsEndWithTheirQuery(t *testing.T) {
 	rows("nothing has this")
 	if again := rows("thread"); again != all {
 		t.Errorf("%d rows after another query, want %d", again, all)
+	}
+}
+
+// Rows stay under a finger, also one whose thread changes its tab, and move again
+// once it is up, wherever that is.
+func TestInboxRowsStayUnderAFinger(t *testing.T) {
+	work := func(st *state.AppState, tt *ui.Tester, status protocol.ThreadStatus) {
+		st.UpdateThreadCopies("a", func(th *protocol.Thread) { th.Status = status })
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	far := ui.Point{X: 200, Y: 820} // on the tab bar
+	for name, end := range map[string]func(*state.AppState, *Shell, *ui.Tester, ui.Point){
+		"up on the row": func(_ *state.AppState, _ *Shell, tt *ui.Tester, at ui.Point) {
+			tt.FingerMove(ui.Point{X: at.X, Y: at.Y + 60})
+			tt.FingerUp(ui.Point{X: at.X, Y: at.Y + 60})
+		},
+		"up elsewhere": func(_ *state.AppState, _ *Shell, tt *ui.Tester, _ ui.Point) { tt.FingerMove(far); tt.FingerUp(far) },
+		"the view closes": func(_ *state.AppState, sh *Shell, tt *ui.Tester, _ ui.Point) {
+			sh.openTab(TabAgents)
+			advanceFrames(tt, time.Second)
+			sh.openTab(TabInbox)
+		},
+		"taken by the system": func(_ *state.AppState, _ *Shell, tt *ui.Tester, _ ui.Point) {
+			tt.FingerCancel()
+			advanceFrames(tt, touchRest+time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, sh, tt := settledPhone(t, 0)
+			sh.ActivityBucket = bucketInbox
+			st.UpsertThread(protocol.Thread{ID: "a", Title: "First thread", Status: protocol.ThreadStatusIdle})
+			st.UpsertThread(protocol.Thread{ID: "b", Title: "Second thread", Status: protocol.ThreadStatusIdle})
+			st.Touch(state.DomainThreads)
+			sh.touch()
+			advanceFrames(tt, 300*time.Millisecond)
+			r, ok := tt.Find("Second thread")
+			if !ok {
+				t.Fatalf("texts=%q", tt.Texts())
+			}
+			at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+			tt.FingerDown(at)
+			work(st, tt, protocol.ThreadStatusWorking)
+			wantTexts(t, tt, "First thread", "Second thread")
+			end(st, sh, tt, at)
+			advanceFrames(tt, time.Second)
+			wantTexts(t, tt, "Second thread")
+			wantNoTexts(t, tt, "First thread")
+		})
 	}
 }

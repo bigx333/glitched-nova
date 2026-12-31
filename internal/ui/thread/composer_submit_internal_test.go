@@ -34,7 +34,7 @@ func composerSubmitFixture(t *testing.T) (*state.AppState, *composerState, *ui.T
 		return protocol.ProviderInfo{
 			ID: id, Name: name, Available: true, Authenticated: true, DefaultModel: "m-" + id,
 			Capabilities: protocol.ProviderCapabilities{Images: images},
-			Models:       []protocol.ModelInfo{{ID: "m-" + id, ProviderID: id, Name: "M " + id, Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "m-" + id, ProviderID: id, Name: "M " + id, Enabled: true, SupportsEffort: true}},
 		}
 	}
 	st.SetProviders([]protocol.ProviderInfo{provider("vision", "Vision", true), provider("textonly", "TextOnly", false)})
@@ -76,7 +76,7 @@ func hasToast(st *state.AppState, sub string) bool {
 	return false
 }
 
-func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
+func TestComposerEnterWithPendingUploadsWaitsForThem(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		mods ui.Modifiers
@@ -87,7 +87,7 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cs, tt, sent := composerSubmitFixture(t)
 			typeDraft(t, tt, "hello there")
-			cs.PendingUploads.Set(1)
+			cs.uploads.Peek().Pending.Set(1)
 
 			tt.Key(tc.mods, ui.KeyEnter)
 			if len(*sent) != 0 {
@@ -96,14 +96,16 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 			if got := draftValue(tt); got != "hello there" {
 				t.Fatalf("draft lost on blocked send: %q", got)
 			}
-			if !hasToast(st, "Attachments still uploading") {
-				t.Fatalf("expected uploading toast, got %+v", st.Toasts)
+			tt.Frame()
+			if !tt.HasText("Sends when the upload is done") {
+				t.Fatalf("it doesn't say that it waits: %q", tt.Texts())
 			}
 
-			cs.PendingUploads.Set(0)
-			tt.Key(tc.mods, ui.KeyEnter)
+			cs.uploadDone(st, cs.uploads.Peek(), true)
+			cs.uploadDone(st, cs.uploads.Peek(), true) // nothing is left to send
+			tt.Frame()
 			if len(*sent) != 1 || (*sent)[0] != "hello there" {
-				t.Fatalf("expected send once uploads finished, sent %q", *sent)
+				t.Fatalf("expected one send once uploads finished, sent %q", *sent)
 			}
 			if got := draftValue(tt); got != "" {
 				t.Fatalf("draft should clear after send, got %q", got)
@@ -325,6 +327,15 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 	st.Toasts = nil
 	cs.Attachments.Set([]composerAttachment{shot, card})
 	tt.Frame()
+	// A send that waited for an upload goes unwatched, so it leaves nothing out.
+	cs.uploads.Peek().Pending.Set(1)
+	tt.Key(0, ui.KeyEnter)
+	cs.uploadDone(st, cs.uploads.Peek(), true)
+	tt.Frame()
+	if len(sentAtts) != 0 || len(cs.Attachments.Peek()) != 2 || cs.Draft.Peek() == "" || !hasToast(st, "Message not sent") {
+		t.Fatalf("after the wait: sent=%v draft=%q toasts=%+v", sentAtts, cs.Draft.Peek(), st.Toasts)
+	}
+	st.Toasts = nil
 	tt.Key(0, ui.KeyEnter)
 	if hasToast(st, "Remove images to send") || len(sentAtts) != 1 {
 		t.Fatalf("a card's hidden screenshot blocked the send: sent=%d toasts=%+v", len(sentAtts), st.Toasts)

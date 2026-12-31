@@ -42,18 +42,14 @@ func effortPillMeta(e protocol.ReasoningEffort, p theme.Palette) (pill string, c
 }
 
 func resolveActiveProviderID(cs *composerState, groups []providerModelGroup) string {
-	if cs != nil && cs.ProviderID != nil && strings.TrimSpace(cs.ProviderID.Get()) != "" {
-		return strings.TrimSpace(cs.ProviderID.Get())
+	var now ModelPick
+	if cs != nil && cs.ProviderID != nil {
+		now.ProviderID = cs.ProviderID.Get()
 	}
-	if cs != nil && cs.ModelID != nil && strings.TrimSpace(cs.ModelID.Get()) != "" {
-		if pid := providerForModel(groups, cs.ModelID.Get()); pid != "" {
-			return pid
-		}
+	if cs != nil && cs.ModelID != nil {
+		now.ModelID = cs.ModelID.Get()
 	}
-	if len(groups) > 0 {
-		return groups[0].ProviderID
-	}
-	return ""
+	return now.inUse(groups)
 }
 
 func familySubtitle(g providerModelGroup) string {
@@ -71,16 +67,6 @@ func familySubtitle(g providerModelGroup) string {
 	default:
 		return fmt.Sprintf("%d models", len(g.Models))
 	}
-}
-
-func unauthenticatedProviderHint(st *state.AppState, hostID, providerID string) string {
-	if !strings.EqualFold(strings.TrimSpace(providerID), "antigravity") {
-		return ""
-	}
-	if st != nil && st.IsSandboxHost(hostID) {
-		return "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
-	}
-	return "Set GEMINI_API_KEY or run agy acp --login to enable Gemini models."
 }
 
 func filterValidSpeeds(raw []protocol.ModelSpeed) []protocol.ModelSpeed {
@@ -176,12 +162,9 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 		return threadPaletteCtx(c, st)
 	}
 	type pickerSnapshot struct {
-		p              theme.Palette
-		hostID         string
 		groups         []providerModelGroup
 		label          string
 		activeProv     string
-		efforts        []effortInfo
 		activeEffort   effortInfo
 		effPill        string
 		effColor       style.Color
@@ -207,15 +190,15 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 		efforts := effortsForSelection(groups, activeProv, modID, p.Dark)
 		activeEffort := efforts[effortLevelIndex(efforts, eff)]
 		effPill, effColor := effortPillMeta(eff, p)
+		if !modelHasEffort(groups, activeProv, modID) {
+			effPill, activeEffort = "", effortInfo{}
+		}
 		speeds := supportedSpeeds(st, cs, hostID)
 		hasSpeed := sp == protocol.ModelSpeedFast || sp == protocol.ModelSpeedUltrafast
 		return pickerSnapshot{
-			p:              p,
-			hostID:         hostID,
 			groups:         groups,
 			label:          label,
 			activeProv:     activeProv,
-			efforts:        efforts,
 			activeEffort:   activeEffort,
 			effPill:        effPill,
 			effColor:       effColor,
@@ -313,294 +296,46 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 		theme.Icon("chevron.down", 10, ui.Untrack(pFn).TextFaint)
 	})
 
-	persistSelection := func(provID, modID string) {
-		cs.UserPickedModel = true
-		speed := cs.Speed.Peek()
-		if !slices.Contains(supportedSpeedsForModel(ui.Untrack(snapFn).groups, provID, modID), speed) {
-			speed = protocol.ModelSpeedStandard
-		}
-		// The speed always goes along: an earlier model that would have
-		// cleared it can still be refused.
-		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{ProviderID: &provID, ModelID: &modID, Speed: &speed})
-	}
-
-	persistEffort := func(eff protocol.ReasoningEffort) {
-		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{Effort: &eff})
-	}
-
-	persistSpeed := func(next protocol.ModelSpeed) {
-		cs.UserPickedSpeed = true
-		if next == protocol.ModelSpeedFast || next == protocol.ModelSpeedUltrafast {
-			cs.SpeedChangedAt.Set(c.Now())
-		}
-		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{Speed: &next})
+	picker := ModelPicker{
+		Key: keyPrefix,
+		Now: func() ModelPick {
+			return ModelPick{activeHostForComposer(st, cs, threadID), cs.ProviderID.Get(), cs.ModelID.Get(), cs.Effort.Get(), cs.Speed.Get(), cs.SpeedChangedAt.Get()}
+		},
+		Change: func(p protocol.ThreadUpdateParams) {
+			switch {
+			case p.ModelID != nil:
+				cs.UserPickedModel = true
+			case p.Speed != nil:
+				cs.UserPickedSpeed = true
+				if *p.Speed != protocol.ModelSpeedStandard {
+					cs.SpeedChangedAt.Set(c.Now())
+				}
+			}
+			cs.changeSettings(st, threadID, p)
+		},
+		Family:  cs.ActiveModelFamily,
+		Palette: pFn,
 	}
 
 	theme.CoverWhile(cs.ShowModelPop)
 	ui.PopoverBase(btn, cs.ShowModelPop, func(panel ui.Element) {
-		activeFamilyIdxFn := func(groups []providerModelGroup, activeProv string) int {
-			fam := cs.ActiveModelFamily.Get()
-			for i, g := range groups {
-				if g.ProviderID == fam {
-					return i
-				}
-			}
-			for i, g := range groups {
-				if g.ProviderID == activeProv {
-					return i
-				}
-			}
-			if len(groups) > 0 {
-				return 0
-			}
-			return -1
-		}
-
 		panel.Key(keyPrefix+"-model-pop").
 			Style(style.Width(512), style.Margin(0, 0, 0, -theme.Space4))
+		// Escape goes back to the message.
+		panel.OnKey(func(k ui.KeyEvent) bool {
+			if k.Key != ui.KeyEscape || k.Mods != 0 {
+				return false
+			}
+			cs.ShowModelPop.Set(false)
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
+			}
+			return true
+		})
 
 		popoverPanel(panel, ui.Untrack(pFn)).
 			Children(func() {
-				ui.Column().Style(style.Width(style.Fill)).Children(func() {
-					// Top two-pane family + model browser.
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
-						// Left column: 172px provider families rail.
-						ui.Column().Key(keyPrefix+"-model-families").
-							Style(
-								style.Width(172),
-								style.Height(func() float32 { return twoPaneModelsHeight(snapFn().groups) + modelPaneLabelH }),
-								style.Padding(theme.Space6),
-								style.Gap(theme.Space2),
-								style.NoShrink(true),
-							).
-							Children(func() {
-								theme.SectionLabel(theme.SectionLabelSpec{Title: "Provider"})
-								ui.Dynamic(func() {
-									s := snapFn()
-									p := s.p
-									groups := s.groups
-									activeIdx := activeFamilyIdxFn(groups, s.activeProv)
-									if len(groups) == 0 {
-										msg := "No providers"
-										if st != nil && st.ProvidersLoading {
-											msg = "Loading…"
-										}
-										theme.Label(theme.Small, msg, p.TextMuted).Style(style.Padding(theme.Space8))
-										return
-									}
-									for _, grp := range groups {
-										g := grp
-										labName := theme.LabName(g.ProviderID)
-										if labName == "" {
-											labName = g.ProviderName
-										}
-										isFamActive := activeIdx >= 0 && groups[activeIdx].ProviderID == g.ProviderID
-										famRow := theme.ListRow(keyPrefix+"-fam-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isFamActive}).
-											Label(labName).
-											OnHover(func(in bool) {
-												if in && cs.ActiveModelFamily.Peek() != g.ProviderID {
-													cs.ActiveModelFamily.Set(g.ProviderID)
-												}
-											})
-										famRow.OnClick(func() {
-											cs.ActiveModelFamily.Set(g.ProviderID)
-										})
-										famRow.Children(func() {
-											theme.ProviderTile(g.ProviderID, 22)
-											ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-												theme.Label(theme.BodyStrong, labName, p.Text).Style(style.SingleLine(true))
-												theme.Label(theme.Small, familySubtitle(g), p.TextMuted).Style(style.SingleLine(true))
-											})
-											theme.Icon("chevron.right", 10, p.TextFaint)
-										})
-									}
-								})
-							})
-
-						theme.VerticalDivider()
-
-						// Right column: consistent-height scrollable models list.
-						ui.Column().Style(
-							style.Grow(1),
-							style.Shrink(1),
-							style.MinWidth(0),
-							style.Height(func() float32 { return twoPaneModelsHeight(snapFn().groups) + modelPaneLabelH }),
-							style.Padding(theme.Space6),
-						).Children(func() {
-							theme.SectionLabel(theme.SectionLabelSpec{Title: "Model"})
-							ui.ScrollView().Key(keyPrefix+"-model-scroll").
-								Style(style.Width(style.Fill), style.Grow(1)).
-								Children(func() {
-									ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
-										ui.Dynamic(func() {
-											s := snapFn()
-											p := s.p
-											groups := s.groups
-											activeIdx := activeFamilyIdxFn(groups, s.activeProv)
-											if activeIdx < 0 {
-												emptyMsg := "No CLI models found"
-												if st != nil && st.ProvidersLoading {
-													emptyMsg = "Loading CLI models…"
-												}
-												theme.Label(theme.Small, emptyMsg, p.TextMuted).Style(style.Padding(theme.Space8))
-												return
-											}
-											g := groups[activeIdx]
-											labName := theme.LabName(g.ProviderID)
-											if labName == "" {
-												labName = g.ProviderName
-											}
-											curProv := cs.ProviderID.Get()
-											curMod := cs.ModelID.Get()
-											if len(g.Models) == 0 {
-												if g.Available && g.Authenticated {
-													selected := curProv == g.ProviderID && curMod == ""
-													defLabel := labName + " Default"
-													row := theme.ListRow(keyPrefix+"-mod-default-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: selected}).
-														Label(defLabel)
-													row.OnClick(func() {
-														persistSelection(g.ProviderID, "")
-													})
-													row.Children(func() {
-														ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-															theme.Label(theme.BodyStrong, defLabel, p.Text).Style(style.SingleLine(true))
-															theme.Label(theme.Small, "Use "+labName+"'s default model", p.TextMuted).Style(style.SingleLine(true))
-														})
-														if selected {
-															theme.Icon("checkmark", 13, p.Accent)
-														}
-													})
-												} else if g.Available && !g.Authenticated {
-													if hint := unauthenticatedProviderHint(st, s.hostID, g.ProviderID); hint != "" {
-														theme.CardSurface(ui.Column().Key(keyPrefix+"-mod-auth-hint-"+g.ProviderID), p).
-															Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
-															Children(func() {
-																theme.Label(theme.BodyStrong, "Sign in to enable Gemini", p.Text)
-																theme.Label(theme.Small, hint, p.TextSecondary).Style(style.LineHeight(1.45))
-															})
-													} else {
-														theme.Label(theme.Small, "No models available", p.TextMuted).Style(style.Padding(theme.Space8))
-													}
-												} else {
-													theme.Label(theme.Small, "No models available", p.TextMuted).Style(style.Padding(theme.Space8))
-												}
-												return
-											}
-
-											for _, model := range st.FavoritesFirst(g.Models) {
-												mod := model
-												shortName := mod.Name
-												if shortName == "" {
-													shortName = mod.ID
-												}
-												selected := curMod == mod.ID && (curProv == "" || curProv == g.ProviderID)
-												sub := modelRowSubtitle(g, mod)
-												rowH := theme.RowHeight
-												if sub != "" {
-													rowH = theme.RowHeightTwoLine
-												}
-												row := theme.ListRow(keyPrefix+"-mod-"+g.ProviderID+"-"+mod.ID, theme.ListRowSpec{Height: rowH, Selected: selected}).
-													Label(shortName)
-												row.OnClick(func() {
-													persistSelection(g.ProviderID, mod.ID)
-												})
-												row.Children(func() {
-													ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-														theme.Label(theme.BodyStrong, shortName, p.Text).Style(style.SingleLine(true))
-														if sub != "" {
-															theme.Label(theme.Small, sub, p.TextMuted).Style(style.SingleLine(true))
-														}
-													})
-													if selected {
-														theme.Icon("checkmark", 13, p.Accent)
-													}
-												})
-											}
-										})
-									})
-								})
-						})
-					})
-
-					theme.Divider()
-
-					// Glitched Effort Slider + right-aligned conditional Fast/Superfast toggles & CLI refresh.
-					renderEffortSlider(
-						pFn,
-						keyPrefix,
-						func() []effortInfo { return snapFn().efforts },
-						cs.Effort.Get,
-						persistEffort,
-						func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
-								ui.Dynamic(func() {
-									s := snapFn()
-									for _, sp := range []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast} {
-										if slices.Contains(s.speeds, sp) {
-											renderSpeedToggle(s.p, keyPrefix, cs, sp, persistSpeed)
-										}
-									}
-								})
-
-								refreshBtn := theme.ButtonFrame(keyPrefix+"-model-refresh", theme.ButtonGhost, theme.SizeCompact, false).
-									Style(style.Width(theme.SizeCompact.Height()), style.Padding(0)).
-									Tooltip("Re-probe installed CLI providers").
-									Label("Refresh models")
-								refreshBtn.OnClick(func() {
-									refreshComposerModels(st, ui.Untrack(snapFn).hostID)
-								})
-								refreshBtn.Children(func() {
-									refreshIcon(12.5, func() style.Color { return pFn().TextMuted })
-								})
-							})
-						},
-					)
-				})
+				ui.Column().Style(style.Width(style.Fill)).Children(func() { picker.Render(st) })
 			})
 	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: theme.Space8})
-}
-
-// modelPaneLabelH is the room the Provider and Model section labels take.
-const modelPaneLabelH float32 = 28
-
-// renderSpeedToggle draws the Fast or Superfast switch beside the effort
-// label: a ghost control that turns into a tonal chip of its speed's hue
-// when on, with its bolt strike kept.
-func renderSpeedToggle(p theme.Palette, keyPrefix string, cs *composerState, speed protocol.ModelSpeed, persist func(protocol.ModelSpeed)) {
-	on := cs.Speed.Get() == speed
-	key, zapKey, label, tip, hue := keyPrefix+"-speed-fast", keyPrefix+"-speed-fast-zap", "Fast", "Fast mode", theme.ElectricBlue
-	if speed == protocol.ModelSpeedUltrafast {
-		key, zapKey, label, tip, hue = keyPrefix+"-speed-ultrafast", keyPrefix+"-speed-ultra-zap", "Superfast", "Superfast mode", theme.UltrafastColor
-	}
-	hovered := ui.NewSignal(false)
-	b := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).
-		Role(ui.RoleSwitch).
-		Checked(on).
-		Tooltip(tip).
-		Label(label).
-		OnHover(hovered.Set)
-	if on {
-		b.Style(style.Background(p.Tint(hue).Soft))
-	}
-	b.OnClick(func() {
-		if on {
-			persist(protocol.ModelSpeedStandard)
-		} else {
-			persist(speed)
-		}
-	})
-	b.Children(func() {
-		ui.DynamicOn(hovered.Get, func(hv bool) {
-			ink, iconCol := p.TextMuted, p.TextMuted
-			switch {
-			case on:
-				t := p.Tint(hue)
-				ink, iconCol = t.Ink, hue
-			case hv:
-				ink, iconCol = p.Text, p.Text
-			}
-			theme.ZapIcon(zapKey, 12, speed == protocol.ModelSpeedUltrafast, on, iconCol, cs.SpeedChangedAt.Peek(), on)
-			theme.Label(theme.SmallStrong, label, ink).Style(style.SingleLine(true))
-		})
-	})
 }

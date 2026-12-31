@@ -45,6 +45,7 @@ const (
 	MethodWorktreeArchive     = "worktree.archive"
 	MethodWorktreeRestore     = "worktree.restore"
 	MethodWorktreeDelete      = "worktree.delete"
+	MethodWorktreeDeletePreview = "worktree.deletePreview"
 	MethodWorktreeInstallRift = "worktree.installRift"
 
 	// thread.*
@@ -53,6 +54,7 @@ const (
 	MethodThreadCreate          = "thread.create"
 	MethodThreadUpdate          = "thread.update"
 	MethodThreadDelete          = "thread.delete"
+	MethodThreadDeletePreview    = "thread.deletePreview"
 	MethodThreadArchive         = "thread.archive"
 	MethodThreadPin             = "thread.pin"
 	MethodThreadSettle          = "thread.settle"
@@ -495,6 +497,21 @@ type ThreadDeleteParams struct {
 	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// Agreed has the ID of each thing that the user agreed to lose: WorkLoss.ID and
+	// SandboxDeletePreview.AgreeID. With one for a sandbox, the fields above, which
+	// don't say for which sandbox they are, count for nothing.
+	Agreed []string `json:"agreed,omitempty"`
+}
+
+// ThreadDeletePreviewParams asks what would go with threads if all of them were
+// deleted. ThreadDeleteParams says how to agree to it.
+type ThreadDeletePreviewParams struct {
+	IDs []string `json:"ids"`
+}
+
+type ThreadDeletePreviewResult struct {
+	Losses    []WorkLoss             `json:"losses,omitempty"`
+	Sandboxes []SandboxDeletePreview `json:"sandboxes,omitempty"`
 }
 
 // IDParams addresses a single resource by ID.
@@ -696,10 +713,14 @@ type WorktreeEnsureParams struct {
 	Branch     string `json:"branch,omitempty"`
 }
 
+// WorktreeDeleteParams deletes a worktree. If work would go with it, the call is
+// refused with WorkLossNeedsConfirm, unless Agreed has the ID of the loss or
+// Force is set, which deletes whatever is there.
 type WorktreeDeleteParams struct {
 	ID           string `json:"id"`
 	Force        bool   `json:"force,omitempty"`
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
+	Agreed     []string `json:"agreed,omitempty"`
 }
 
 type WorktreeInstallRiftParams struct {
@@ -758,6 +779,8 @@ type ThreadCreateParams struct {
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
+	// StartedBy tells another machine whose the first message is.
+	StartedBy      RunStarter      `json:"startedBy,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
 	LaunchID       string          `json:"launchId,omitempty"`
@@ -793,7 +816,7 @@ type ThreadUpdateParams struct {
 	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
 	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
-	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
+	TodoChange     json.RawMessage  `json:"todoChange,omitempty"` // What older apps send to change an agent's list. It is refused.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 
 	// KeepLowerAccess has PermissionMode not replace one that allows less. A
@@ -820,6 +843,9 @@ type ThreadToggleParams struct {
 type ThreadMarkReadParams struct {
 	ID     string `json:"id"`
 	Unread bool   `json:"unread,omitempty"`
+	// AnsweredAt is that of the thread that the user saw: a later answer stays
+	// unread. Without it, all there is counts as read.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 }
 
 type ThreadForkParams struct {
@@ -1036,6 +1062,8 @@ type MessageListResult struct {
 	Cached       bool          `json:"cached,omitempty"`
 	Unchanged    bool          `json:"unchanged,omitempty"`
 	OwnCopy      bool          `json:"-"` // The app read it from its own copy.
+	// LastRun is the last one that has ended.
+	LastRun *Run `json:"lastRun,omitempty"`
 }
 
 // MayHaveArrived ends the error of a send that got no answer.
@@ -1049,6 +1077,8 @@ type MessageSendParams struct {
 	// leaves as it is sent. Its settings are for its own turn and don't become
 	// the thread's.
 	FromQueue string `json:"-"`
+	// Continues is for a run that goes on by itself with one that was cut off.
+	Continues string `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
@@ -1065,6 +1095,9 @@ type MessageSendParams struct {
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
 	MayAskUser bool `json:"mayAskUser,omitempty"`
+	// StartedBy is for the run that the message starts. The hub sets it for an
+	// agent's message. Without it, a message from an app is the user's.
+	StartedBy RunStarter `json:"startedBy,omitempty"`
 }
 
 // SendNeedsUser is in the details of a refused message.send for which the user
@@ -1467,6 +1500,9 @@ type GitDiffParams struct {
 	FromSHA      string    `json:"fromSha,omitempty"`
 	ToSHA        string    `json:"toSha,omitempty"`
 	Path         string    `json:"path,omitempty"`
+	// Recount only has the hub count the uncommitted changes again, soon and never
+	// twice at once. A git_change event tells the number if it is another one.
+	Recount bool `json:"recount,omitempty"`
 }
 
 type GitDiffResult struct {

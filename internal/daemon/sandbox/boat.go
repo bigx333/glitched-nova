@@ -79,7 +79,7 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 	return protocol.SandboxProviderInfo{
 		ID:          protocol.SandboxProviderBoat,
 		Name:        "Boat.dev",
-		Description: "Full-root Ubuntu 24.04 x86_64 cloud VMs with persistent snapshots, fork, SSH, and pre-installed Claude Code, Codex, and Docker.",
+		Description: "Full-root Ubuntu 24.04 x86_64 cloud VMs with persistent snapshots, fork, SSH, and pre-installed Claude Code, Codex, Antigravity, and Docker.",
 		DocsURL:     "https://docs.boat.dev",
 		Available:   true,
 		Capabilities: protocol.SandboxCapabilities{
@@ -94,7 +94,7 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 			SupportsBrowserURL: true,
 			SupportsOAuth:      true,
 			SupportsExecStream: true,
-			PreinstalledAgents: []string{"claude", "codex"},
+			PreinstalledAgents: []string{"claude", "codex", "antigravity"},
 			Sizes: []protocol.SandboxSizeSpec{
 				{ID: "small", Label: "Small (2 vCPU · 4 GB RAM)", VCPU: 2, MemoryMB: 4096},
 				{ID: "default", Label: "Default (4 vCPU · 8 GB RAM)", VCPU: 4, MemoryMB: 8192, Default: true},

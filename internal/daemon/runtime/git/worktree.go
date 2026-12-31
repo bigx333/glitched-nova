@@ -613,9 +613,11 @@ func (m *WorktreeManager) Restore(ctx context.Context, worktreePath string) erro
 	return m.writeArchiveMetadata(canonWT, archiveMetadata{RestoredAt: time.Now().UTC()})
 }
 
-// Delete removes a git worktree via `git worktree remove` (with `--force` if set),
-// if Nova made it, and optionally deletes its local branch.
-func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath string, force, deleteBranch bool) error {
+// Delete removes a git worktree via `git worktree remove`, if Nova made it, and
+// optionally deletes its local branch. If work would go that opts doesn't allow
+// for, it does nothing and returns protocol.NewWorkLossNeedsConfirm.
+func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath string, opts DeleteOptions) error {
+	force, deleteBranch := opts.Force, opts.DeleteBranch
 	ident, err := m.runner.CheckoutIdentity(ctx, repoPath)
 	if err != nil {
 		return err
@@ -643,8 +645,22 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
+	forGood := opts.Force // a Rift copy that Rift can't move to its trash
+	if !opts.Force && !opts.Unused {
+		loss, err := m.WorkLoss(ctx, ident.Path, canonWT)
+		if err != nil {
+			return err
+		}
+		if loss.ID != "" && !slices.Contains(opts.Agreed, loss.ID) {
+			return protocol.NewWorkLossNeedsConfirm(loss)
+		}
+		// Git still refuses if files have changed since the look, unless it has to be forced.
+		forGood = loss.ID != "" && loss.Trash == ""
+		force = loss.ChangedCount > 0 || loss.Submodules || loss.Unchecked != ""
+	}
+
 	if hasRiftMarker(canonWT) {
-		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, force); err != nil {
+		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood); err != nil {
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))
@@ -698,8 +714,8 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		if berr != nil {
 			return berr
 		}
-		flag := "-d"
-		if force {
+		flag := "-d" // It stays if commits would go: the user was told that they stay.
+		if opts.Force {
 			flag = "-D"
 		}
 		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "branch", flag, "--", validBranch)

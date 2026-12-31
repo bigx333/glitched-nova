@@ -42,7 +42,7 @@ func glowState() *state.AppState {
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "opus",
 		Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "xhigh", "max"}},
-		Models:       []protocol.ModelInfo{{ID: "opus", ProviderID: "claude", Name: "Opus 5.5", Enabled: true}},
+		Models:       []protocol.ModelInfo{{ID: "opus", ProviderID: "claude", Name: "Opus 5.5", Enabled: true, SupportsEffort: true}},
 	}})
 	return st
 }
@@ -127,7 +127,7 @@ func TestModelPickerDoesNotOverlapFullAccess(t *testing.T) {
 				if !ok {
 					t.Fatalf("model picker not rendered; texts=%q", tt.Texts())
 				}
-				perm, ok := tt.AccessNamed("Permissions: Full access")
+				perm, ok := tt.AccessNamed("Access: Full access")
 				if !ok {
 					t.Fatalf("Full access picker not rendered; texts=%q", tt.Texts())
 				}

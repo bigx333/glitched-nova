@@ -21,7 +21,7 @@ func newEmptyCodexState(prefProvider, prefModel string) (*mockBackend, *state.Ap
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-5-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Name: "Opus 5.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Name: "Opus 5.6", Enabled: true, SupportsEffort: true}},
 		},
 		{ID: "codex", Name: "Codex", Available: true, Authenticated: true},
 	})

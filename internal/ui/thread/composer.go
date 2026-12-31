@@ -9,8 +9,8 @@
 package thread
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -126,7 +126,8 @@ type composerState struct {
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
 	AttachPathText    *ui.Signal[string]
-	PendingUploads    *ui.Signal[int] // attachment uploads queued or in flight; sending waits for them
+	uploads           *ui.Signal[*state.DraftUploads] // those of the draft at place
+	sendWaiting       func()                          // sends the draft that waited for them
 	uploadQueue       []queuedUpload
 	uploadRunning     bool
 	ShowEnvPanel      *ui.Signal[bool]
@@ -158,6 +159,17 @@ type composerState struct {
 	// mounted, attached once it has (postMountAnnotations).
 	mountAnnotations []state.ChatQuote
 
+	place *draftPlace // whose draft this is; nil if it isn't kept
+	gone  bool        // The view is.
+	// pendingStart is where New thread was to run, until the projects are known.
+	pendingStart *protocol.ThreadCreateParams
+	// The list of commands or mentions above the composer: the key of the marked
+	// one, empty for the first, and the query whose list Escape closed.
+	offerMarked  *ui.Signal[string]
+	offersClosed *ui.Signal[string]
+	chips        MentionChips
+	recall       composerRecall
+
 	// Retained element references
 	// Editor is the draft editor's element, for its focus.
 	Editor    ui.Element
@@ -172,6 +184,10 @@ func (cs *composerState) initSignals() {
 	if cs.editorFocused == nil {
 		cs.editorFocused = ui.NewSignal(false)
 	}
+	if cs.offerMarked == nil {
+		cs.offerMarked, cs.offersClosed = ui.NewSignal(""), ui.NewSignal("")
+	}
+	cs.editor.chips, cs.markdown.chips = &cs.chips, &cs.chips
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
 		cs.codePicker.query = ui.NewSignal("")
@@ -249,8 +265,8 @@ func (cs *composerState) initSignals() {
 	if cs.AttachPathText == nil {
 		cs.AttachPathText = ui.NewSignal("")
 	}
-	if cs.PendingUploads == nil {
-		cs.PendingUploads = ui.NewSignal(0)
+	if cs.uploads == nil {
+		cs.uploads = ui.NewSignal(state.NewDraftUploads())
 	}
 	if cs.ShowEnvPanel == nil {
 		cs.ShowEnvPanel = ui.NewSignal(false)
@@ -330,6 +346,7 @@ type composerOptions struct {
 	SubmitLabel       string
 	Placeholder       string
 	PlaceholderFn     func() string
+	Room              func() float32 // how much taller it can get, if it isn't to outgrow its view
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
@@ -359,6 +376,7 @@ type providerModelGroup struct {
 	Available     bool
 	Authenticated bool
 	LocalOnly     bool
+	Error         string // why it can't be used
 	EffortLevels  []string
 	Models        []protocol.ModelInfo
 }
@@ -412,6 +430,7 @@ func (m Mention) Insert(draft string) (text, threadID string) {
 // the composer's folder.
 type MentionSearch struct {
 	files     map[string][]string
+	last      string // the key of the files that came last
 	inFlight  string
 	offline   bool
 	lastReqAt time.Time
@@ -486,14 +505,11 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 	}
 
 	if st != nil {
-		provs := st.ProvidersForHost(hostID)
-		models := st.ModelsForHost(hostID)
-		if len(provs) == 0 && len(models) == 0 && st.IsRemoteHost(hostID) {
-			provs = st.ProvidersForHost("")
-			models = st.ModelsForHost("")
-		}
+		from := st.CatalogHost(hostID)
+		provs, models := st.ProvidersForHost(from), st.ModelsForHost(from)
 		for _, pr := range provs {
 			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
+			g.Error = cmp.Or(g.Error, strings.TrimSpace(pr.Error))
 			if len(pr.Capabilities.EffortLevels) > 0 && len(g.EffortLevels) == 0 {
 				g.EffortLevels = slices.Clone(pr.Capabilities.EffortLevels)
 			}
@@ -955,17 +971,22 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 	if st == nil || st.Backend == nil {
 		return
 	}
+	if st.IsCloudProviderHost(hostID) {
+		hostID = "" // There is no such machine yet: it is offered the hub's.
+	}
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
+	hub, run := st.OnHub(threadRunCall(st))
+	remote := st.IsRemoteHost(hostID)
 	var res protocol.ProviderListResult
-	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
+	run(20*time.Second, func(ctx context.Context) error {
+		if err := hub.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
 			return nil
 		}
-		if st.IsRemoteHost(hostID) {
-			return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
+		if remote {
+			return hub.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
 		}
-		listed, err := st.Backend.ListProviders(ctx)
+		listed, err := hub.ListProviders(ctx)
 		if err != nil {
 			return err
 		}
@@ -978,7 +999,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
 			return
 		}
-		if st.IsRemoteHost(hostID) {
+		if remote {
 			st.SetHostProviders(hostID, res.Providers)
 			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d models on %s", len(st.ModelsForHost(hostID)), st.HostDisplayName(hostID)))
 			return
@@ -1213,14 +1234,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 	tkFn := func() novaTokens { return novaStyle(pFn()) }
 	reduceMotion := func() bool { return c.Preferences().ReduceMotion }
 
-	isCaptainFn := func() bool {
-		if st != nil && opts.ThreadID != "" {
-			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-				return true
-			}
+	// The hub can't change a Captain that it is still making.
+	noAccessFn := func() bool {
+		if st == nil || !state.IsPendingLaunchID(opts.ThreadID) {
+			return false
 		}
-		return false
+		st.Track(state.DomainThreads)
+		th, ok := st.FindThread(opts.ThreadID)
+		return ok && th.Kind == protocol.ThreadKindCaptain
 	}
 
 	// Keep composer defaults synced when AppState hydrates/updates after mount,
@@ -1315,12 +1336,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if opts.disabled() {
 			return true
 		}
-		if composerUploadsPending(cs) {
-			if st != nil {
-				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
-			}
-			return true
-		}
 		if slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
 			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
 				if dropCardScreenshots(st, cs, reason) {
@@ -1334,12 +1349,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return false
 	}
-	submitWith := func(opts composerOptions, raw string, clearInput func()) bool {
+	submitWith := func(opts composerOptions, raw, delivery string, clearInput func()) bool {
 		if opts.disabled() {
 			return false
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
+		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) {
 			return false
 		}
 		if PlanWaits(st, opts.ThreadID, trimmed) {
@@ -1352,6 +1367,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			}
 			cs.resetDraft("")
 			return false
+		}
+		if composerUploadsPending(cs) {
+			cs.waitToSend(raw, delivery)
+			return opts.ThreadID != "" && cs.place != nil // It goes without this view.
 		}
 		if submitBlocked() {
 			return false
@@ -1378,7 +1397,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return true
 	}
-	submit := func(raw string, clearInput func()) bool { return submitWith(opts, raw, clearInput) }
+	submit := func(raw string, clearInput func()) bool { return submitWith(opts, raw, "", clearInput) }
 	submitNow := func(raw string) { submit(raw, func() {}) }
 	submitAs := func(raw, delivery string) {
 		as := opts
@@ -1387,8 +1406,15 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				opts.OnSubmitAs(text, delivery)
 			}
 		}
-		submitWith(as, raw, func() {})
+		submitWith(as, raw, delivery, func() {})
 	}
+	cs.watchSendWait(st, opts.ThreadID, func(text, delivery string) {
+		if delivery != "" {
+			submitAs(text, delivery)
+			return
+		}
+		submitNow(text)
+	})
 
 	outer := ui.Column().Key(opts.KeyPrefix+"-composer-outer").
 		Style(style.Width(style.Fill), style.Gap(6), style.NoShrink(true))
@@ -1401,56 +1427,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			}
 		})
 
-		// Inline @ mention suggestion popup above composer
-		ui.Show(func() bool {
-			_, active := MentionQuery(cs.Draft.Get())
-			return active
-		}, func() {
-			type mentionKey struct {
-				host  string
-				query string
-				root  string
-				rev   uint64
-				data  uint64
-			}
-			ui.DynamicOn(func() mentionKey {
-				var dv uint64
-				if st != nil {
-					dv = st.Track(state.DomainData, state.DomainThreads)
-				}
-				q, _ := MentionQuery(cs.Draft.Get())
-				return mentionKey{
-					query: q,
-					host:  composerWorkspaceHost(st, cs, opts.ThreadID),
-					root:  composerWorkspaceRoot(st, cs, opts.ThreadID),
-					rev:   cs.Mentions.Rev(),
-					data:  dv,
-				}
-			}, func(k mentionKey) {
-				renderMentionPopup(st, cs, opts.KeyPrefix, opts.ThreadID, k.query)
-			})
-		})
-
-		// Inline / slash command picker above composer
-		ui.Show(func() bool {
-			_, active := SlashPrefix(cs.Draft.Get())
-			return active
-		}, func() {
-			type slashKey struct {
-				prefix string
-				data   uint64
-			}
-			ui.DynamicOn(func() slashKey {
-				var dv uint64
-				if st != nil {
-					dv = st.Track(state.DomainData)
-				}
-				p, _ := SlashPrefix(cs.Draft.Get())
-				return slashKey{prefix: p, data: dv}
-			}, func(k slashKey) {
-				renderSlashPopup(st, cs, opts, k.prefix)
-			})
-		})
+		renderComposerOffers(st, cs, opts)
+		renderSendWait(cs, opts.KeyPrefix)
 
 		// Optional inline attachment path adder
 		ui.Show(cs.ShowAttachBar.Get, func() {
@@ -1488,7 +1466,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		})
 
 		accessGlow := playAccessEffects(card, func() protocol.PermissionMode {
-			if isCaptainFn() {
+			if noAccessFn() {
 				return ""
 			}
 			m := cs.AccessChangedMode.Get()
@@ -1501,7 +1479,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		draftedFn := func() bool {
 			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
-		hasContentFn := func() bool { return !opts.disabled() && !composerUploadsPending(cs) && draftedFn() }
+		hasContentFn := func() bool { return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() }
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -1647,19 +1625,19 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return opts.Placeholder
 				}
 				if opts.isRunning() && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-					return "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+					return "Steer the agent... (" + sendKey(st) + " sends into this turn, / for commands, @ for context)"
+				}
+				hint := "/ for commands, @ for context"
+				if enterNewLine(st) {
+					hint += ", " + sendKey(st) + " to send"
 				}
 				if opts.isRunning() {
-					return "Queue a follow-up message... (/ for commands, @ for context)"
+					return "Queue a follow-up message... (" + hint + ")"
 				}
-				return "Ask anything, / for commands, @ for context"
+				return "Ask anything, " + hint
 			}
 			placeholderColorFn := func() style.Color {
-				p := pFn()
-				if offeredSuggestionFn() != "" {
-					return p.TextSecondary
-				}
-				return p.TextMuted
+				return pFn().TextMuted // Also a suggested prompt: it isn't typed yet.
 			}
 
 			// The draft's editor: prose and code blocks, the blocks drawn as
@@ -1668,6 +1646,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			doc := cs.editor.doc
 			editorFocus := ui.NewSignal(false)
 			onKey := func(key ui.Key, mods ui.Modifiers) bool {
+				if !doc.Composing() && (cs.editor.deleteChip(key, mods) || mods == 0 && (cs.offerKey(st, opts, key) || cs.recallKey(st, opts.ThreadID, key))) {
+					return true
+				}
 				empty := doc.Document().Text().Len() == 0
 				sug := ui.Untrack(offeredSuggestionFn)
 				if key == ui.KeyTab && mods == 0 && sug != "" && empty {
@@ -1700,16 +1681,27 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
+				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
+				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
+					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
+					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
+					switch {
+					case doc.Composing():
+					case other != "":
+						submitAs(doc.Markdown(), other)
+					default: // There is one way only.
+						submit(doc.Markdown(), func() { cs.resetDraft("") })
+					}
+					return true
+				}
 				if key != ui.KeyEnter && !(hasNext && key == nextKey && mods == nextMods) {
 					return false
 				}
 				if opts.disabled() {
 					return true
 				}
-				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
-				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
-				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0 || composerUploadsPending(cs)
 				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true
@@ -1777,6 +1769,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						LineHeight:  composerEditorLineHeight,
 						Theme:       composerEditorTheme(k.text, k.muted),
 						OnKey:       onKey,
+						// The arrows go through the messages sent past one that ends in code.
+						KeyFirst: func(key ui.Key, mods ui.Modifiers) bool {
+							if mods != 0 || doc.Composing() {
+								return false
+							}
+							return cs.recalled() && cs.recallKey(st, opts.ThreadID, key) || key == ui.KeyEnter && enterNewLine(st) && cs.offerKey(st, opts, key)
+						},
+						EnterNewLine: func() bool { return enterNewLine(st) },
 						WindowKey: func(key ui.Key, mods ui.Modifiers) {
 							if st != nil && st.WindowShortcut != nil {
 								st.WindowShortcut(mods, key)
@@ -1801,7 +1801,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					ed.Style(style.Width(style.Fill))
 					// As tall as its text, from two lines to ten, past which it
 					// scrolls.
-					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(composerEditorMaxHeight))
+					laid := ed.Size()
+					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(func() style.Length {
+						if opts.Room == nil {
+							return style.Px(composerEditorMaxHeight)
+						}
+						// What is around it stays in view in a low pane.
+						return style.Px(max(composerEditorMinHeight, min(laid.Get().Height+opts.Room(), composerEditorMaxHeight)))
+					}))
 					if opts.IsHome {
 						ed.Style(style.Grow(1))
 					}
@@ -1840,7 +1847,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			extent := toolbar.Size()
 			stacked := ui.NewMemo(func() bool {
 				w := extent.Get().Width
-				if isCaptainFn() {
+				if noAccessFn() {
 					return w > 0 && w < 371
 				}
 				return w > 0 && w < 510
@@ -1852,7 +1859,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				}
 				return style.Of(style.Padding(theme.Space8, composerNotchRoom, theme.Space6, 0), style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
 			})).Children(func() {
-				// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
+				// Left controls: Two-Pane Model Picker | Access Picker
 				// The clip keeps a Space8 inset on both sides so the model
 				// picker's effort glow is not cut beside its chevron when it
 				// is the last control.
@@ -1863,7 +1870,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return style.Attr{}
 				})).Children(func() {
 					renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
-					ui.Show(func() bool { return !isCaptainFn() }, func() {
+					ui.Show(func() bool { return !noAccessFn() }, func() {
 						renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID, func() bool { w := extent.Get().Width; return w > 0 && w < 355 })
 					})
 				})
@@ -1933,16 +1940,28 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						}
 						return runningFn() && hasContentFn() && composerCanSteer(st, cs, opts.ThreadID)
 					}, func() {
-						ui.DynamicOn(func() string {
+						type other struct {
+							delivery string
+							mods     ui.Modifiers
+							key      ui.Key
+							hasKey   bool
+						}
+						ui.DynamicOn(func() other {
 							st.Track(state.DomainData)
+							o := other{delivery: "steer"}
 							if busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-								return "queue"
+								o.delivery = "queue"
 							}
-							return "steer"
-						}, func(delivery string) {
+							o.mods, o.key, o.hasKey = otherSendShortcut(st)
+							return o
+						}, func(o other) {
+							delivery := o.delivery
 							label, tip := "Queue", "Queue: send after this turn"
 							if delivery == "steer" {
 								label, tip = "Steer", "Steer: send into the current turn"
+							}
+							if o.hasKey {
+								tip += " (" + state.FormatShortcut(o.mods, o.key) + ")"
 							}
 							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
 								Style(style.Width(theme.SizeDefault.Height()), style.Padding(0), style.Radius(theme.PillRadius)).
@@ -2170,15 +2189,56 @@ func resolveComposerSubmitKey(key ui.Key, mods ui.Modifiers, nextKey ui.Key, nex
 	return composerEnterUnhandled
 }
 
+func enterNewLine(st *state.AppState) bool { return st != nil && st.Preferences.EnterNewLine }
+
+// sendKey names the key that sends.
+func sendKey(st *state.AppState) string {
+	if enterNewLine(st) {
+		return "Shift+Enter"
+	}
+	return "Enter"
+}
+
+// otherDeliveryFor is the way a message would not go now, or "" when there is
+// one way only.
+func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOptions) string {
+	switch {
+	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID):
+		return ""
+	case busyDeliveryFor(st, cs, opts.ThreadID) == "steer":
+		return "queue"
+	}
+	return "steer"
+}
+
+// otherSendShortcut is the key that sends by otherDeliveryFor, unless it
+// is also the key of something else. Allowing a request comes before it only while one
+// is shown.
+func otherSendShortcut(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
+	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther)
+	if !ok {
+		return 0, 0, false
+	}
+	for action := range state.DefaultShortcutBindings() {
+		if action == state.ActionComposerSubmitOther || action == state.ActionRequestAllow {
+			continue
+		}
+		if m, k, set := state.ResolveShortcut(st, action); set && m == mods && k == key {
+			return 0, 0, false
+		}
+	}
+	return mods, key, true
+}
+
 func composerSendTooltip(st *state.AppState, submitLabel string) string {
 	if st != nil {
 		st.Track(state.DomainData)
 	}
 	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 	if !ok {
-		return submitLabel + " (Enter)"
+		return submitLabel + " (" + sendKey(st) + ")"
 	}
-	return submitLabel + " (Enter · " + state.FormatShortcut(mods, key) + " to send & next)"
+	return submitLabel + " (" + sendKey(st) + " · " + state.FormatShortcut(mods, key) + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {
@@ -2506,13 +2566,13 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-// uploadLocalFile reads one file and uploads it, calling done exactly once
-// when it has finished, failed or been rejected.
-func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, done func()) {
-	async := false
+// uploadLocalFile reads one file and uploads it for a draft, calling done exactly once
+// when it has finished, failed or been rejected, with whether the draft has it.
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, draft *state.DraftUploads, done func(attached bool)) {
+	async, ok := false, false
 	defer func() {
 		if !async {
-			done()
+			done(ok)
 		}
 	}()
 	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
@@ -2538,133 +2598,54 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		backend = st.PinHub()
 	}
 
+	attached := composerAttachment{Filename: filename, Path: fullPath, MimeType: mimeType, Size: int64(len(data)), Thumb: thumb, Card: card}
+
 	hubEpoch := st.HubEpoch()
-	if uploader, ok := backend.(attachmentUploader); ok {
+	upload := func(send func(ctx context.Context) (protocol.Attachment, error)) {
 		async = true
 		var uploaded protocol.Attachment
-		runBackend(st, func(ctx context.Context) error {
-			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
-			if uerr != nil {
-				return uerr
-			}
-			uploaded = att
-			return nil
+		runBackend(st, func(ctx context.Context) (err error) {
+			uploaded, err = send(ctx)
+			return err
 		}, func(uerr error) {
-			defer done()
-			if st.HubEpoch() != hubEpoch {
+			defer func() { done(ok) }()
+			if uerr == nil && strings.TrimSpace(uploaded.ID) == "" {
+				uerr = errors.New("backend returned empty attachment ID")
+			}
+			if st.HubEpoch() != hubEpoch && (uerr != nil || draft.Chat == "") {
 				return
 			}
 			if uerr != nil {
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
-				}
+				st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
 				return
 			}
-			if strings.TrimSpace(uploaded.ID) == "" {
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", "backend returned empty attachment ID")
-				}
-				return
-			}
-			name := uploaded.Filename
-			if name == "" {
-				name = filename
-			}
-			mt := uploaded.MimeType
-			if mt == "" {
-				mt = mimeType
-			}
-			sz := uploaded.Size
-			if sz == 0 {
-				sz = int64(len(data))
-			}
-			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-				return append(slices.Clone(prev), composerAttachment{
-					ID:       uploaded.ID,
-					Filename: name,
-					Path:     fullPath,
-					MimeType: mt,
-					Size:     sz,
-					SHA256:   uploaded.SHA256,
-					Thumb:    thumb,
-					Card:     card,
-				})
-			})
-			cs.AttachPathText.Set("")
-			cs.ShowAttachBar.Set(false)
+			attached.ID, attached.SHA256 = uploaded.ID, uploaded.SHA256
+			attached.Filename = cmp.Or(uploaded.Filename, filename)
+			attached.MimeType = cmp.Or(uploaded.MimeType, mimeType)
+			attached.Size = cmp.Or(uploaded.Size, attached.Size)
+			cs.attach(st, draft, attached)
+			ok = true
 		})
-		return
 	}
-
-	if uploader, ok := backend.(readerAttachmentUploader); ok {
-		async = true
-		var uploaded *protocol.Attachment
-		runBackend(st, func(ctx context.Context) error {
-			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
-			if uerr != nil {
-				return uerr
-			}
-			uploaded = att
-			return nil
-		}, func(uerr error) {
-			defer done()
-			if st.HubEpoch() != hubEpoch {
-				return
-			}
-			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
-				msg := "backend returned empty attachment ID"
-				if uerr != nil {
-					msg = uerr.Error()
-				}
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", msg)
-				}
-				return
-			}
-			name := uploaded.Filename
-			if name == "" {
-				name = filename
-			}
-			mt := uploaded.MimeType
-			if mt == "" {
-				mt = mimeType
-			}
-			sz := uploaded.Size
-			if sz == 0 {
-				sz = int64(len(data))
-			}
-			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-				return append(slices.Clone(prev), composerAttachment{
-					ID:       uploaded.ID,
-					Filename: name,
-					Path:     fullPath,
-					MimeType: mt,
-					Size:     sz,
-					SHA256:   uploaded.SHA256,
-					Thumb:    thumb,
-					Card:     card,
-				})
-			})
-			cs.AttachPathText.Set("")
-			cs.ShowAttachBar.Set(false)
+	switch uploader := backend.(type) {
+	case attachmentUploader:
+		upload(func(ctx context.Context) (protocol.Attachment, error) {
+			return uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
 		})
-		return
+	case readerAttachmentUploader:
+		upload(func(ctx context.Context) (protocol.Attachment, error) {
+			att, err := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
+			if att == nil {
+				return protocol.Attachment{}, err
+			}
+			return *att, err
+		})
+	default:
+		// Offline fallback when no upload-capable backend is wired.
+		attached.ID = fmt.Sprintf("local-att-%d", time.Now().UnixNano())
+		cs.attach(st, draft, attached)
+		ok = true
 	}
-
-	// Offline fallback when no upload-capable backend is wired.
-	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-		return append(slices.Clone(prev), composerAttachment{
-			ID:       fmt.Sprintf("local-att-%d", time.Now().UnixNano()),
-			Filename: filename,
-			Path:     fullPath,
-			MimeType: mimeType,
-			Size:     int64(len(data)),
-			Thumb:    thumb,
-			Card:     card,
-		})
-	})
-	cs.AttachPathText.Set("")
-	cs.ShowAttachBar.Set(false)
 }
 
 func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
@@ -2686,12 +2667,12 @@ func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions
 
 			addBtn := theme.Button(keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Attach"}).
 				Label(func() string {
-					if cs.PendingUploads.Get() > 0 {
+					if composerUploadsPending(cs) {
 						return "Uploading..."
 					}
 					return "Attach"
 				}).
-				Disabled(func() bool { return cs.PendingUploads.Get() > 0 })
+				Disabled(func() bool { return composerUploadsPending(cs) })
 			addBtn.OnClick(submitAttach)
 			theme.IconButton("xmark", "Close", false).
 				Key(keyPrefix + "-attach-close").
@@ -2883,6 +2864,7 @@ func (m *MentionSearch) Find(st *state.AppState, hostID, root, query string) {
 			m.files = make(map[string][]string)
 		}
 		m.files[cacheKey] = slices.Clone(res.Files)
+		m.last = cacheKey
 		m.rev.Set(ui.Untrack(m.Rev) + 1)
 	})
 }
@@ -2906,10 +2888,15 @@ func (m *MentionSearch) Candidates(st *state.AppState, threadID, newHostID, host
 
 	usedBackendFiles := false
 	if root != "" && !m.offline {
-		if files, ok := m.files[mentionCacheKey(st, hostID, root, query)]; ok {
+		files, ok := m.files[mentionCacheKey(st, hostID, root, query)]
+		waiting := !ok && strings.HasPrefix(m.last, mentionCacheKey(st, hostID, root, ""))
+		if waiting { // Those of the query before that fit, so that the list stays.
+			files, ok = m.files[m.last]
+		}
+		if ok {
 			usedBackendFiles = true
 			for _, f := range files {
-				add(f, f, "file", "doc.text", false)
+				add(f, f, "file", "doc.text", waiting)
 			}
 		}
 	}
@@ -2945,45 +2932,6 @@ func (m *MentionSearch) Candidates(st *state.AppState, threadID, newHostID, host
 		out = out[:12]
 	}
 	return out
-}
-
-func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
-	root := composerWorkspaceRoot(st, cs, threadID)
-	items := cs.Mentions.Candidates(st, threadID, cs.HostID.Peek(), composerWorkspaceHost(st, cs, threadID), root, query)
-	if len(items) == 0 {
-		return
-	}
-	p := ui.Untrack(theme.Current)
-	theme.PopoverSurface(ui.Column().Key(keyPrefix+"-mention-pop"), p).
-		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
-		Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
-				theme.Label(theme.Mono, "@"+query, p.AccentInk).Style(style.SingleLine(true))
-			}})
-			for i, item := range items {
-				cand := item
-				row := theme.ListRow(fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
-					Label("Mention " + cand.Label)
-				row.OnClick(func() {
-					d, linked := cand.Insert(cs.Draft.Peek())
-					cs.Draft.Set(d)
-					ui.Flush()
-					if linked != "" { // as when dragged from the sidebar
-						stageLinkedThread(st, cs, threadID, linked)
-						return
-					}
-					if cs.Editor.Valid() {
-						cs.editor.caretToEnd()
-						cs.Editor.Focus()
-					}
-				})
-				row.Children(func() {
-					theme.Icon(cand.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(theme.Body, cand.Label, p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					theme.NeutralChip(cand.Kind)
-				})
-			}
-		})
 }
 
 func availableSlashCommands(st *state.AppState, opts composerOptions) []SlashCommand {
@@ -3078,52 +3026,6 @@ func formatSkillPrompt(name, desc, content, extraArgs string) string {
 		return base + "\n\n" + args
 	}
 	return base
-}
-
-func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
-	all := availableSlashCommands(st, opts)
-	matches := make([]SlashCommand, 0, len(all))
-	for _, cmd := range all {
-		if strings.HasPrefix(cmd.Command, prefix) {
-			matches = append(matches, cmd)
-		}
-	}
-	if len(matches) == 0 {
-		return
-	}
-	p := ui.Untrack(theme.Current)
-	theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-slash-pop"), p).
-		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
-		Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{Title: "Slash commands"})
-			for _, cmd := range matches {
-				sc := cmd
-				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
-					Label(sc.Command + " " + sc.Label)
-				row.OnClick(func() {
-					if text := sc.Prompt(""); text != "" {
-						cs.Draft.Set(text)
-						ui.Flush()
-						if cs.Editor.Valid() {
-							cs.editor.caretToEnd()
-							cs.Editor.Focus()
-						}
-						return
-					}
-					if !PlanWaits(st, opts.ThreadID, sc.Command) && runBuiltinSlashCommand(sc.Command, st, cs, opts) {
-						cs.resetDraft("")
-					}
-				})
-				row.Children(func() {
-					theme.Icon(sc.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(theme.Mono, sc.Command, p.Text).Style(style.SingleLine(true), style.NoShrink(true))
-					theme.Label(theme.Small, sc.Description, p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if sc.IsSkill {
-						theme.TonalChip(theme.ToneAccent, "skill")
-					}
-				})
-			}
-		})
 }
 
 // slashCommandFields splits a "/cmd args" draft into its lower-cased command
@@ -3672,7 +3574,10 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 					}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
 					ui.Show(func() bool { return snapFn().files > 0 }, func() {
 						theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-							return fmt.Sprintf("%d files", snapFn().files)
+							if n := snapFn().files; n != 1 {
+								return fmt.Sprintf("%d files", n)
+							}
+							return "1 file"
 						}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
 					})
 				})
@@ -3705,14 +3610,14 @@ func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) boo
 	return true
 }
 
-// captainAccessNote says what a Captain may do, which its composer doesn't show.
+// captainAccessNote says what a Captain may do.
 func captainAccessNote(mode protocol.PermissionMode) string {
 	switch mode {
 	case protocol.PermissionFullAccess:
 		return "This Captain has full access."
 	case protocol.PermissionAutoEdit:
-		return "This Captain edits files by itself and asks before it runs commands."
+		return "This Captain edits files without asking. Other actions may still ask."
 	default:
-		return "This Captain asks before it edits files or runs commands."
+		return "This Captain asks before file edits and most commands."
 	}
 }
