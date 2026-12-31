@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -15,7 +16,7 @@ import (
 func Rows(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	entries := Build(st, threadID, th)
 	msgs := st.MessagesFor(threadID)
-	unfinished := unfinishedRuns(msgs, entries, th)
+	unfinished, spans := unfinishedRuns(msgs, entries, th), spansOf(msgs)
 
 	out := make([]Entry, 0, len(entries)+4)
 	for i := 0; i < len(entries); {
@@ -32,7 +33,7 @@ func Rows(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		if run == "" || unfinished[run] || i == 0 && st.HasEarlierMessages(threadID) {
 			out = append(out, turn...)
 		} else {
-			out = append(out, fold(st, threadID, msgs, run, turn)...)
+			out = append(out, fold(st, threadID, msgs, spans, turn)...)
 		}
 		i = n
 	}
@@ -82,7 +83,8 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 	if th != nil {
 		runs[th.ActiveRunID] = true
 		// A run that waits for its background work isn't the active one, and one
-		// that is stopped as it waits has messages that are complete.
+		// that is stopped as it waits has messages that are complete. It folds
+		// with the user's next message: what it wrote is finished.
 		ended := th.Status == protocol.ThreadStatusIdle && (th.LastRunStatus == "" || th.LastRunStatus == protocol.RunStatusCompleted)
 		if n := len(msgs); n > 0 && !ended {
 			runs[msgs[n-1].RunID] = true
@@ -91,37 +93,50 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 	return runs
 }
 
+// timeSpan is when the agent worked in one go: between two messages of the user.
+type timeSpan struct{ from, to time.Time }
+
+func (s timeSpan) took() time.Duration { return s.to.Sub(s.from) }
+
+// spansOf returns the span that each message of the agent is in, by its ID.
+func spansOf(msgs []protocol.Message) map[string]*timeSpan {
+	spans := map[string]*timeSpan{}
+	var span *timeSpan
+	run := ""
+	for _, m := range msgs {
+		if m.Role == protocol.RoleUser {
+			span = nil
+		}
+		if m.Role != protocol.RoleAssistant {
+			continue
+		}
+		if span == nil || m.RunID != run {
+			span, run = &timeSpan{m.CreatedAt, m.UpdatedAt}, m.RunID
+		}
+		if m.UpdatedAt.After(span.to) {
+			span.to = m.UpdatedAt
+		}
+		spans[m.ID] = span
+	}
+	return spans
+}
+
 // fold folds what one run did up to the next message of the user.
-func fold(st *state.AppState, threadID string, msgs []protocol.Message, run string, turn []Entry) []Entry {
+func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans map[string]*timeSpan, turn []Entry) []Entry {
 	answer := -1
-	of := map[string]bool{} // the messages that show, or whose calls do
+	var span *timeSpan
 	for i, e := range turn {
 		if e.MessageIdx >= 0 {
 			m := msgs[e.MessageIdx]
-			if of[m.ID] = true; e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
+			if span = spans[m.ID]; e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
 				answer = i
 			}
 		}
-		for _, it := range e.Items {
-			of[it.MessageID] = true
+		for _, it := range e.Items { // A message with only calls has no row.
+			span = cmp.Or(span, spans[it.MessageID])
 		}
 	}
-	var from, to time.Time
-	within := false // An empty message at the end counts too.
-	for _, m := range msgs {
-		within = m.Role != protocol.RoleUser && (within || of[m.ID])
-		if !within || m.Role != protocol.RoleAssistant || m.RunID != run {
-			continue
-		}
-		if from.IsZero() || m.CreatedAt.Before(from) {
-			from = m.CreatedAt
-		}
-		if m.UpdatedAt.After(to) {
-			to = m.UpdatedAt
-		}
-	}
-	took := to.Sub(from)
-	if from.IsZero() || took < time.Second {
+	if span == nil || span.took() < time.Second {
 		return turn // There is no time to tell, nor much to fold.
 	}
 
@@ -165,7 +180,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, run stri
 		return turn
 	}
 
-	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(took)}
+	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
 	out := make([]Entry, 0, len(turn)+2)
 	for i, e := range turn {
 		if i == first {

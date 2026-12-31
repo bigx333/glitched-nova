@@ -3947,6 +3947,14 @@ func deltaTime(d *protocol.DeltaEvent) time.Time {
 	return d.Timestamp
 }
 
+// writtenUntil notes that the agent worked on msg at the time of d. An event can
+// come late, after newer ones.
+func writtenUntil(msg *protocol.Message, d *protocol.DeltaEvent) {
+	if at := deltaTime(d); at.After(msg.UpdatedAt) {
+		msg.UpdatedAt = at
+	}
+}
+
 func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
@@ -4062,7 +4070,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if d.TurnEnd.Usage != nil {
 				msg.Usage = d.TurnEnd.Usage
 			}
-			msg.UpdatedAt = deltaTime(d)
+			writtenUntil(msg, d)
 			if s.turnEndedMessages == nil {
 				s.turnEndedMessages = make(map[string]map[string]bool)
 			}
@@ -4098,7 +4106,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else if !late {
 			msg.Status = "streaming"
 		}
-		msg.UpdatedAt = deltaTime(d)
+		writtenUntil(msg, d)
 
 	case protocol.DeltaReasoningDelta:
 		if d.Reasoning == nil {
@@ -4109,7 +4117,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			msg.Thoughts = append(slices.Clip(msg.Thoughts), *t)
 		}
 		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
-		msg.UpdatedAt = deltaTime(d)
+		writtenUntil(msg, d)
 
 	case protocol.DeltaToolActivity:
 		if d.ToolActivity == nil {

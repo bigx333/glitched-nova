@@ -520,6 +520,13 @@ type Thread struct {
 	UpdatedAt       time.Time       `json:"updatedAt"`
 }
 
+// ToStore returns the thread without what is so only right now, and which its
+// machine tells with every answer.
+func (t Thread) ToStore() Thread {
+	t.Retry, t.Background = nil, nil
+	return t
+}
+
 // ProviderRetry says that an agent asks its provider again, as that didn't answer.
 type ProviderRetry struct {
 	Attempt int `json:"attempt,omitempty"`

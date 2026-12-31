@@ -280,6 +280,8 @@ func TestLateEndOfATurnKeepsItsTime(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
 		Kind: protocol.DeltaTurnEnd, ThreadID: "t", RunID: "r", Timestamp: at, TurnEnd: &protocol.TurnEndDelta{MessageID: "m", Outcome: "settled"}}})
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaTextDelta, ThreadID: "t", RunID: "r", Timestamp: at.Add(-time.Minute), Text: &protocol.TextDelta{MessageID: "m", Delta: "Late"}}})
 	if got := s.ActiveMessages["t"][0].UpdatedAt; !got.Equal(at) {
 		t.Errorf("the message ended at %v, want %v", got, at)
 	}
