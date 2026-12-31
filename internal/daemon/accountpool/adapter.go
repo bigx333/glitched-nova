@@ -31,7 +31,9 @@ type providerAdapter interface {
 	// quotaRefusal reports whether a 429 came from an exhausted window.
 	quotaRefusal(h http.Header, body func() []byte, nowMS int64) quotaRefusal
 	refreshSecret(ctx context.Context, secret AccountSecret, force bool) (next AccountSecret, refreshed bool, err error)
-	fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error)
+	// fetchUsage asks for the account's usage. wantOrg asks for its
+	// organization too, if the provider has them.
+	fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret, wantOrg bool) (usageUpdate, error)
 	// errorBody returns the CLI's error format for f, and may add to header.
 	errorBody(f failure, header http.Header) []byte
 }
@@ -47,6 +49,8 @@ type usageUpdate struct {
 	apply            func(prev protocol.PoolQuota, nowMS int64) (protocol.PoolQuota, bool)
 	subscriptionType string
 	accountUUID      string
+	organizationUUID string
+	status           int // the HTTP status of the usage request, 0 if none was sent
 }
 
 type transientRefreshError struct {

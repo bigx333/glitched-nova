@@ -148,6 +148,9 @@ type Config struct {
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
+	// Listener is what the server serves on, if set. A daemon has its port, and
+	// its lock, before it makes a Server, as that changes files in DataDir.
+	Listener net.Listener
 	// SkipLock skips acquiring the OS flock (useful for in-process tests).
 	SkipLock bool
 	// SkipWriteFiles skips writing daemon.json / token files to disk.
@@ -284,6 +287,10 @@ type Server struct {
 	scheduler *orchestrator.Scheduler
 	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
+	// The pool's usage as the apps were last told, see poolUsageChanged.
+	poolUsagePending atomic.Bool
+	poolUsageMu      sync.Mutex
+	poolUsageSeen    string
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
@@ -412,6 +419,7 @@ type Server struct {
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
+	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -757,6 +765,7 @@ func New(cfg Config) (*Server, error) {
 		if s.pool == nil {
 			return
 		}
+		s.poolUsageChanged()
 		poolAvailMu.Lock()
 		cur := protocol.PoolAvailability{
 			Claude: s.pool.CanServe(bg, protocol.PoolProviderClaude),
@@ -773,6 +782,7 @@ func New(cfg Config) (*Server, error) {
 	if testing.Testing() {
 		poolOpts.DisableUsagePolling = true
 	}
+	poolOpts.OnUsage = s.poolUsageChanged
 	s.pool, err = accountpool.NewService(poolOpts)
 	if err != nil {
 		if ownsStore {
@@ -920,7 +930,10 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.tokens = pair
 
-	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	ln, err := s.cfg.Listener, error(nil)
+	if ln == nil {
+		ln, err = net.Listen("tcp", s.cfg.ListenAddr)
+	}
 	if err != nil && s.shouldFallbackEphemeralLoopback(err) {
 		fallbackLn, fallbackErr := net.Listen("tcp", "127.0.0.1:0")
 		if fallbackErr == nil {
@@ -1088,7 +1101,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Sandboxes get their time, their connection, and their stop when idle
 	// (default 30s tick).
-	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.reapIdleSandboxesOnce} {
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.reapIdleSandboxesOnce} {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })

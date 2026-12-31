@@ -1397,8 +1397,8 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 }
 
 // sidebarDiffStat draws "+n -n" in tabular small figures.
-func sidebarDiffStat(ds *protocol.DiffStat) {
-	if ds == nil || (ds.Additions == 0 && ds.Deletions == 0) {
+func sidebarDiffStat(ds protocol.DiffStat) {
+	if ds.Additions == 0 && ds.Deletions == 0 {
 		return
 	}
 	p := theme.Current()
@@ -1595,7 +1595,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 
 				sidebarHostBadge(st, th, false)
 
-				sidebarDiffStat(th.DiffStat)
+				sidebarDiffStat(state.ShownDiff(&th))
 			})
 		})
 	})

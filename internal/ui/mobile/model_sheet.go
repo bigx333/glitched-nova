@@ -336,33 +336,6 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 	})
 }
 
-// renderCaptainAccessButton shows the access of the Captain whose chat is open,
-// and opens the sheet to change it.
-func renderCaptainAccessButton(st *state.AppState, s *Shell) {
-	ui.DynamicOn(func() protocol.PermissionMode {
-		_ = s.track()
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		id := s.currentChatThreadID(st)
-		if th, ok := chatThread(st, id); ok && th.Kind == protocol.ThreadKindCaptain && !state.IsPendingLaunchID(id) {
-			return st.ThreadAccess(th)
-		}
-		return ""
-	}, func(mode protocol.PermissionMode) {
-		if mode == "" {
-			return
-		}
-		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
-		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
-			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
-		}).OnClick(func() {
-			mygo.Haptics.Selection()
-			s.AccessSheetOpen = true
-			s.accessSheetSig.Set(true)
-			s.touch()
-		})
-	})
-}
-
 // changeThreadSettings changes settings of th, or those of the new chat when th
 // is nil, which the hub gets with its first message.
 func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
@@ -639,16 +612,15 @@ func mobileModelRowSubtitle(st *state.AppState, hostID string, mod protocol.Mode
 }
 
 func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg mygostyle.Color) {
+	t := thread.AccessTone(mode, p)
 	switch mode {
 	case protocol.PermissionAutoEdit:
-		t := p.Tone(theme.ToneInfo)
 		return "Approve for me", theme.GlitchedSVG("shield-check"), t.Ink, t.Soft
 	case protocol.PermissionFullAccess:
-		t := p.Tone(theme.ToneDanger)
 		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
 	case protocol.PermissionPlan:
-		return "Plan", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
+		return "Plan", nil, p.TextSecondary, p.Hover
 	default:
-		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
+		return "Ask for approval", theme.GlitchedSVG("hand"), t.Ink, t.Soft
 	}
 }

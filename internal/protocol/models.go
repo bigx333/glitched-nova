@@ -1038,6 +1038,9 @@ type ProviderInfo struct {
 	Version       string               `json:"version,omitempty"`
 	Available     bool                 `json:"available"`
 	Authenticated bool                 `json:"authenticated"`
+	// SignedOut means that the CLI said it has no login, whether or not an
+	// account pool serves it. A check that failed doesn't set it.
+	SignedOut     bool                 `json:"signedOut,omitempty"`
 	AccountLabel  string               `json:"accountLabel,omitempty"`
 	PlanLabel     string               `json:"planLabel,omitempty"`
 	DefaultModel  string               `json:"defaultModel,omitempty"`
@@ -1939,6 +1942,7 @@ type HostSandboxMeta struct {
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
 	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`

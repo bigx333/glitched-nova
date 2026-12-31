@@ -504,13 +504,12 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitU
 			return
 		}
 		// Same app-server, no extra spawn: read subscription usage.
+		u := codexUsageFailed()
 		if raw, err := call("account/rateLimits/read", nil); err == nil {
-			u := parseCodexRateLimitsRead(raw)
-			u.AccountKey = a.loginAccountKey()
-			a.rateLimits.apply(u)
-		} else {
-			a.rateLimits.apply(codexUsageFailed())
+			u = parseCodexRateLimitsRead(raw)
 		}
+		u.AccountKey = a.loginKey()
+		a.rateLimits.apply(u)
 	}()
 
 	select {
@@ -812,7 +811,7 @@ func parseCodexLoginStatus(raw []byte, info *protocol.ProviderInfo) {
 		if err := json.Unmarshal(trimmed, &payload); err == nil {
 			for _, key := range []string{"loggedIn", "authenticated", "logged_in"} {
 				if b, ok := payload[key].(bool); ok {
-					info.Authenticated = b
+					info.Authenticated, info.SignedOut = b, !b
 					break
 				}
 			}
@@ -836,7 +835,7 @@ func parseCodexLoginStatus(raw []byte, info *protocol.ProviderInfo) {
 	lower := strings.ToLower(text)
 	switch {
 	case strings.Contains(lower, "not logged in") || strings.Contains(lower, "unauthenticated"):
-		info.Authenticated = false
+		info.Authenticated, info.SignedOut = false, true
 	case strings.Contains(lower, "logged in"):
 		info.Authenticated = true
 		if strings.Contains(lower, "chatgpt") {
@@ -1252,7 +1251,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if skillsRefused && sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/resume", params)
+		res, err = s.openThread(ctx, "thread/resume", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
 		}
@@ -1270,7 +1269,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/start", params)
+		res, err = s.openThread(ctx, "thread/start", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
@@ -2252,6 +2251,21 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	})
 }
 
+// openThread starts or resumes the conversation with Codex's plan tool, which
+// newer versions leave out unless told. The key goes here and not on the command
+// line, where Codex exits on a key that it doesn't know. A version that refuses
+// it here gets the call without it.
+func (s *codexSession) openThread(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+	params["config"] = map[string]any{"tools.update_plan.enabled": true}
+	res, err := s.call(ctx, method, params)
+	var refused *codexRPCError
+	if errors.As(err, &refused) {
+		delete(params, "config")
+		return s.call(ctx, method, params)
+	}
+	return res, err
+}
+
 func (s *codexSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
 	// Codex runs its subagents as further threads over the same connection.
 	// What they say and the end of their turns isn't this thread's.
@@ -2447,8 +2461,18 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 
 	case "account/rateLimits/updated":
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
-			u.AccountKey = s.accountKey()
+			u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 			s.adapter.rateLimits.apply(u)
+		}
+
+	case "turn/plan/updated":
+		var p struct {
+			Plan json.RawMessage `json:"plan"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if ev, ok := planEvent(p.Plan, rawLine); ok {
+				s.emit(ev)
+			}
 		}
 
 	case "turn/completed":
@@ -3068,17 +3092,20 @@ func (s *codexSession) idleForProbe() bool {
 	return s.activeTurnID == ""
 }
 
+func (s *codexSession) pooled() bool { return s.req.Env[accountpool.ParentURLEnv] != "" }
+
+func (s *codexSession) answersUsage() bool { return true }
+
 func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	raw, err := s.call(ctx, "account/rateLimits/read", nil)
-	if err != nil {
-		var rpcErr *codexRPCError
-		if errors.As(err, &rpcErr) {
-			return codexUsageFailed(), nil
-		}
+	u := codexUsageFailed()
+	var rpcErr *codexRPCError
+	if err == nil {
+		u = parseCodexRateLimitsRead(raw)
+	} else if !errors.As(err, &rpcErr) {
 		return RateLimitUpdate{}, err
 	}
 	// Codex reads usage with its own login, even in a pooled session.
-	u := parseCodexRateLimitsRead(raw)
 	u.AccountKey = s.adapter.loginAccountKey(s.req.Env)
 	return u, nil
 }
@@ -3092,9 +3119,11 @@ func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
 	return accountpool.CodexLoginKey(raw)
 }
 
+func (a *CodexAdapter) loginKey() string { return a.loginAccountKey() }
+
 // accountKey identifies the account that answers this session's turns.
 func (s *codexSession) accountKey() string {
-	if s.req.Env[accountpool.ParentURLEnv] == "" {
+	if !s.pooled() {
 		return s.adapter.loginAccountKey(s.req.Env)
 	}
 	s.stateMu.Lock()
