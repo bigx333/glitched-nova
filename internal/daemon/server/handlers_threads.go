@@ -1386,7 +1386,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = normMode
+			p.PermissionMode, p.AccessBeforePlan = normMode, ""
 		}
 		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
 			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
@@ -2074,7 +2074,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if p.Value && p.IfLastMessage != nil {
 			th, err = s.store.GetThread(ctx, p.ID) // Somebody may have brought it back since.
 		} else {
-			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+			th, err = s.engine.SetArchived(ctx, p.ID, p.Value)
 		}
 		if err != nil {
 			return nil, err
@@ -2270,6 +2270,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return protocol.OKResult{OK: true}, nil
 
+	case protocol.MethodThreadAtLimitReset:
+		p, err := decodeParams[protocol.ThreadAtLimitResetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+		}
+		if err := s.engine.ChooseAtLimitReset(ctx, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
 	case protocol.MethodThreadCompact:
 		p, err := decodeParams[protocol.ThreadCompactParams](req.Params)
 		if err != nil {
@@ -2378,6 +2391,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return j.ReadToolOutput(p.ThreadID, p.Offset, p.Limit)
 		}
 		return protocol.ThreadReadToolOutputResult{EOF: true}, nil
+
+	case protocol.MethodThreadReadToolInput:
+		p, err := decodeParams[protocol.ThreadReadToolInputParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadReadToolInput, p)
+		}
+		input, err := s.store.ToolInput(ctx, p.ThreadID, p.ItemID)
+		return protocol.ThreadReadToolInputResult{Input: input}, err
 
 	case protocol.MethodThreadContextPreview:
 		p, err := decodeParams[protocol.IDParams](req.Params)

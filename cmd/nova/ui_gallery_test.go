@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
@@ -144,12 +145,23 @@ func galleryScenes() []galleryScene {
 			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
 			openThread(galleryChatThread)(g)
 		}},
+		{name: "home-plan-mode", setup: func(g *gallery) {
+			nav(state.Route{Kind: state.RouteNew})(g)
+			g.settle()
+			g.clickAccessPrefix("Access: ")
+			g.clickAccessPrefix("Plan mode")
+		}},
+		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-approved", setup: planScene("allow", "")},
+		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
+		{name: "chat-answers", setup: answersScene(false)},
+		{name: "chat-answers-dismissed", setup: answersScene(true)},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},
 		{name: "chat-tools-expanded", setup: func(g *gallery) {
 			chatScrolledUp(80)(g)
-			g.clickPrefix("4 tool actions")
+			g.clickPrefix("Searched once, read a file, edited a file, ran a command")
 			g.settle()
 			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, 130, true, 0) // out from behind the request
 			g.clickPrefix("Thinking")
@@ -201,6 +213,10 @@ func galleryScenes() []galleryScene {
 		{name: "settings-project-github", setup: gallerySync("proj-hub", nil)},
 		{name: "settings-project-github-on", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Enabled: true, Repo: "acme/glitched-nova", Account: "maya"})},
 		{name: "settings-project-github-problem", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Repo: "acme/glitched-nova", Account: "maya", Problem: "The repository became public, so the sync stopped. Turn it on again if its issues may be public too."})},
+		{name: "settings-instructions", setup: func(g *gallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+		}},
 		{name: "settings-usage", setup: nav(state.Route{Kind: state.RouteSettings, Section: "usage"})},
 		{name: "command-palette", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
@@ -584,5 +600,47 @@ func crewList(width float32) func(*gallery) {
 		}
 		g.st.Touch(state.DomainThreads, state.DomainMessages)
 		g.settle()
+	}
+}
+
+const galleryPlan = "## Wrap long code lines\n\nThe chat cuts off code that is wider than the column. Lines should wrap up to 200 columns and scroll beyond that.\n\n### Steps\n\n1. Add `WrapCode` to `markdown.Options`, on by default.\n2. In `code.go`, measure the longest line first: Wrap up to 200 columns, scroll beyond.\n3. Keep the line numbers beside the first row of a wrapped line.\n\n### Checks\n\n- `go test ./internal/ui/markdown`\n- Pictures of a wide block, light and dark"
+
+// planScene has the agent of a thread hand in a plan, answered with decision
+// and note.
+func planScene(decision, note string) func(*gallery) {
+	return func(g *gallery) {
+		tid := galleryChatThread
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
+		phase := protocol.TurnPhaseRunning
+		g.st.ActiveRequests[tid] = nil
+		if decision == "" {
+			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}
+		} else {
+			phase = protocol.TurnPhaseDone
+		}
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. This is the plan."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openThread(tid)(g)
+	}
+}
+
+// answersScene has the user answer or dismiss questions of the agent.
+func answersScene(dismissed bool) func(*gallery) {
+	return func(g *gallery) {
+		tid := galleryChatThread
+		asked := protocol.AskedCall{Dismissed: dismissed, Asked: []protocol.AskedQuestion{{Question: "Which index should the sidebar use?"}, {Question: "What else belongs in this change?"}}}
+		if !dismissed {
+			asked.Asked[0].Answers = []string{"Partial index on active threads"}
+			asked.Asked[1].Answers = []string{"A test with 5,000 threads", "Keep the old index until the next release, so that a hub can go back"}
+		}
+		meta, _ := json.Marshal(asked)
+		g.st.ActiveRequests[tid] = nil
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. Two things are for you to decide."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-ask", ThreadID: tid, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: protocol.ToolAskUser, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openThread(tid)(g)
 	}
 }

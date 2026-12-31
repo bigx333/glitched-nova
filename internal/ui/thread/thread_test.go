@@ -599,7 +599,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "bash",
 			Title:         "go test ./internal/ui/thread",
-			OutputPreview: "ok glitched-nova/internal/ui/thread",
+			OutputPreview: "=== RUN TestOne...",
 			ExitCode:      &exitZero,
 			DurationMs:    420,
 			JournalLength: 1024,
@@ -636,7 +636,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 		t.Fatalf("expected UserMessage with 1/2 version switcher; texts=%q", tt.Texts())
 	}
 	// ActivityCluster defaults to collapsed even while a tool is running (no expanded flash).
-	if !tt.HasText("2 tool actions · 1 running · 420ms") {
+	if !tt.HasText("Ran a command, edited a file · 1 running") {
 		t.Fatalf("expected collapsed running ActivityCluster summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("go test ./internal/ui/thread") {
@@ -661,13 +661,13 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	}
 
 	// 3. Explicitly expand the ActivityCluster, then expand tool output tail and click "Load full output".
-	if err := tt.Click("2 tool actions · 1 running · 420ms"); err != nil {
+	if err := tt.Click("Ran a command, edited a file · 1 running"); err != nil {
 		t.Fatalf("click ActivityCluster header failed: %v", err)
 	}
 	if !tt.HasText("go test ./internal/ui/thread") {
 		t.Fatalf("expected ToolRow visible after explicitly expanding ActivityCluster; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Output go test ./internal/ui/thread"); err != nil {
+	if err := tt.Click("go test ./internal/ui/thread"); err != nil {
 		t.Fatalf("click Output toggle failed: %v", err)
 	}
 	if !tt.HasText("ok glitched-nova/internal/ui/thread (tail)") {
@@ -792,6 +792,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Choose deployment target") || !tt.HasText("PostgreSQL") {
 		t.Fatalf("expected ClarifyTakeover visible; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(0, ui.Key2)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Clarify Confirm failed: %v", err)
@@ -811,6 +812,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Allow shell command") || !tt.HasText("$ git push origin feat/chat-ui") {
 		t.Fatalf("expected PermissionRequestTakeover visible next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-perm-1" || mb.resolvedRequests[1].Resolution.Decision != "allow" {
 		t.Fatalf("expected Cmd+Enter to resolve permission request with allow, got %+v", mb.resolvedRequests)
@@ -820,6 +822,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Missing API credentials") || !tt.HasText("ANTHROPIC_API_KEY *") {
 		t.Fatalf("expected EnvironmentRequestTakeover visible next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Save to Project"); err != nil {
 		t.Fatalf("click Save to Project failed: %v", err)
 	}
@@ -2022,6 +2025,7 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	}
 
 	// Click "Always allow" on req-1 -> must send decision="always", rulePattern="Bash".
+	readCard(ct)
 	if err := ct.Click("Always allow"); err != nil {
 		t.Fatalf("click Always allow failed: %v", err)
 	}
@@ -2031,6 +2035,7 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 
 	// Click "Deny" on req-2 -> must send decision="deny" and clear takeover stack.
 	ct.Frame()
+	readCard(ct)
 	if err := ct.Click("Deny"); err != nil {
 		t.Fatalf("click Deny failed: %v", err)
 	}
@@ -4054,6 +4059,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	}
 
 	// 2. Confirm is disabled until an option is selected.
+	readCard(tt)
 	_ = tt.Click("Confirm")
 	if len(mb.resolvedRequests) != 0 {
 		t.Fatalf("expected Confirm disabled with no selection, got %+v", mb.resolvedRequests)
@@ -4066,6 +4072,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	if !tt.HasText("2/2") || !tt.HasText("Confirm rollback window") || !tt.HasText("2h ago") {
 		t.Fatalf("expected second request after clicking Next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Dismiss"); err != nil {
 		t.Fatalf("click Dismiss failed: %v", err)
 	}
@@ -4077,6 +4084,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	if !tt.HasText("1/1") || !tt.HasText("Choose caching strategy") {
 		t.Fatalf("expected req-ask-1 active as 1/1; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(0, ui.KeyB)
 	tt.Key(0, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-ask-1" || mb.resolvedRequests[1].Resolution.Decision != "confirm" {
@@ -4128,6 +4136,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 		t.Fatalf("expected inline Other text input visible; texts=%q", tt.Texts())
 	}
 	tt.Type("badgerdb")
+	readCard(tt)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Confirm with Other answer failed: %v", err)
 	}
@@ -4185,7 +4194,7 @@ func TestNotificationTurnItemCardAndOpenCrewThread(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Notification card is rendered standalone (NOT hidden inside collapsed 1-item tool cluster).
-	if !tt.HasText("1 tool action") {
+	if !tt.HasText("Ran a command") {
 		t.Fatalf("expected only 1 normal tool action in ActivityCluster; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Agent completed: Auth Worker") || !tt.HasText("Completed") || !tt.HasText("Short preview: OAuth tokens rotated.") {
@@ -4359,7 +4368,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			t.Fatalf("expected %q in inline HTML Visual Card; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("1 tool action") {
+	if tt.HasText("Used a tool") {
 		t.Fatalf("expected html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
 	}
 
@@ -4653,7 +4662,7 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 
 	// Tool 1 arrives forming -> running -> done: must never flash expanded.
 	applyTool("ti-live-1", protocol.TurnPhaseForming, "ls -la", 0)
-	if !tt.HasText("1 tool action · 1 running") {
+	if !tt.HasText("Ran a command · 1 running") {
 		t.Fatalf("expected 1 running tool summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("ls -la") {
@@ -4666,13 +4675,13 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	applyTool("ti-live-1", protocol.TurnPhaseDone, "ls -la", 120)
-	if !tt.HasText("1 tool action · 120ms") || tt.HasText("ls -la") {
+	if !tt.HasText("Ran a command") || tt.HasText("ls -la") {
 		t.Fatalf("expected cluster collapsed after tool 1 completed; texts=%q", tt.Texts())
 	}
 
 	// Tool 2 arrives running (orphan) -> assistant message arrives (attaches cluster to message) -> tool 2 completes.
 	applyTool("ti-live-2", protocol.TurnPhaseRunning, "go vet ./...", 0)
-	if !tt.HasText("2 tool actions · 1 running · 120ms") {
+	if !tt.HasText("Ran 2 commands · 1 running") {
 		t.Fatalf("expected 2-tool running summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("ls -la") || tt.HasText("go vet ./...") {
@@ -4698,12 +4707,12 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	applyTool("ti-live-2", protocol.TurnPhaseDone, "go vet ./...", 280)
-	if !tt.HasText("2 tool actions · 400ms") || tt.HasText("go vet ./...") {
+	if !tt.HasText("Ran 2 commands") || tt.HasText("go vet ./...") {
 		t.Fatalf("expected cluster still collapsed after tool 2 completed; texts=%q", tt.Texts())
 	}
 
 	// Explicit user click expands the cluster and preserves expanded state across subsequent running tools & message list reload.
-	if err := tt.Click("2 tool actions · 400ms"); err != nil {
+	if err := tt.Click("Ran 2 commands"); err != nil {
 		t.Fatalf("click ActivityCluster to expand: %v", err)
 	}
 	tt.Frame()
@@ -4731,7 +4740,7 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	// Explicit second click collapses it back, and a new running tool keeps it collapsed.
-	if err := tt.Click("3 tool actions · 900ms"); err != nil {
+	if err := tt.Click("Ran 3 commands"); err != nil {
 		t.Fatalf("click ActivityCluster to collapse: %v", err)
 	}
 	tt.Frame()

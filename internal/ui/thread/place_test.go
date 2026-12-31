@@ -267,7 +267,7 @@ func TestStepsOfAReplyLeaveTheSentMessage(t *testing.T) {
 	}
 	var group string
 	for _, s := range p.tt.Texts() {
-		if strings.HasPrefix(s, "3 ") && p.y(s) > top && p.y(s) < 500 {
+		if strings.HasPrefix(s, "Ran 3 commands") && p.y(s) > top && p.y(s) < 500 {
 			group = s
 		}
 	}

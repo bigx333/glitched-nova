@@ -502,7 +502,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 	ui.DynamicOn(func() timeline.Kind { return timeline.MessageKind(msgFn()) }, func(kind timeline.Kind) {
 		switch kind {
 		case timeline.KindErrorRow:
-			renderMobileErrorBubble(st, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
+			renderMobileErrorBubble(st, s, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
 		case timeline.KindSummaryCard:
 			renderMobileSummary(s, key, msgFn)
 		case timeline.KindCaptainBootstrap:
@@ -535,7 +535,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 					mygostyle.BorderColor(func() mygostyle.Color { _, border := thread.BubbleColors(theme.Current(), waiting()); return border }),
 				).Children(func() {
 					s.messageMarkdown(true, func(o *markdown.Options) {
-						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
+						s.find.Mark(markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-"+key), key, chat.FindText)
 					})
 				})
 			})
@@ -563,12 +563,12 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
 				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() {
-					LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{})
+					s.find.Mark(LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{}), key, chat.FindThinking)
 				})
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
 				s.messageMarkdown(false, func(o *markdown.Options) {
-					markdown.Stream(src, done, o).Key("md-" + key)
+					s.find.Mark(markdown.Stream(src, done, o).Key("md-"+key), key, chat.FindText)
 				})
 			})
 			ui.Dynamic(func() {
@@ -661,7 +661,7 @@ func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 		}
 		renderDisclosure(s, mygostyle.Center, "summary-"+key, title, func() {
 			s.messageMarkdown(false, func(o *markdown.Options) {
-				markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-" + key)
+				s.find.Mark(markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-"+key), key, chat.FindText)
 			})
 		})
 	})
@@ -739,21 +739,13 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 			})
 
 			ui.Show(isOpen, func() {
-				body := strings.TrimSpace(msg.Text)
-				if body == "" {
-					for _, pt := range msg.Parts {
-						if t := strings.TrimSpace(pt.Text); t != "" {
-							body = t
-							break
-						}
-					}
-				}
+				body := timeline.BootstrapText(msg)
 				if body != "" {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
 					CardFill(well, theme.Current()).Children(func() {
 						s.messageMarkdown(false, func(o *markdown.Options) {
-							markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-" + key)
+							s.find.Mark(markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-"+key), key, chat.FindText)
 						})
 					})
 				}
@@ -770,7 +762,7 @@ func dangerWell(el ui.Element, _ theme.Palette) ui.Element {
 	)
 }
 
-func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key string, msg protocol.Message) {
+func renderMobileErrorBubble(st *state.AppState, s *Shell, p theme.Palette, threadID, key string, msg protocol.Message) {
 	detail := cmp.Or(timeline.ErrorDetail(msg), "An unexpected error occurred during this run.")
 	dangerWell(ui.Column().Key("err-"+key), p).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Gap(6)).
@@ -779,7 +771,7 @@ func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key 
 				theme.Icon("exclamationmark.triangle", 14, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 				Label(MetaStrong, "Run ended with an error.", theme.Roles.DangerInk)
 			})
-			Label(Body, detail, theme.Roles.TextSecondary)
+			s.find.Mark(Label(Body, detail, theme.Roles.TextSecondary), key, chat.FindError)
 			if msg.ID != "" {
 				ui.DynamicOn(func() bool { return st.CanRetry(threadID) }, func(can bool) {
 					Button("err-retry-"+key, ButtonSpec{Label: "Retry", Disabled: !can}).OnClick(func() {
@@ -982,7 +974,10 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			).Children(func() {
 				ui.Icon(mobileNotifBellSVG).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(tc.Ink))
 			})
-			Label(RowTitle, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			title := Label(RowTitle, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			if s != nil {
+				s.find.Mark(title, it.ID, chat.FindTitle)
+			}
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: data.StatusLabel})
 			chev := "chevron.right"
 			if expanded {
@@ -1009,7 +1004,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 		}
 		ui.Column().Key("m-ntf-body-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Padding(0, 14, 14, 14)).Children(func() {
 			s.markdownView(func(o *markdown.Options) {
-				markdown.View(data.FullBody, o).Key("m-ntf-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
+				s.find.Mark(markdown.View(data.FullBody, o).Key("m-ntf-md-"+key).Style(mygostyle.Width(mygostyle.Fill)), it.ID, chat.FindText)
 			})
 			if data.FromThreadID != "" {
 				targetID := data.FromThreadID

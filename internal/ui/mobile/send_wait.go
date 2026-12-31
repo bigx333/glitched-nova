@@ -134,13 +134,14 @@ func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, th *pro
 		text = prompt
 	}
 	atts := uploadedFiles(files)
-	delete(s.Drafts, chat)
-	s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != chat })
-	st.PostMessage(protocol.MessageSendParams{
+	if st.PostMessage(protocol.MessageSendParams{
 		ThreadID: w.threadID, Text: protocol.ComposeMessageWithLinkedThreads(text, links), AttachmentIDs: attachmentIDs(atts),
 		Delivery:   cmp.Or(w.delivery, st.BusyDelivery(st.CanSteer(w.threadID, provID, hostID))),
 		ProviderID: provID, ModelID: modelID, Effort: effort, Speed: speed, PermissionMode: perm,
-	}, atts, th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "", true)
+	}, atts, th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "", true) {
+		delete(s.Drafts, chat)
+		s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != chat })
+	}
 	s.touch()
 }
 

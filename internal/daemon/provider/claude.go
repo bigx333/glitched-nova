@@ -882,12 +882,14 @@ func parseClaudeAuthStatus(raw []byte, info *protocol.ProviderInfo) {
 	}
 }
 
+const claudeFullAccess = "bypassPermissions"
+
 func claudePermissionMode(mode protocol.PermissionMode) string {
 	switch mode {
 	case protocol.PermissionAutoEdit:
 		return "acceptEdits"
 	case protocol.PermissionFullAccess:
-		return "bypassPermissions"
+		return claudeFullAccess
 	case protocol.PermissionPlan:
 		return "plan"
 	case protocol.PermissionSupervised, "":
@@ -921,7 +923,10 @@ func (a *ClaudeAdapter) AnswersQuestions() {}
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	sessionSettings := claudeSessionSettings(fastMode, req.Skills.Off, claudeHubSettings(req.Hub.Claude, req.Cwd))
+	more := req.Hub.claudeSettings(req.Cwd)
+	hubRules := more["permissions"] != nil
+	allowTools(more, req.Rights.Allowed)
+	sessionSettings := claudeSessionSettings(fastMode, req.Skills.Off, more)
 	cacheSt := claudeIdleSettings(req.Cwd, slices.Concat(a.cfg.ExtraArgs, []string{"--settings", sessionSettings}, req.ExtraArgs), a.cfg.Env, req.Env)
 	cacheSt.limited = &a.rateLimited
 
@@ -940,6 +945,20 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 	if ctrl == nil {
 		ctrl = NewTurnControl(ctx)
+	}
+
+	settingsFile, started := "", false
+	if hubRules && !req.OneQuestion {
+		// A rule can name what every user of this machine would see in the
+		// process list. Without its rules, the session may not start.
+		if settingsFile, err = ownerOnlyFile("nova-claude-*.json", sessionSettings); err != nil {
+			return nil, fmt.Errorf("write claude settings: %w", err)
+		}
+		defer func() {
+			if !started {
+				_ = os.Remove(settingsFile)
+			}
+		}()
 	}
 
 	args := make([]string, 0, len(a.cfg.ExtraArgs)+22+len(req.ExtraArgs))
@@ -972,7 +991,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			"--no-session-persistence",
 			"--system-prompt", req.SystemPrompt,
 		)
-	} else if args = append(args, "--settings", sessionSettings); req.DisableTools {
+	} else if args = append(args, "--settings", cmp.Or(settingsFile, sessionSettings)); req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
 			"--tools", "",
@@ -984,7 +1003,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		if pm := cmp.Or(req.Rights.Mode, claudePermissionMode(req.PermissionMode)); pm != "" {
 			args = append(args, "--permission-mode", pm)
 		}
-		if req.PermissionMode == protocol.PermissionFullAccess {
+		if req.MayHaveFull() {
 			args = append(args, "--allow-dangerously-skip-permissions")
 		}
 		if mcp := strings.TrimSpace(req.MCPConfigPath); mcp != "" {
@@ -1022,6 +1041,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if err := cmd.Start(); err != nil {
 		return nil, launchError("start claude cli", cmd.Dir, err)
 	}
+	started = true
 	ctrl.TrackProcess(cmd.Process.Pid)
 
 	hbInterval := req.HeartbeatInterval
@@ -1050,6 +1070,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		streamedThinkMsgs: make(map[string]bool),
 		cache:             &cacheSt,
 		cost:              newCostMeter(ClaudeDriverID, req.ProviderSessionID),
+		settingsFile:      settingsFile,
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 	s.grantedMode = req.Rights.Mode
@@ -1123,7 +1144,7 @@ type claudeOpenTool struct {
 	Kind         protocol.TurnItemKind
 	InputSummary string
 	TouchedPaths []string
-	Command      string // Bash only.
+	Command      string          // Bash only.
 	Plan         json.RawMessage // The agent's own list, with TodoWrite only.
 	StartedAt    time.Time
 }
@@ -1149,9 +1170,12 @@ type claudeLiveAutoCompact struct {
 type claudeSession struct {
 	adapter *ClaudeAdapter
 	cmd     *exec.Cmd
-	stdin io.WriteCloser
-	ctrl  *TurnControl
-	req   SessionRequest
+	stdin   io.WriteCloser
+	ctrl    *TurnControl
+	req     SessionRequest
+
+	settingsFile string // Removed as the process ends; "" if the settings are in its arguments.
+	began        bool   // It has said so. Only for the read loop.
 
 	writeMu sync.Mutex
 
@@ -1166,15 +1190,16 @@ type claudeSession struct {
 	lastSettledRunID   string
 	lastSettledOutcome string
 	closed             bool
-	openTools         map[string]*claudeOpenTool
-	pendingRequests   map[string]*claudePendingRequest
-	allowedTools      map[string]bool
+	openTools          map[string]*claudeOpenTool
+	pendingRequests    map[string]*claudePendingRequest
+	allowedTools       map[string]bool
+	wantsFull          bool // It was told to go to full access, and hasn't said yet where it went.
 	// What ending the process would lose, see Rest.
-	tasks       map[string]BackgroundWork // by ID
-	crons       int
-	wakesUntil  time.Time
-	granted     bool   // The user allowed something that only the CLI knows.
-	grantedMode string // The mode an answer led to.
+	tasks             map[string]BackgroundWork // by ID
+	crons             int
+	wakesUntil        time.Time
+	granted           bool   // The user allowed something that only the CLI knows.
+	grantedMode       string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
 	blockSeq          int
 	streamedTextMsgs  map[string]bool
@@ -1657,7 +1682,9 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			respBody["updatedInput"] = updatedInput
 		}
 	default:
-		if isDenyDecision(decision) {
+		plan := strings.EqualFold(pending.ToolName, protocol.ToolExitPlan)
+		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionPlan))).OrPlan()
+		if isDenyDecision(decision) || plan && !protocol.Allows(decision) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
@@ -1667,7 +1694,14 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 					msg = protocol.DeniedByUser
 				}
 			}
+			if plan && strings.TrimSpace(asString(resolution["note"])) != "" {
+				// The agent takes a bare note for the error of a tool.
+				msg = planChangesText + msg
+			}
 			respBody["message"] = msg
+		} else if plan && after == protocol.PermissionPlan {
+			respBody["behavior"] = "deny"
+			respBody["message"] = planReadOnlyText
 		} else {
 			respBody["behavior"] = "allow"
 			if updated, exists := resolution["updatedInput"]; exists {
@@ -1678,49 +1712,47 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				respBody["updatedInput"] = map[string]any{}
 			}
 
-			if strings.EqualFold(pending.ToolName, "ExitPlanMode") {
-				afterMode := "acceptEdits"
-				if s.req.PermissionMode == protocol.PermissionSupervised {
-					afterMode = "default"
-				} else if s.req.PermissionMode == protocol.PermissionFullAccess {
-					afterMode = "bypassPermissions"
+			if plan {
+				mode := claudePermissionMode(after)
+				full := after == protocol.PermissionFullAccess
+				if full && !s.req.MayHaveFull() {
+					// Access was raised while it planned. It asks until it is
+					// started again, for the next turn.
+					full, mode = false, claudePermissionMode(protocol.PermissionAutoEdit)
 				}
+				s.stateMu.Lock()
+				s.wantsFull = full
+				s.grantedMode = "" // The mode is the thread's own, not one more right.
+				s.stateMu.Unlock()
 				respBody["updatedPermissions"] = []map[string]any{
 					{
 						"type":        "setMode",
-						"mode":        afterMode,
+						"mode":        mode,
 						"destination": "session",
 					},
 				}
 			} else if decision == "always" && !pending.Request.OnceOnly {
-				toolKey := strings.TrimSpace(pending.ToolName)
-				rule := strings.TrimSpace(asString(resolution["rulePattern"]))
-				s.stateMu.Lock()
-				if toolKey != "" {
-					s.allowedTools[toolKey] = true
+				updates := slices.Clone(pending.PermissionSuggestions)
+				if tool := strings.TrimSpace(pending.ToolName); tool != "" {
+					s.stateMu.Lock()
+					s.allowedTools[tool] = true
+					s.stateMu.Unlock()
+					// The suggestions can be for less than the whole tool.
+					updates = append(updates, map[string]any{
+						"type":        "addRules",
+						"rules":       []map[string]any{{"toolName": tool}},
+						"behavior":    "allow",
+						"destination": "session",
+					})
 				}
-				if rule != "" {
-					s.allowedTools[rule] = true
-				}
-				s.stateMu.Unlock()
-
-				if len(pending.PermissionSuggestions) > 0 {
-					respBody["updatedPermissions"] = pending.PermissionSuggestions
-				} else if toolKey != "" {
-					respBody["updatedPermissions"] = []map[string]any{
-						{
-							"type":        "addRules",
-							"rules":       []map[string]any{{"toolName": toolKey}},
-							"behavior":    "allow",
-							"destination": "session",
-						},
-					}
+				if len(updates) > 0 {
+					respBody["updatedPermissions"] = updates
 				}
 			}
 		}
 	}
 
-	if updates, ok := respBody["updatedPermissions"]; ok {
+	if updates, ok := respBody["updatedPermissions"]; ok && !strings.EqualFold(pending.ToolName, protocol.ToolExitPlan) {
 		s.stateMu.Lock()
 		s.noteRightsLocked(updates)
 		s.stateMu.Unlock()
@@ -1739,6 +1771,12 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	}
 	return nil
 }
+
+const (
+	planChangesText = "The user has read the plan and wants it changed before it is carried out. Change the plan and hand it in again. The user's own words:\n\n"
+	// planReadOnlyText answers an agent that has to stay in plan mode.
+	planReadOnlyText = "You may only read here, so this plan isn't carried out by you. Give the whole plan as your final report."
+)
 
 func isDenyDecision(decision string) bool {
 	switch strings.ToLower(strings.TrimSpace(decision)) {
@@ -1877,6 +1915,9 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		}
 		waitErr := reap(s.cmd, s.ctrl, stderrDone)
 		s.ctrl.MarkProcessExited()
+		if s.settingsFile != "" {
+			_ = os.Remove(s.settingsFile)
+		}
 		if s.adapter != nil {
 			s.adapter.rateLimits.removeSession(s)
 		}
@@ -2239,6 +2280,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
 		u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 		s.adapter.rateLimits.apply(u)
+		s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: &u})
 	}
 }
 
@@ -2290,6 +2332,36 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 	}
 	models, defModel, _ := parseClaudeInitializeModels(frame.Response.Response.Models)
 	s.adapter.mergeDiscoveredModels(models, defModel)
+}
+
+// noticeAtStart tells the user what doesn't hold in this session as they may
+// think. Claude Code gives no error if it doesn't take full access.
+func (s *claudeSession) noticeAtStart(raw []byte) {
+	if s.began || s.req.OneQuestion || s.req.DisableTools {
+		return
+	}
+	s.began = true
+	if s.req.Hub.RulesUnknown {
+		s.emit(AgentEvent{Kind: EventNotice, Notice: HubRulesUnknown})
+	}
+	if cmp.Or(s.req.Rights.Mode, claudePermissionMode(s.req.PermissionMode)) == claudeFullAccess {
+		s.noticeFullAccess(raw)
+	}
+}
+
+// noticeFullAccess is for a frame that tells the mode of a session that was to have
+// full access.
+func (s *claudeSession) noticeFullAccess(raw []byte) (told bool) {
+	var got struct {
+		Mode string `json:"permissionMode"`
+	}
+	if json.Unmarshal(raw, &got) != nil || got.Mode == "" || got.Mode == "plan" { // It hasn't gone there yet.
+		return false
+	}
+	if got.Mode != claudeFullAccess {
+		s.emit(AgentEvent{Kind: EventNotice, Notice: FullAccessOff})
+	}
+	return true
 }
 
 func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tools []string, steerID, text string, raw []byte) {
@@ -2344,6 +2416,7 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				Resumed:           s.req.ProviderSessionID != "",
 			},
 		})
+		s.noticeAtStart(raw)
 	case "background_tasks_changed", "task_started", "task_notification", "task_updated":
 		s.followTask(raw)
 	case "compact_boundary":
@@ -2358,6 +2431,14 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		}
 		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 			return
+		}
+		s.stateMu.Lock()
+		wantsFull := s.wantsFull
+		s.stateMu.Unlock()
+		if wantsFull && s.noticeFullAccess(raw) {
+			s.stateMu.Lock()
+			s.wantsFull = false
+			s.stateMu.Unlock()
 		}
 		if frame.Status == "compacting" {
 			s.emit(AgentEvent{Kind: EventCompacting})
@@ -2830,7 +2911,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 		errText := ""
 		if blk.IsError {
 			phase = protocol.TurnPhaseFailed
-			errText = truncatePreview(outputText, 500)
+			errText = strings.TrimSpace(outputText)
 		}
 		s.emit(AgentEvent{
 			Kind: EventToolCallUpdate,
@@ -2842,7 +2923,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 				Phase:         phase,
 				ToolName:      toolName,
 				Title:         toolName,
-				OutputPreview: truncatePreview(outputText, 500),
+				OutputPreview: strings.TrimSpace(outputText),
 				TouchedPaths:  paths,
 				DurationMs:    durationMs,
 				Error:         errText,
@@ -2882,6 +2963,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		PermissionSuggestions []any             `json:"permission_suggestions"`
 		Questions             []json.RawMessage `json:"questions"`
 		DecisionReason        string            `json:"decision_reason"`
+		DecisionReasonType    string            `json:"decision_reason_type"`
 		// Set for a check that also asks in bypassPermissions mode.
 		SuppressAlwaysAllow bool `json:"suppress_always_allow_rule"`
 	}
@@ -2903,15 +2985,11 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		return
 	}
 
-	// Honor in-session "Always allow" standing allowlist for regular tools.
-	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") && !cr.SuppressAlwaysAllow &&
-		cr.ToolName != "" &&
-		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
-		!strings.EqualFold(cr.ToolName, "ExitPlanMode") {
-		s.stateMu.Lock()
-		alwaysOK := s.allowedTools[cr.ToolName] || cr.ToolName == claudeAsksUser && s.req.MCPConfigPath != ""
-		s.stateMu.Unlock()
-		if alwaysOK {
+	// Nova answers for no other tool, not even one that the user always allows.
+	// Claude Code knows of that itself, see allowTools. What it still asks then, it
+	// asks because of a rule or a safety check, and doesn't always say so.
+	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") && !cr.SuppressAlwaysAllow {
+		if cr.ToolName == claudeAsksUser && s.req.MCPConfigPath != "" {
 			inp := cr.Input
 			if inp == nil {
 				inp = map[string]any{}
@@ -2932,7 +3010,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	}
 
 	kind := protocol.RequestKindPermission
-	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, "AskUserQuestion") {
+	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, protocol.ToolAskUser) {
 		kind = protocol.RequestKindClarify
 	} else if cr.Subtype == "env_request" {
 		kind = protocol.RequestKindEnvRequest
@@ -2945,13 +3023,14 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 
 	title := strings.TrimSpace(cr.Title)
 	desc := strings.TrimSpace(cr.Description)
-	if strings.EqualFold(cr.ToolName, "ExitPlanMode") {
-		if title == "" {
-			title = "Approve plan"
+	// What the call itself said can be an older plan than this one.
+	planText := ""
+	if strings.EqualFold(cr.ToolName, protocol.ToolExitPlan) {
+		if planText = strings.TrimSpace(asString(cr.Input["plan"])); planText != "" {
+			title, desc = "", planText
 		}
-		if desc == "" {
-			desc = "Claude wants to exit plan mode and start implementing."
-		}
+		title = cmp.Or(title, "Approve plan")
+		desc = cmp.Or(desc, "Claude wants to exit plan mode and start implementing.")
 	} else if kind == protocol.RequestKindClarify {
 		if title == "" {
 			title = "Claude has a question"
@@ -2975,7 +3054,8 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Description: desc,
 		ToolName:    cr.ToolName,
 		Reason:      strings.TrimSpace(cr.DecisionReason),
-		OnceOnly:    cr.SuppressAlwaysAllow,
+		OnceOnly:    cr.SuppressAlwaysAllow || cr.DecisionReasonType == "rule" || planText != "", // The rule asks again anyway.
+		RawInput:    planText != "",
 		CreatedAt:   time.Now().UTC(),
 	}
 
@@ -3996,10 +4076,13 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 	}
 }
 
+// claudeLoginEnv are the variables that give Claude Code a login.
+var claudeLoginEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
+
 // loginAccountKey identifies the account the CLI is signed in to. It is
 // unknown when the environment supplies other credentials.
 func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
-	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+	for _, key := range claudeLoginEnv {
 		if strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" {
 			return ""
 		}
@@ -4010,6 +4093,22 @@ func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
 		return ""
 	}
 	return accountpool.ClaudeLoginKey(raw)
+}
+
+// LoginID implements LoginTeller.
+func (a *ClaudeAdapter) LoginID(env map[string]string) string {
+	if key := a.loginAccountKey(env); key != "" {
+		return key
+	}
+	parts, given := []string{lookupEnvLayer("ANTHROPIC_BASE_URL", a.cfg.Env, env)}, false
+	for _, key := range claudeLoginEnv {
+		v := strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, env))
+		parts, given = append(parts, v), given || v != ""
+	}
+	if !given {
+		return ""
+	}
+	return loginHash(parts...)
 }
 
 func (a *ClaudeAdapter) loginKey() string { return a.loginAccountKey(nil) }
@@ -4049,6 +4148,34 @@ func claudeSessionSettings(fastMode bool, off []SkillOff, more map[string]any) s
 	}
 	raw, _ := json.Marshal(settings)
 	return string(raw)
+}
+
+// allowTools adds to settings what the user always allows in this session. A rule
+// that denies or asks beats that.
+func allowTools(settings map[string]any, tools []string) {
+	if len(tools) == 0 {
+		return
+	}
+	rules, _ := settings["permissions"].(map[string]any)
+	rules = maps.Clone(rules)
+	if rules == nil {
+		rules = make(map[string]any)
+	}
+	rules["allow"] = tools
+	settings["permissions"] = rules
+}
+
+func ownerOnlyFile(pattern, text string) (path string, err error) {
+	f, err := os.CreateTemp("", pattern) // For its owner only.
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // CompactSupport: Claude Code takes /compact with instructions.

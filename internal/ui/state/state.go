@@ -391,7 +391,8 @@ type AppState struct {
 	rollbacks       rollbackUndos
 	// Retries are the threads whose retry is on its way to the hub.
 	Retries InFlight
-	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
+	UnsentMessages  map[string][]UnsentMessage // by thread, on any hub; change them through changeUnsent
+	outbox          outbox
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
 	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
@@ -410,6 +411,7 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[ItemKey]CommandOutput
+	ToolInputs                 map[ItemKey]ToolInput
 	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
@@ -487,6 +489,14 @@ type AppState struct {
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string
+	// OnHubWanted, when set, hears that messages wait for the active hub and
+	// nothing tries to reach it: again after each try that failed.
+	OnHubWanted func()
+
+	// AddToNewThread puts d into the draft of a new thread, and returns what opens
+	// it. If nil, it is that of the desktop.
+	AddToNewThread func(d ComposerDraft) (open func())
+
 	// OnThreadGone, when set, hears that a thread's client-side resources
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
@@ -1880,7 +1890,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.PendingLaunches, id)
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
-	delete(s.UnsentMessages, id)
+	s.returnUnsentOf(id)
 	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
@@ -2508,6 +2518,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 			req := pending[0]
 			title := s.PendingRequestTitle(th.ID)
 			desc := strings.TrimSpace(req.Description)
+			if req.Plan() != "" {
+				desc = "" // It is as long as a page.
+			}
 			if title != "" && desc != "" && !strings.EqualFold(title, desc) {
 				return title + "\n" + desc
 			}
@@ -3939,7 +3952,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
 			started := deltaTime(d)
-			th.LastRunStatus, th.LastRunCutOff, th.LastRunStartedAt = protocol.RunStatusRunning, "", &started
+			th.LastRunStatus, th.LastRunCutOff, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", nil, &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
@@ -4107,6 +4120,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if len(ta.TouchedPath) > 0 {
 				it.TouchedPaths = ta.TouchedPath
 			}
+			if len(ta.Meta) > 0 {
+				it.Meta = ta.Meta
+			}
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
@@ -4130,6 +4146,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				TouchedPaths:  ta.TouchedPath,
 				DurationMs:    ta.DurationMs,
 				Error:         ta.Error,
+				Meta:          ta.Meta,
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			})
@@ -4140,7 +4157,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Offset, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {

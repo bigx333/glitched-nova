@@ -52,7 +52,7 @@ func TestOnlyTheListedSettingsAreReadFromTheHub(t *testing.T) {
 		"autoCompactWindow": 400000, "idleCompaction": false, "precomputeCompactionEnabled": true, "alwaysThinkingEnabled": false, "outputStyle": "Concise",
 		"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000, "effortLevel": "SECRET"}, "opus": {"autoCompactWindow": "auto"}, "SECRET /bin/x": {"autoCompactWindow": 200000}, "claude-secret": {"autoCompactWindow": 200000}, "claude-opus-99-99": {"autoCompactWindow": 299999}},
 		"apiKeyHelper": "/bin/SECRET", "env": {"TOKEN": "SECRET", "PORT": 1}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "SECRET"}]}]},
-		"permissions": {"allow": ["Bash(SECRET)"]}, "mcpServers": {"x": {"command": "SECRET"}}, "statusLine": {"command": "SECRET"}, "language": "SECRET"
+		"permissions": {"allow": ["Bash(SECRET)"], "additionalDirectories": ["/SECRET"], "deny": ["WebFetch"]}, "mcpServers": {"x": {"command": "SECRET"}}, "statusLine": {"command": "SECRET"}, "language": "SECRET"
 	}`, `
 developer_instructions = """
 SECRET
@@ -73,22 +73,22 @@ model_verbosity = "low"
 trust_level = "trusted"
 `)
 	want := `{"claude":{"autoCompactWindow":400000,"askedWindows":[500000,null,0],"idleCompaction":false,"precomputeCompactionEnabled":true,"alwaysThinkingEnabled":false,"outputStyle":"Concise"},` +
-		`"codex":{"model_auto_compact_token_limit":300000,"model_reasoning_summary":"concise","web_search":"disabled"}}`
+		`"codex":{"model_auto_compact_token_limit":300000,"model_reasoning_summary":"concise","web_search":"disabled"},"claudeRules":{"deny":["WebFetch"]}}`
 	if got != want {
 		t.Errorf("the hub passes on\n%s, want\n%s", got, want)
 	}
 	for text, want := range map[string]string{
-		`{"outputStyle": "SECRET"}`:              `{"claude":{},"codex":{}}`,
-		`{"autoCompactWindow": 5}`:               `{"claude":{},"codex":{}}`,
-		`{"autoCompactWindow": "400k"}`:          `{"claude":{},"codex":{}}`,
-		`{"env": {"DISABLE_AUTO_COMPACT": "1"}}`: `{"claude":{"autoCompactEnabled":false},"codex":{}}`,
-		`{`:                                      `{"codex":{}}`,
+		`{"outputStyle": "SECRET"}`:              `{"claude":{},"codex":{},"claudeRules":{}}`,
+		`{"autoCompactWindow": 5}`:               `{"claude":{},"codex":{},"claudeRules":{}}`,
+		`{"autoCompactWindow": "400k"}`:          `{"claude":{},"codex":{},"claudeRules":{}}`,
+		`{"env": {"DISABLE_AUTO_COMPACT": "1"}}`: `{"claude":{"autoCompactEnabled":false},"codex":{},"claudeRules":{}}`,
+		`{`:                                      `{"codex":{},"claudeRules":{},"claudeRulesUnknown":true}`,
 	} {
 		if _, got := readChoices(t, nil, text, ""); got != want {
 			t.Errorf("%s: %s, want %s", text, got, want)
 		}
 	}
-	if _, got := readChoices(t, map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300k"}, `{"modelSettings":{"opus":{"autoCompactWindow":200000}}}`, "= broken"); got != `{"claude":{"autoCompactWindow":300000}}` {
+	if _, got := readChoices(t, map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300k"}, `{"modelSettings":{"opus":{"autoCompactWindow":200000}}}`, "= broken"); got != `{"claude":{"autoCompactWindow":300000},"claudeRules":{}}` {
 		t.Errorf("with a variable: %s", got)
 	}
 }
@@ -272,5 +272,21 @@ done
 				t.Errorf("Codex got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTheHubsChoicesGoOverTheSandboxsOwn(t *testing.T) {
+	own := protocol.AppPreferences{KeepAwake: true, GlobalInstructions: "own", CaptainPrompt: "own", CrewPrompt: "own", PromptSuggestions: new(true)}
+	if got := (*NovaChoices)(nil).Over(own); !reflect.DeepEqual(got, own) {
+		t.Errorf("without a word of the hub: %+v", got)
+	}
+	got := (&NovaChoices{PromptSuggestions: new(false), AutoResumeAfterLimit: new(false), GlobalInstructions: new("hub's"), CaptainPrompt: new("")}).Over(own)
+	want := own
+	want.PromptSuggestions, want.AutoResumeAfterLimit, want.GlobalInstructions, want.CaptainPrompt = new(false), new(false), "hub's", ""
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if !own.PromptSuggestionsEnabled() || own.GlobalInstructions != "own" {
+		t.Errorf("the sandbox's own changed: %+v", own)
 	}
 }

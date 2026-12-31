@@ -106,17 +106,6 @@ func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {
 	s.sandboxActivityMu.Unlock()
 }
 
-// SetLimitResumeTimingForTest shortens the auto-resume settle and grace
-// delays and returns a restore function.
-func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
-	origSettle, origGrace := limitResumeSettle, limitResumeGrace
-	limitResumeSettle, limitResumeGrace = settle, grace
-	return func() { limitResumeSettle, limitResumeGrace = origSettle, origGrace }
-}
-
-// LimitResumePrompt is the message auto-resume sends.
-const LimitResumePrompt = limitResumePrompt
-
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
@@ -446,4 +435,10 @@ func (s *Server) StallHubSettings() {
 // AgentSettings is what an agent that starts here gets of its hub's settings.
 func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
 	return s.agentSettings(ctx, driverID, model)
+}
+
+// ResumesAfterLimit is whether runs here go on by themselves after a usage limit.
+func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
+	prefs, err := s.store.GetPreferences(ctx)
+	return err == nil && prefs.AutoResumeAfterLimitEnabled()
 }

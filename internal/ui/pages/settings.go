@@ -20,6 +20,7 @@ import (
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
@@ -811,7 +812,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
-			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
+			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity). A sandbox that goes to sleep before that doesn't compact.",
 			"compact cache expire idle 200k claude gemini antigravity",
 			q,
 			pal,
@@ -880,7 +881,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes.",
+			"When a run stops because a Claude or Codex subscription limit was reached, continue that chat once the limit resets, with the same account and model. You can choose otherwise in each chat.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			pal,
@@ -1749,7 +1750,8 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "shell.focus", Keys: "Cmd+J", Category: "Panes", Label: "Open / Focus Shell Terminal"},
 		{Action: "diffs.open", Keys: "Cmd+D", Category: "Panes", Label: "Open Diffs Pane"},
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
-		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
+		{Action: state.ActionChatFind, Keys: "Cmd+F", Category: "Threads", Label: chat.FindInChat},
+		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow or Confirm Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
 		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},
 	}
@@ -2662,6 +2664,33 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 			}
 			return preview
 		}, &p.MarkdownOpts).Key("inst-preview-md").Style(style.Width(style.Fill))
+	})
+
+	setGroupTitle("Sandboxes", nil)
+	setCard("inst-sandboxes-card", func() {
+		settingRowItem("inst-sandboxes", "Also use on sandboxes", "Agents on your sandboxes get the global instructions and the Captain and Crew prompts too, and can read them. Don't put logins in these texts.", "instructions prompts sandbox secret password", q, pal, func() {
+			prefSwitch(st, "set-inst-sandboxes", "Also use instructions and prompts on sandboxes", func() bool {
+				return st.Preferences.InstructionsOnSandboxesEnabled()
+			}, func(v bool) {
+				st.Preferences.InstructionsOnSandboxes = &v
+			})
+		})
+		ui.Dynamic(func() {
+			st.Track(state.DomainData)
+			if !st.Preferences.InstructionsOnSandboxesEnabled() {
+				return
+			}
+			for _, held := range st.Preferences.HeldFromSandboxes {
+				ui.Row().Key("inst-held-"+held.Name).
+					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space8)).
+					Children(func() {
+						ink := func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }
+						theme.Icon("exclamationmark.triangle", theme.IconControl, ink())
+						theme.Small.Apply(ui.Text(held.Name+" not sent to sandboxes. "+held.Why)).
+							Style(style.TextColor(ink), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+			}
+		})
 	})
 
 	setGroupTitle("Captain & Crew prompts", nil)

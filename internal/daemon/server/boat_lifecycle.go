@@ -284,6 +284,12 @@ func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
 
 type sandboxExec = func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)
 
+func (s *Server) execIn(ctx context.Context, sb *protocol.HostSandboxMeta) sandboxExec {
+	return func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+		return s.sandboxes.Exec(ctx, sb.ProviderID, sb.SandboxID, p)
+	}
+}
+
 // whileBoatRuns calls do with the current record of a Boat machine, if Boat says
 // that it runs now, and keeps the hub from stopping it or setting it up until do
 // returns. It never wakes one.
@@ -309,9 +315,7 @@ func (s *Server) whileBoatRuns(ctx context.Context, hostID string, do func(h pro
 			return
 		}
 		inst.HostID = hostID
-		err = do(h, disconnect, inst, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-			return s.sandboxes.Exec(ctx, h.Sandbox.ProviderID, id, p)
-		})
+		err = do(h, disconnect, inst, s.execIn(ctx, h.Sandbox))
 	})
 	return err
 }

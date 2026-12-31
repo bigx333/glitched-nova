@@ -293,7 +293,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 				theme.ZapIcon(keyPrefix+"-trigger-zap", 12, s.speed == protocol.ModelSpeedUltrafast, true, zapCol, s.speedChangedAt, true)
 			}
 		})
-		theme.Icon("chevron.down", 10, ui.Untrack(pFn).TextFaint)
+		theme.Icon("chevron.down", 10, theme.Roles.TextFaint)
 	})
 
 	picker := ModelPicker{

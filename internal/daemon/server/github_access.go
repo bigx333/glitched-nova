@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"path/filepath"
 )
 
 const (
@@ -254,7 +255,9 @@ func (s *Server) wireGitHubAccess() {
 	})
 	s.pool.SetRelayHandler(hubRPCPrefix, s.serveHubRPC)
 	s.readAgentSettings = func() provider.AgentSettings { return provider.ReadAgentSettings(os.Getenv) }
+	s.fromHub.loadRules(filepath.Join(s.cfg.DataDir, "hub-rules.json"))
 	s.engine.SetHubSettings(s.agentSettings)
+	s.engine.SetHubChoices(func(own protocol.AppPreferences) protocol.AppPreferences { return s.fromHub.current().Nova.Over(own) })
 	s.engine.SetExtraRedactions(s.githubTokens.values)
 }
 

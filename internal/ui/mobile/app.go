@@ -26,6 +26,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/threads"
@@ -118,6 +119,7 @@ type Shell struct {
 	ChatScroll              *ui.ScrollState // the open chat's
 	chatHold                func()          // see holdChat
 	chatView                *chatView       // of the chat on screen, once it has messages
+	find                    *chat.Find      // of the chat on screen
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -599,7 +601,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	}, func(_, _ uint64) {
 		s.leaveTakeovers(st)
 		for tid := range s.TakeoverMinimized {
-			if len(st.RequestsShownIn(tid)) == 0 {
+			if len(st.CardsAboveComposer(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
 			}
 		}
@@ -768,6 +770,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
+	st.AddToNewThread = func(d state.ComposerDraft) func() {
+		s.addToDraft(st, "", d)
+		return func() { s.startNewThread(st) }
+	}
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)

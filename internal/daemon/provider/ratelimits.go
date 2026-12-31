@@ -3,11 +3,14 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,6 +47,24 @@ type RateLimitUpdate struct {
 	Replace     bool
 	Probe       bool
 	Unavailable string
+}
+
+// Rejected reports whether the provider says that it refuses requests.
+func (u RateLimitUpdate) Rejected() bool {
+	return slices.ContainsFunc(u.Windows, protocol.RateLimitWindow.Rejected)
+}
+
+// LoginTeller is implemented by adapters that can tell the logins of their CLI apart.
+type LoginTeller interface {
+	// LoginID is the same for the same login, given a session's own environment. It is
+	// a hash, and empty if nothing tells that login from another.
+	LoginID(env map[string]string) string
+}
+
+// loginHash makes an ID of what a login consists of. It can't be turned back.
+func loginHash(parts ...string) string {
+	sum := sha256.Sum256([]byte("nova-login\x00" + strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:16])
 }
 
 // RateLimitReporter is implemented by adapters that observe subscription
@@ -88,8 +109,6 @@ type RateLimitStore struct {
 	now       func() time.Time
 	// pooled looks up the account that served a pooled session.
 	pooled func(providerID, sessionID string) string
-	// rejectedAt is when each provider last reported a rejected window.
-	rejectedAt map[string]time.Time
 	// seq orders snapshots; outMu serializes persisting and publishing them
 	// so an older snapshot never lands after a newer one.
 	seq          uint64
@@ -104,7 +123,6 @@ func NewRateLimitStore() *RateLimitStore {
 		byID:         make(map[limitsKey]protocol.ProviderRateLimits),
 		latest:       make(map[string]limitsKey),
 		now:          time.Now,
-		rejectedAt:   make(map[string]time.Time),
 		publishedSeq: make(map[limitsKey]uint64),
 	}
 }
@@ -182,24 +200,10 @@ func (s *RateLimitStore) OnChange(fn func(protocol.ProviderRateLimits)) {
 // Get returns the latest snapshot for providerID, be it of the CLI's own login
 // or of the account pool's sessions.
 func (s *RateLimitStore) Get(providerID string) (protocol.ProviderRateLimits, bool) {
-	return s.GetAsOf(providerID, s.now())
-}
-
-// GetAsOf returns providerID's limits as they were at a time in the past, with
-// the windows that have reset since.
-func (s *RateLimitStore) GetAsOf(providerID string, at time.Time) (protocol.ProviderRateLimits, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rl, ok := s.byID[s.latest[providerID]]
-	return expireWindows(cloneRateLimits(rl), at), ok
-}
-
-// LastRejectedAt is when providerID last reported a rejected window (zero if
-// never since the hub started).
-func (s *RateLimitStore) LastRejectedAt(providerID string) time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rejectedAt[providerID]
+	return expireWindows(cloneRateLimits(rl), s.now()), ok
 }
 
 // expireWindows clears the usage and status of windows whose reset has
@@ -238,7 +242,7 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 	now := s.now().UTC()
 	key := limitsKey{u.ProviderID, u.Pooled}
 	prev, had := s.byID[key]
-	next := mergeRateLimits(prev, u, now)
+	next := MergeRateLimits(prev, u, now)
 	changed := !had || !rateLimitsEquivalent(prev, next)
 	if !changed {
 		// Keep the values last pushed so sub-threshold drift accumulates
@@ -247,12 +251,6 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 		kept := cloneRateLimits(prev)
 		kept.UpdatedAt, kept.ProbedAt = next.UpdatedAt, next.ProbedAt
 		next = kept
-	}
-	for _, w := range u.Windows {
-		if w.Rejected() {
-			s.rejectedAt[u.ProviderID] = now
-			break
-		}
 	}
 	s.byID[key] = next
 	if _, any := s.latest[u.ProviderID]; !any || len(u.Windows) > 0 {
@@ -302,7 +300,8 @@ func sortReports(list []protocol.ProviderRateLimits) {
 	})
 }
 
-func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now time.Time) protocol.ProviderRateLimits {
+// MergeRateLimits returns prev with what u says of it.
+func MergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now time.Time) protocol.ProviderRateLimits {
 	next := cloneRateLimits(prev)
 	next.ProviderID, next.Pooled = u.ProviderID, u.Pooled
 	if plan := strings.TrimSpace(u.PlanLabel); plan != "" {

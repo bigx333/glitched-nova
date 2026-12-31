@@ -351,7 +351,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 }
 
 // renderNestedUnsent lists the messages to the nested thread that the hub
-// didn't take, each to send again or discard.
+// doesn't have, each to send again or to take back.
 func (m *Manager) renderNestedUnsent(st *state.AppState, target func() string, key string) {
 	unsent := func() []state.UnsentMessage {
 		_ = st.TrackThreadMessages(target())
@@ -361,20 +361,32 @@ func (m *Manager) renderNestedUnsent(st *state.AppState, target func() string, k
 		ui.Column().Key("nested-unsent-"+key).
 			Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8, 0, theme.Space8), style.NoShrink(true)).
 			Children(func() {
-				theme.SmallStrong.Apply(ui.Text(func() string { return state.UnsentTitle(unsent()) })).Style(style.SingleLine(true))
+				theme.SmallStrong.Apply(ui.Text(func() string {
+					_, _ = unsent(), st.Track(state.DomainConnection)
+					return st.UnsentTitle(target())
+				})).Style(style.SingleLine(true))
 				ui.For(unsent, func(msg state.UnsentMessage) string { return msg.CommandID }, func(msg state.UnsentMessage) {
 					ui.Row().Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
 						_, text := protocol.SplitMessageLinkedThreads(msg.Text)
 						dynLabel(theme.Body, cmp.Or(strings.TrimSpace(text), "Attachments"), func(p theme.Palette) style.Color { return p.Text }).
 							Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true))
-						paneButton("nested-again-"+msg.CommandID, theme.ButtonGhost, "", "Send again", false).OnClick(func() {
-							id := target()
-							if msg, ok := st.TakeUnsentMessage(id, msg.CommandID); ok {
-								m.sendMessage(st, id, msg, nil, nil)
+						ui.DynamicOn(func() state.UnsentActions { return st.UnsentActions(target(), msg.CommandID) }, func(a state.UnsentActions) {
+							if a.MayHaveArrived {
+								theme.Label(theme.Small, state.PerhapsArrived, style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
 							}
-						})
-						paneButton("nested-discard-"+msg.CommandID, theme.ButtonGhost, "", "Discard", false).OnClick(func() {
-							st.TakeUnsentMessage(target(), msg.CommandID)
+							if a.Again {
+								paneButton("nested-again-"+msg.CommandID, theme.ButtonGhost, "", "Send again", false).OnClick(func() {
+									id := target()
+									for _, now := range st.Unsent(id) {
+										if now.CommandID == msg.CommandID {
+											m.sendMessage(st, id, now, nil, nil)
+										}
+									}
+								})
+							}
+							paneButton("nested-discard-"+msg.CommandID, theme.ButtonGhost, "", a.Drop, false).OnClick(func() {
+								st.TakeUnsentMessage(target(), msg.CommandID)
+							})
 						})
 					})
 				})

@@ -430,6 +430,18 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 		t.Fatalf("ThreadReadToolOutput failed: res=%+v err=%v", jRes, err)
 	}
 
+	// The arguments of a call are read of the thread that it is in.
+	if _, err := srv.Store().UpsertToolCall(ctx, protocol.TurnItem{ID: "asked", ThreadID: thread.ID, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone}, `{"to":"x"}`); err != nil {
+		t.Fatal(err)
+	}
+	var asked protocol.ThreadReadToolInputResult
+	if err := cli.Call(ctx, protocol.MethodThreadReadToolInput, protocol.ThreadReadToolInputParams{ThreadID: thread.ID, ItemID: "asked"}, &asked); err != nil || asked.Input != `{"to":"x"}` {
+		t.Fatalf("ThreadReadToolInput: %+v, %v", asked, err)
+	}
+	if err := cli.Call(ctx, protocol.MethodThreadReadToolInput, protocol.ThreadReadToolInputParams{ThreadID: "another", ItemID: "asked"}, &asked); err == nil {
+		t.Fatal("the arguments are given for another thread")
+	}
+
 	// Verify async decoupled shadow-git checkpoint + turn diff completed cleanly!
 	deadline := time.Now().Add(5 * time.Second)
 	var cps *protocol.GitCheckpointsResult

@@ -7,6 +7,8 @@ import "github.com/egoist/mygo/ui"
 type MessageEdits struct {
 	Open   *ui.Signal[MessageEditor] // the only editor of the thread, on the desktop
 	drafts map[string]*MessageDraft
+
+	questions map[string]*QuestionDraft // by RuntimeRequest.Key
 }
 
 // MessageEditor is the editor of a message in one of the panes of its thread.
@@ -37,6 +39,7 @@ func (s *AppState) MessageEdits(threadID string) *MessageEdits {
 
 func (e *MessageEdits) drop() {
 	clear(e.drafts)
+	clear(e.questions)
 	e.Open.Set(MessageEditor{})
 }
 

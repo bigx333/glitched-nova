@@ -17,10 +17,15 @@ import (
 type outputHub struct {
 	*mockMobileBackend
 	output string
+	input  string // the arguments
 	err    error
 }
 
 func (h *outputHub) Call(ctx context.Context, method string, params, result any) error {
+	if method == protocol.MethodThreadReadToolInput && h.err == nil {
+		*result.(*protocol.ThreadReadToolInputResult) = protocol.ThreadReadToolInputResult{Input: h.input}
+		return nil
+	}
 	if method != protocol.MethodThreadReadToolOutput {
 		return h.mockMobileBackend.Call(ctx, method, params, result)
 	}
@@ -36,7 +41,7 @@ func toolPhone(t *testing.T, change func(*protocol.TurnItem)) (*outputHub, *stat
 	st, sh, tt := toolsChat(t, 320, 1, false)
 	hub := &outputHub{mockMobileBackend: st.Backend.(*mockMobileBackend), output: "all of it"}
 	st.Backend = hub
-	tapByLabel(t, tt, "6 tool actions · 1 failed")
+	tapByLabel(t, tt, "Ran 6 commands · 1 failed")
 	changeChat(st, tt, func() { change(&st.ActiveTurnItems[toolsThread][0]) })
 	advanceFrames(tt, time.Second)
 	return hub, st, sh, tt
@@ -47,17 +52,17 @@ func toolPhone(t *testing.T, change func(*protocol.TurnItem)) (*outputHub, *stat
 func TestToolCallShowsAllOfIt(t *testing.T) {
 	exit := 2
 	hub, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) {
-		it.ExitCode, it.DurationMs, it.OutputPreview = &exit, 2300, "the start"
+		it.ExitCode, it.DurationMs, it.OutputPreview, it.JournalLength = &exit, 2300, "the start...", 4000
 		it.TouchedPaths = []string{"internal/ui/row.go"}
 	})
-	const row = "Step run-0-0, go test, exit 2, 2.3s"
+	const row = "Step run-0-0, exit 2, 2.3s"
 	press(t, tt, row)
 	wantTexts(t, tt, "the start", "exit 2", "2.3s", "row.go", "internal/ui", "Load full output")
 
 	changeChat(st, tt, func() {
-		st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: toolsThread, ItemID: "run-0-0"}: {Text: "the start and more"}}
+		st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: toolsThread, ItemID: "run-0-0"}: {Text: "later lines"}}
 	})
-	wantTexts(t, tt, "the start and more")
+	wantTexts(t, tt, "later lines")
 
 	hub.err = errors.New("the machine is away")
 	press(t, tt, "Load full output")
@@ -84,7 +89,9 @@ func TestToolCallShowsAllOfIt(t *testing.T) {
 // A running command has no more to load than what it prints. Once the app
 // forgets what was loaded, it can be loaded again.
 func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
-	_, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase, it.OutputPreview = protocol.TurnPhaseRunning, "the start" })
+	_, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) {
+		it.Phase, it.OutputPreview, it.JournalLength = protocol.TurnPhaseRunning, "the start...", 4000
+	})
 	sh.openToolCall(toolsThread, "run-0-0")
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "the start")
@@ -96,7 +103,7 @@ func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
 	wantTexts(t, tt, "all of it")
 
 	// The same ID in a thread on another machine.
-	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "run-0-0", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "elsewhere"}}
+	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "run-0-0", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "elsewhere...", JournalLength: 4000}}
 	sh.openToolCall("th-1", "run-0-0")
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "elsewhere", "Load full output")
@@ -116,7 +123,7 @@ func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
 // is being read, and another hub closes it.
 func TestToolCallThatFailedOrIsGone(t *testing.T) {
 	_, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase = protocol.TurnPhaseDone })
-	press(t, tt, "Step run-0-2, go test, failed")
+	press(t, tt, "Step run-0-2, failed")
 	wantTexts(t, tt, "exit status 1")
 	if tt.HasText("Error: exit status 1") || tt.HasText("(no preview captured yet)") {
 		t.Fatalf("texts=%q", tt.Texts())
@@ -127,5 +134,37 @@ func TestToolCallThatFailedOrIsGone(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	if sh.anySheetOpen() || sh.tool.pages != nil {
 		t.Fatal("still open on another hub")
+	}
+}
+
+// The sheet loads the arguments, shows them without JSON, and as the hub has
+// them behind "Raw".
+func TestToolCallReadsWithoutJSON(t *testing.T) {
+	hub, _, _, tt := toolPhone(t, func(it *protocol.TurnItem) {
+		it.Kind, it.ToolName, it.Title, it.DurationMs = protocol.TurnItemMCPTool, "mcp__linear__list_team_members", "mcp__linear__list_team_members", 40
+		it.InputSummary, it.OutputPreview = `{"teamId":"[TOKEN]","note":"All of\u2026"}`, `{"members":[{"name":"Ada"}]}`
+	})
+	hub.input = `{"teamId":"[TOKEN]","note":"All of the text"}`
+	press(t, tt, "List team members · linear, 40ms")
+	wantTexts(t, tt, "Team", "[TOKEN]", "All of the text", "Result", "• Name: Ada", "40ms")
+	if tt.HasText(`{"`) || tt.HasText("mcp__") || tt.HasText("Load full output") {
+		t.Errorf("raw data shows: %q", tt.Texts())
+	}
+	press(t, tt, "Raw")
+	wantTexts(t, tt, "mcp__linear__list_team_members", hub.input, `{"members":[{"name":"Ada"}]}`)
+	press(t, tt, "Readable")
+	wantTexts(t, tt, "All of the text")
+}
+
+// A hub that doesn't know the arguments leaves what the list has of them.
+func TestToolCallWithoutItsArguments(t *testing.T) {
+	hub, st, _, tt := toolPhone(t, func(it *protocol.TurnItem) {
+		it.Kind, it.ToolName, it.Title, it.InputSummary = protocol.TurnItemMCPTool, "mcp__x__send", "mcp__x__send", `{"note":"A part of it...`
+	})
+	hub.err = errors.New("unknown method")
+	press(t, tt, "Send · x")
+	wantTexts(t, tt, "Note", "A part of it…")
+	if len(st.Toasts) > 0 {
+		t.Errorf("toasts %+v", st.Toasts)
 	}
 }

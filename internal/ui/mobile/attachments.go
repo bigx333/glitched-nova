@@ -451,7 +451,7 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 		case f.Err != "":
 			cover(func() { theme.Icon("exclamationmark.triangle", 16, mygostyle.Palette.Danger) })
 		case f.waiting():
-			cover(func() { theme.Spinner(16, ui.Untrack(theme.Current).Accent) })
+			cover(func() { theme.Spinner(16, theme.Roles.Accent) })
 		}
 		if f.opens() {
 			ui.ButtonBase().Key("mobile-open-file").

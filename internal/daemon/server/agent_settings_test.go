@@ -4,9 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
@@ -177,7 +180,7 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.set(t, "settings.json", `{"autoCompactWindow":300000}`)
-	if _, err := b.hub.Store().UpdatePreferences(t.Context(), []byte(`{"compactBeforeExpire":false}`)); err != nil {
+	if _, err := b.hub.Store().UpdatePreferences(t.Context(), []byte(`{"compactBeforeExpire":false,"autoResumeAfterLimit":false}`)); err != nil {
 		t.Fatal(err)
 	}
 	const at300k = `{"autoCompactWindow":300000}`
@@ -186,6 +189,9 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 	}
 	if b.box.Engine().IdleCompactionEnabled() {
 		t.Error("the sandbox still compacts idle threads")
+	}
+	if prefs, err := b.box.Store().GetPreferences(t.Context()); err != nil || prefs.AutoResumeAfterLimitEnabled() {
+		t.Errorf("the sandbox still continues chats after a usage limit, %v", err)
 	}
 	if _, err := b.boxCLI.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"keepAwake":false}`)}); err != nil || b.box.Engine().IdleCompactionEnabled() {
 		t.Errorf("another preference of the sandbox undid that: %v", err)
@@ -210,6 +216,138 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 	if got := b.turn(t, b.claude, claude, b.here); got != `{"autoCompactWindow":200000}` {
 		t.Errorf("once the hub is back, Claude Code starts with %s", got)
 	}
+}
+
+// The user's own switches and texts hold for agents on a sandbox too, which keeps
+// none of the texts. One that may have a secret in it stays on the hub, which says so.
+func TestNovasOwnSettingsHoldOnASandbox(t *testing.T) {
+	b := newSettingsBox(t, nil)
+	set := func(cli *client.Client, patch string) *protocol.AppPreferences {
+		t.Helper()
+		prefs, err := cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(patch)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prefs
+	}
+	set(b.boxCLI, `{"globalInstructions":"OWN TEXT","crewPrompt":"OWN CREW"}`)
+	b.connect(t)
+	// prompt is what an agent on the sandbox starts with.
+	prompt := func() string {
+		t.Helper()
+		id := b.thread(t, provider.ClaudeDriverID)
+		if _, err := b.boxCLI.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: id, Text: "go"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case req := <-b.claude.starts:
+			return req.SystemPrompt
+		case <-time.After(30 * time.Second):
+			t.Fatal("no agent started")
+			return ""
+		}
+	}
+
+	prefs := set(b.cli, `{"globalInstructions":"HUB TEXT: never commit a password.","crewPrompt":"Be quick.\nThe password is hunter2222.","promptSuggestions":false,"autoResumeAfterLimit":false}`)
+	want := []protocol.HeldText{{Name: "Crew prompt", Why: "Line 2 has something that looks like a password or a key."}}
+	if !slices.Equal(prefs.HeldFromSandboxes, want) {
+		t.Errorf("held back: %+v", prefs.HeldFromSandboxes)
+	}
+	if stored, err := b.hub.Store().GetPreferences(t.Context()); err != nil || stored.HeldFromSandboxes != nil {
+		t.Errorf("the hub stored %+v, %v", stored.HeldFromSandboxes, err)
+	}
+	raw, err := b.box.RawHubSettings(t.Context())
+	if err != nil || strings.Contains(raw, "hunter") || strings.Contains(raw, "crewPrompt") || !strings.Contains(raw, "HUB TEXT") {
+		t.Errorf("the hub sent %s, %v", raw, err)
+	}
+	if got := prompt(); !strings.Contains(got, "HUB TEXT") || strings.Contains(got, "OWN TEXT") {
+		t.Errorf("an agent on the sandbox starts with %s", got)
+	}
+	if b.box.Engine().PromptSuggestionsEnabled() || b.box.ResumesAfterLimit(t.Context()) {
+		t.Error("the switches of the hub don't hold")
+	}
+	own, err := b.boxCLI.SettingsGet(t.Context())
+	if err != nil || own.GlobalInstructions != "OWN TEXT" || own.CrewPrompt != "OWN CREW" || !own.PromptSuggestionsEnabled() || own.HeldFromSandboxes != nil {
+		t.Errorf("the sandbox's own are now %+v, %v", own, err)
+	}
+
+	// The value of a saved secret, though it looks like nothing.
+	if err := b.hub.Engine().Vault().Put("some-thread", map[string]string{"NAME": "correct horse battery"}); err != nil {
+		t.Fatal(err)
+	}
+	prefs = set(b.cli, `{"globalInstructions":"Say correct horse battery.","crewPrompt":""}`)
+	want = []protocol.HeldText{{Name: "Global instructions", Why: "Line 1 has the value of a saved secret."}}
+	if !slices.Equal(prefs.HeldFromSandboxes, want) {
+		t.Errorf("held back: %+v", prefs.HeldFromSandboxes)
+	}
+	if got := prompt(); strings.Contains(got, "horse") || strings.Contains(got, "HUB TEXT") || !strings.Contains(got, "OWN TEXT") {
+		t.Errorf("with the text held back, an agent starts with %s", got)
+	}
+
+	set(b.cli, `{"globalInstructions":"HUB TEXT"}`)
+	if got := prompt(); !strings.Contains(got, "HUB TEXT") {
+		t.Errorf("without the secret, an agent starts with %s", got)
+	}
+	prefs = set(b.cli, `{"instructionsOnSandboxes":false}`)
+	if got := prompt(); prefs.HeldFromSandboxes != nil || strings.Contains(got, "HUB TEXT") || !strings.Contains(got, "OWN TEXT") {
+		t.Errorf("turned off, an agent starts with %s", got)
+	}
+}
+
+func TestRolePromptsOfTheHubHoldOnASandbox(t *testing.T) {
+	b := newSettingsBox(t, nil)
+	if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"captainPrompt":"HUB CAPTAIN","crewPrompt":"HUB CREW"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	b.connect(t)
+	b.box.AgentSettings(t.Context(), provider.ClaudeDriverID, "")
+	captain, err := b.boxCLI.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "C", Kind: protocol.ThreadKindCaptain, ProviderID: provider.ClaudeDriverID, ModelID: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crew, err := b.box.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "W", CaptainID: captain.ID, ProviderID: provider.ClaudeDriverID, ModelID: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{captain.ID: "HUB CAPTAIN", crew.ID: "HUB CREW"} {
+		if got, err := b.box.Engine().BuildContextPreview(t.Context(), id); err != nil || !strings.Contains(got.SystemPrompt, want) {
+			t.Errorf("no %s in %s, %v", want, got.SystemPrompt, err)
+		}
+	}
+}
+
+// The user turns resuming on at the hub after a run has begun.
+func TestResumingAfterALimitGoesByTheHubOnceARunFailed(t *testing.T) {
+	usedUp := provider.RateLimitUpdate{ProviderID: provider.MockDriverID, Windows: []protocol.RateLimitWindow{{
+		ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: new(100.0), ResetsAt: new(time.Now().Add(4 * time.Second)), Status: protocol.RateLimitStatusRejected,
+	}}}
+	mock := provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError, Limits: &usedUp}, provider.MockTurnScript{TextChunks: []string{"resumed"}})
+	b := newSettingsBoxOn(t, startTestSandbox(t, mock), nil)
+	set := func(patch string) {
+		t.Helper()
+		if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(patch)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`{"autoResumeAfterLimit":false}`)
+	b.connect(t)
+	b.box.Engine().SetLimitGrace(50 * time.Millisecond)
+	id := b.thread(t, provider.MockDriverID)
+	if err := b.here(t.Context(), protocol.MessageSendParams{ThreadID: id, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		runs, err := b.box.Store().ListRuns(t.Context(), id)
+		return err == nil && len(runs) == 1 && runs[0].Status == protocol.RunStatusFailed
+	}, "the run never failed")
+	if b.box.ResumesAfterLimit(t.Context()) {
+		t.Fatal("the sandbox didn't hear that it is off")
+	}
+	set(`{"autoResumeAfterLimit":true}`)
+	eventually(t, 10*time.Second, func() bool {
+		runs, err := b.box.Store().ListRuns(t.Context(), id)
+		return err == nil && len(runs) == 2
+	}, "the thread didn't go on")
 }
 
 // A hub that is away, says nothing, is too old or didn't make this machine doesn't
@@ -270,5 +408,35 @@ func TestAnAliasHoldsUpAStartOnlyForTheHub(t *testing.T) {
 	b.connect(t)
 	if got, took := ask(box); got != `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}` || took < 500*time.Millisecond || took > 2500*time.Millisecond {
 		t.Errorf("a sandbox got %q after %s", got, took)
+	}
+}
+
+// The hub says that it is off now, but the sandbox can't store that.
+func TestNothingResumesByASettingThatIsOld(t *testing.T) {
+	reset := time.Now().Add(3 * time.Second)
+	usedUp := provider.RateLimitUpdate{ProviderID: provider.MockDriverID, Windows: []protocol.RateLimitWindow{{
+		ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: new(100.0), ResetsAt: &reset, Status: protocol.RateLimitStatusRejected,
+	}}}
+	mock := provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError, Limits: &usedUp}, provider.MockTurnScript{TextChunks: []string{"resumed"}})
+	b := newSettingsBoxOn(t, startTestSandbox(t, mock), nil)
+	b.connect(t)
+	b.box.Engine().SetLimitGrace(50 * time.Millisecond)
+	id := b.thread(t, provider.MockDriverID)
+	if err := b.here(t.Context(), protocol.MessageSendParams{ThreadID: id, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		th, err := b.box.Store().GetThread(t.Context(), id)
+		return err == nil && th.LastRunLimit != nil && th.LastRunLimit.Then == protocol.LimitContinues
+	}, "the run doesn't wait for the reset")
+	if _, err := b.box.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER full BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`}, {SQL: `CREATE TRIGGER full2 BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"autoResumeAfterLimit":false}`)}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(reset) + time.Second)
+	if runs, err := b.box.Store().ListRuns(t.Context(), id); err != nil || len(runs) != 1 {
+		t.Errorf("%d runs, want 1, %v", len(runs), err)
 	}
 }

@@ -24,11 +24,15 @@ tool() { say "{\"type\":\"assistant\",\"session_id\":\"s1\",\"message\":{\"id\":
 ask() { say "{\"type\":\"control_request\",\"request_id\":\"r$n\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"$1\",\"input\":{},\"permission_suggestions\":$2}}"; }
 result() { say '{"type":"result","subtype":"success","session_id":"s1","result":""}'; }
 printf '%s\n' "$*" >> args
+# Whether it was told, as it started or by an answer, that Bash is allowed.
+bash=ask
+case "$*" in *'"permissions":{"allow":["Bash"'*) bash=allowed;; esac
 /bin/sleep 60 >/dev/null 2>&1 &
 n=0
 sys '"subtype":"init","model":"claude-sonnet-4-6","cwd":"."'
 while IFS= read -r line; do
   n=$((n + 1))
+  case "$line" in *'{"behavior":"allow","destination":"session","rules":[{"toolName":"Bash"}],"type":"addRules"}'*) bash=allowed;; esac
   case "$line" in
   *'"plain"'*) result;;
   *'"task"'*) sys '"subtype":"task_started","task_id":"b1"'; result;;
@@ -39,7 +43,9 @@ while IFS= read -r line; do
   *'"cron over"'*) tool CronDelete; result;;
   *'"wakeup"'*) tool ScheduleWakeup; result;;
   *'"server"'*) /bin/sleep 60 >/dev/null 2>&1 & echo $! > server; result;;
-  *'"bash"'*) ask Bash '[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls:*"}],"behavior":"allow","destination":"session"}]';;
+  *'"rule"'*) ask Bash null;;
+  *'"bash"'*) if [ $bash = allowed ]; then result; continue; fi
+    ask Bash '[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls:*"}],"behavior":"allow","destination":"session"}]';;
   *'"edit"'*) ask Edit '[{"type":"setMode","mode":"acceptEdits","destination":"session"}]';;
   *'"folder"'*) ask Read '[{"type":"addDirectories","directories":["/x"],"destination":"session"}]';;
   *'"control_response"'*) result;;
@@ -114,6 +120,9 @@ func TestClaudeRightsGoAlong(t *testing.T) {
 	bin := restingCLI(t)
 	s, _ := startResting(t, bin, SessionRequest{})
 	tellResting(t, s, "bash")
+	if n := tellResting(t, s, "bash"); n != 0 {
+		t.Error("it asks again in the same session")
+	}
 	tellResting(t, s, "edit")
 	rest := s.(Rester).Rest()
 	if want := (Resting{Rights: SessionRights{Allowed: []string{"Bash", "Edit"}, Mode: "acceptEdits"}}); !reflect.DeepEqual(rest, want) {
@@ -122,6 +131,9 @@ func TestClaudeRightsGoAlong(t *testing.T) {
 	next, _ := startResting(t, bin, SessionRequest{ProviderSessionID: "s1", Rights: rest.Rights})
 	if n := tellResting(t, next, "bash"); n != 0 {
 		t.Error("it asks again for what was allowed")
+	}
+	if n := tellResting(t, next, "rule"); n != 1 {
+		t.Errorf("the user was asked %d times where a rule asks", n)
 	}
 	args, _ := os.ReadFile(filepath.Join(filepath.Dir(bin), "args"))
 	if last := string(args); !strings.Contains(last, "--resume s1") || !strings.Contains(last, "--permission-mode acceptEdits") {

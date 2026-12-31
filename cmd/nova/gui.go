@@ -525,7 +525,7 @@ func runGUI(args []string) error {
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
 		st.AwaitHubPreferences()
-		st.Connection = state.ConnReconnecting
+		st.SetConnection(state.ConnReconnecting)
 		shell.LoadShellPrefs(st)
 
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
@@ -535,6 +535,7 @@ func runGUI(args []string) error {
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
 				drafts = keepDrafts(st, paths.DataDir)
+				keepUnsent(st, paths.DataDir)
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
 				backend.SetClientCachePath(filepath.Join(paths.DataDir, client.ClientCacheFileName))
 			}
@@ -860,13 +861,17 @@ func runGUI(args []string) error {
 			routeURL(raw)
 		}
 
+		if hubMgr != nil {
+			retryForUnsent(bgCtx, st, hubMgr.RetryConnection, firstHubRetry)
+		}
+
 		// Background hub connection (remote VPS hub directly, or local daemon discovery/autostart),
 		// hydration, and realtime event stream. Runs strictly off the UI thread so the native
 		// window opens immediately with zero freeze.
 		go func() {
 			if pathsErr != nil || hubMgr == nil {
 				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
+					st.SetConnection(state.ConnDisconnected)
 					if pathsErr != nil {
 						st.ConnectionError = pathsErr.Error()
 					} else {
