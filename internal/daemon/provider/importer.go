@@ -715,6 +715,9 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 						switch item.Type {
 						case "message":
 							text := extractCodexMessageContent(item.Content, strings.EqualFold(item.Role, "user"))
+							if strings.EqualFold(item.Role, "user") {
+								text = withoutInstructions(text)
+							}
 							if strings.TrimSpace(text) == "" {
 								break
 							}
@@ -810,6 +813,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 						}
 						switch ev.Type {
 						case "user_message":
+							body = withoutInstructions(body)
 							if strings.TrimSpace(body) != "" {
 								if firstUser == "" {
 									firstUser = body
