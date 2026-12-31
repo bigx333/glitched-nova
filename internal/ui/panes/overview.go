@@ -309,7 +309,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, key string) {
 			_ = st.Track(state.DomainThreads)
 			var todos []protocol.TodoItem
 			atWork := false
-			if th, _ := st.FindThread(threadID); th != nil {
+			if th, ok := st.KnownThread(threadID); ok { // Also crew known only from its Captain's roster.
 				todos, atWork = th.Todos, th.AtWork()
 			}
 			done, total := state.TodoProgress(todos)
@@ -327,15 +327,6 @@ func renderOverviewTodos(st *state.AppState, threadID string, key string) {
 				ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d", key, i)).Role(ui.RoleListItem).Label(td.Title+", "+word).
 					Style(style.Width(style.Fill), style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
 					Children(func() {
-						ink := func(p theme.Palette) style.Color {
-							switch word {
-							case "In progress":
-								return p.AccentInk
-							case "Open":
-								return p.Text
-							}
-							return p.TextMuted
-						}
 						tint := style.Palette.TextMuted
 						if word == "In progress" {
 							tint = style.Palette.Accent
@@ -348,7 +339,12 @@ func renderOverviewTodos(st *state.AppState, threadID string, key string) {
 							return p.Text
 						}).Style(style.Grow(1), style.Shrink(1))
 						if word == "In progress" || word == "Canceled" {
-							dynLabel(theme.Small, word, ink).Style(style.SingleLine(true), style.NoShrink(true))
+							dynLabel(theme.Small, word, func(p theme.Palette) style.Color {
+								if word == "In progress" {
+									return p.AccentInk
+								}
+								return p.TextMuted
+							}).Style(style.SingleLine(true), style.NoShrink(true))
 						}
 					})
 			}

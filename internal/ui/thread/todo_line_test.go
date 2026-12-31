@@ -34,4 +34,13 @@ func TestTodoLineAboveTheComposer(t *testing.T) {
 	if tt.HasText("To-dos") {
 		t.Error("the line stays when everything is done")
 	}
+
+	// Crew that only its Captain's roster has.
+	st.Threads = nil
+	st.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "t", Status: protocol.ThreadStatusIdle, Todos: []protocol.TodoItem{one, two}}}}
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if !tt.HasText("1 left") {
+		t.Errorf("no line for crew from a roster; texts=%q", tt.Texts())
+	}
 }

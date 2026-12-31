@@ -21,7 +21,7 @@ func renderTodoLine(st *state.AppState, threadID string) {
 	}
 	thread := func() protocol.Thread {
 		st.Track(state.DomainData, state.DomainThreads)
-		if th, ok := st.FindThread(threadID); ok && th != nil {
+		if th, ok := st.KnownThread(threadID); ok { // Also crew known only from its Captain's roster.
 			return *th
 		}
 		return protocol.Thread{}
@@ -54,7 +54,7 @@ func renderTodoLine(st *state.AppState, threadID string) {
 			text(theme.SmallStrong, func() string { return "To-dos" }, func(p theme.Palette) style.Color { return p.Text }).Style(style.NoShrink(true))
 			theme.Tabular(text(theme.Small, count, func(p theme.Palette) style.Color { return p.TextMuted })).Style(style.NoShrink(true))
 			text(theme.Small, line, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
-			theme.Icon("chevron.right", 11, ui.Untrack(pFn).TextMuted).Style(style.NoShrink(true))
+			theme.Icon("chevron.right", 11, style.Palette.TextMuted).Style(style.NoShrink(true))
 		})
 	})
 }
