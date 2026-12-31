@@ -104,7 +104,13 @@ func (p *ParentAvailability) Get(ctx context.Context) protocol.PoolAvailability 
 	if p.loaded && p.expiresAt > p.now() {
 		return p.value
 	}
-	if next, ok := p.load(ctx); ok || !p.keepOnError {
+	next, ok := p.load(ctx)
+	// A canceled caller tells us nothing about the parent. Leave the
+	// cache expired so the next request checks again.
+	if ctx.Err() != nil {
+		return p.value
+	}
+	if ok || !p.keepOnError {
 		p.value = next
 	}
 	p.expiresAt = p.now() + p.ttlMS
