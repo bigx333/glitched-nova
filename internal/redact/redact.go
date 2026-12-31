@@ -224,7 +224,15 @@ func redactAll(s string, hidden []secret, hold bool) (string, string) {
 		for _, h := range hidden {
 			if end, _ := find(s[i:], h.value); end > 0 {
 				out.WriteString("[" + h.name + "]")
-				i += end
+				end += i
+				for i++; i < end && !hold; i++ { // One that overlaps it goes with it.
+					for _, h := range hidden {
+						if n, _ := find(s[i:], h.value); n > 0 {
+							end = max(end, i+n)
+						}
+					}
+				}
+				i = end
 				matched = true
 				break
 			}
