@@ -1125,11 +1125,12 @@ type MessageQueueEditParams struct {
 }
 
 // MessageQueueEditResult has the message as it is now, unless it is gone: the agent
-// has it, or it was cancelled. Taken says that another edit has it, or that this one
-// is over.
+// has it, or it was cancelled, or its thread was deleted (ThreadGone). Taken says that
+// another edit has it, or that this one is over.
 type MessageQueueEditResult struct {
-	Item  *QueuedMessage `json:"item,omitempty"`
-	Taken bool           `json:"taken,omitempty"`
+	Item       *QueuedMessage `json:"item,omitempty"`
+	Taken      bool           `json:"taken,omitempty"`
+	ThreadGone bool           `json:"threadGone,omitempty"`
 }
 
 // MessageInterruptSteerParams names the pending steered user message to

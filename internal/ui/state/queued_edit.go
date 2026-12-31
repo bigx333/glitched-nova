@@ -269,7 +269,7 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		where := "in the message box."
 		switch {
 		case left.Empty():
-		case hubID == s.ActiveHub.Key() && s.ThreadDeleted(threadID):
+		case hubID == s.ActiveHub.Key() && (res.ThreadGone || s.ThreadDeleted(threadID)):
 			where = "in the draft of a new thread."
 			s.addToNewThread(left)
 			if !lost {

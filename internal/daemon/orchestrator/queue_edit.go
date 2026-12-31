@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -45,7 +46,7 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 		return protocol.MessageQueueEditResult{Item: item}, nil
 	}
 	if item == nil {
-		return none, nil
+		return e.goneFromQueue(ctx, p.ThreadID), nil
 	}
 	if item.Mode != "queue" {
 		// Its message shows in the chat already, or isn't the user's.
@@ -78,14 +79,22 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	if p.CommandID != "" {
 		changes = append(changes, store.ReceiptOfChange(p.CommandID, p.ThreadID, receipt, e.nowFn()))
 	}
-	if done, err := e.store.WriteTx(ctx, changes); err != nil || done[0].Changes == 0 {
-		return none, err // Without a change, its thread was deleted just now.
+	if done, err := e.store.WriteTx(ctx, changes); err != nil {
+		return none, err
+	} else if done[0].Changes == 0 {
+		return e.goneFromQueue(ctx, p.ThreadID), nil // Its thread was deleted just now.
 	}
 	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, item.ID, protocol.HintScopes{ThreadID: p.ThreadID})
 	if due && p.Action != protocol.QueueEditBegin {
 		e.sendAfterEditLocked(context.WithoutCancel(ctx), p.ThreadID)
 	}
 	return protocol.MessageQueueEditResult{Item: item}, nil
+}
+
+// goneFromQueue is the answer for a message that isn't queued anymore.
+func (e *Engine) goneFromQueue(ctx context.Context, threadID string) protocol.MessageQueueEditResult {
+	_, err := e.store.GetThread(ctx, threadID)
+	return protocol.MessageQueueEditResult{ThreadGone: errors.Is(err, store.ErrNotFound)}
 }
 
 // sendAfterEditLocked goes on with a queue that an edit has held up since the last

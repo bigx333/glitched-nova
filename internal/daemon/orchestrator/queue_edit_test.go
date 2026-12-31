@@ -311,3 +311,24 @@ func TestQueueEditRefuses(t *testing.T) {
 	}
 	e.wantQueue("one (edited)", "news")
 }
+
+func TestEditInADeletedThread(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), runsOn)
+	e.start()
+	id := e.queue(protocol.MessageSendParams{Text: "one"})
+	e.edit(id, "a", begin, "")
+	if res := e.edit("other", "a", save, "x"); res.Item != nil || res.ThreadGone {
+		t.Errorf("a message that is gone: %+v", res)
+	}
+	if err := e.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: e.thread}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteThread(t.Context(), e.thread); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // again, as after a lost answer
+		if res := e.edit(id, "a", save, "one!"); res.Item != nil || !res.ThreadGone {
+			t.Errorf("a thread that is gone: %+v", res)
+		}
+	}
+}

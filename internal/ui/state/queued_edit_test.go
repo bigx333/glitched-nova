@@ -15,6 +15,8 @@ type queueHub struct {
 	BaseBackend
 	queue []protocol.QueuedMessage
 	saved map[string]bool
+
+	threadGone bool
 	// before and after run as a call comes in, and as its answer goes out. An error of
 	// theirs is what the app gets.
 	before, after func(protocol.MessageQueueEditParams) error
@@ -36,6 +38,7 @@ func (h *queueHub) Call(ctx context.Context, method string, params, result any) 
 	case p.CommandID != "" && h.saved[p.CommandID]:
 		res.Item = &protocol.QueuedMessage{ID: p.ItemID, Text: p.Text}
 	case i < 0:
+		res.ThreadGone = h.threadGone
 	case p.Action != protocol.QueueEditBegin && h.queue[i].EditID != p.EditID:
 		qm := h.queue[i]
 		res.Item, res.Taken = &qm, true
@@ -276,19 +279,25 @@ func TestEditWhoseBeginFailsLate(t *testing.T) {
 	}
 }
 
+// It doesn't matter whether the app hears of the deletion before the answer.
 func TestThreadDeletedDuringASave(t *testing.T) {
-	hub := &queueHub{}
-	st := queueApp(t, hub, nil)
-	st.EditQueued("th", "q1")
-	st.writes("one!")
-	hub.before = func(protocol.MessageQueueEditParams) error {
-		hub.queue = nil
-		st.read.deleted = map[string]bool{"th": true}
-		st.writes("one! two") // The message box goes.
-		return nil
-	}
-	st.SaveQueuedEdit("th", "one!", "one!")
-	if got := st.Draft(NewThreadChat("")).Text; got != "one! two" || len(st.Toasts) != 1 {
-		t.Errorf("a new thread has %q, toasts %+v", got, st.Toasts)
+	for _, heard := range []bool{true, false} {
+		hub := &queueHub{}
+		st := queueApp(t, hub, nil)
+		st.EditQueued("th", "q1")
+		st.writes("one!")
+		hub.before = func(protocol.MessageQueueEditParams) error {
+			hub.queue = nil
+			hub.threadGone = true
+			if heard {
+				st.read.deleted = map[string]bool{"th": true}
+			}
+			st.writes("one! two") // The message box goes.
+			return nil
+		}
+		st.SaveQueuedEdit("th", "one!", "one!")
+		if got := st.Draft(NewThreadChat("")).Text; got != "one! two" || len(st.Toasts) != 1 {
+			t.Errorf("heard %v: a new thread has %q, toasts %+v", heard, got, st.Toasts)
+		}
 	}
 }
