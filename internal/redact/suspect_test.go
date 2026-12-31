@@ -9,7 +9,7 @@ import (
 )
 
 func TestSuspect(t *testing.T) {
-	known := []string{"correct horse battery", "short"}
+	known := []string{"correct horse battery", "4817", "no"}
 	for text, line := range map[string]int{
 		"Log in with correct horse battery.":                         1,
 		"One\nTwo\nPassword: hunter":                                 3,
@@ -26,9 +26,19 @@ func TestSuspect(t *testing.T) {
 		"AKIAABCDEFGHIJKLMNOP":                                       1,
 		"Header.\neyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl": 2,
 
+		"One\nOpen the gate with 4817.":                     2,
+		"Password: #v7!x2@Q9":                               1,
+		"The password is $v7!x2@Q9 here":                    1,
+		"password: /x9!kQ2@z":                               1,
+		"API key: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b": 1,
+
 		"":                                0,
-		protocol.DefaultCaptainRolePrompt: 0,
-		protocol.DefaultCrewRolePrompt:    0,
+		"Ports 48170 and 14817 are open.": 0,
+		"Review commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b, then `sha: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b`.": 0,
+		"https://github.com/a/b/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b":                                        0,
+		"Password: ${DB_PASSWORD}\nToken: /run/secrets/token2\npassword: [redacted]\nsecret: --secret-file":             0,
+		protocol.DefaultCaptainRolePrompt:                                                 0,
+		protocol.DefaultCrewRolePrompt:                                                    0,
 		"Secrets: never commit them. Tokens: ask me first.":                               0,
 		"The password is in the vault. The token is $TOKEN, the API key: <your key>.":     0,
 		"Never print a token = value pair, or a password: it stays in the vault.":         0,
@@ -42,7 +52,7 @@ func TestSuspect(t *testing.T) {
 		if found != (line > 0) || got.Line != line {
 			t.Errorf("Suspect(%.60q) = %+v, %v, want line %d", text, got, found, line)
 		}
-		if found && got.Known != (text == "Log in with correct horse battery.") {
+		if found && got.Known != (strings.Contains(text, "horse") || strings.Contains(text, "4817")) {
 			t.Errorf("Suspect(%.60q) = %+v: is it known?", text, got)
 		}
 	}

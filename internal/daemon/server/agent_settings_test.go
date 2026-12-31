@@ -282,6 +282,62 @@ func TestNovasOwnSettingsHoldOnASandbox(t *testing.T) {
 	}
 }
 
+func TestRolePromptsOfTheHubHoldOnASandbox(t *testing.T) {
+	b := newSettingsBox(t, nil)
+	if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"captainPrompt":"HUB CAPTAIN","crewPrompt":"HUB CREW"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	b.connect(t)
+	b.box.AgentSettings(t.Context(), provider.ClaudeDriverID, "")
+	captain, err := b.boxCLI.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "C", Kind: protocol.ThreadKindCaptain, ProviderID: provider.ClaudeDriverID, ModelID: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crew, err := b.box.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "W", CaptainID: captain.ID, ProviderID: provider.ClaudeDriverID, ModelID: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{captain.ID: "HUB CAPTAIN", crew.ID: "HUB CREW"} {
+		if got, err := b.box.Engine().BuildContextPreview(t.Context(), id); err != nil || !strings.Contains(got.SystemPrompt, want) {
+			t.Errorf("no %s in %s, %v", want, got.SystemPrompt, err)
+		}
+	}
+}
+
+// The user turns resuming on at the hub after a run has begun.
+func TestResumingAfterALimitGoesByTheHubOnceARunFailed(t *testing.T) {
+	t.Cleanup(server.SetLimitResumeTimingForTest(time.Second, 50*time.Millisecond))
+	mock := provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError}, provider.MockTurnScript{TextChunks: []string{"resumed"}})
+	b := newSettingsBoxOn(t, startTestSandbox(t, mock), nil)
+	set := func(patch string) {
+		t.Helper()
+		if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(patch)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`{"autoResumeAfterLimit":false}`)
+	b.connect(t)
+	b.box.Engine().Registry().RateLimits().Apply(provider.RateLimitUpdate{ProviderID: provider.MockDriverID, Windows: []protocol.RateLimitWindow{{
+		ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: new(100.0), ResetsAt: new(time.Now().Add(300 * time.Millisecond)), Status: protocol.RateLimitStatusRejected,
+	}}})
+	id := b.thread(t, provider.MockDriverID)
+	if err := b.here(t.Context(), protocol.MessageSendParams{ThreadID: id, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		runs, err := b.box.Store().ListRuns(t.Context(), id)
+		return err == nil && len(runs) == 1 && runs[0].Status == protocol.RunStatusFailed
+	}, "the run never failed")
+	if b.box.ResumesAfterLimit(t.Context()) {
+		t.Fatal("the sandbox didn't hear that it is off")
+	}
+	set(`{"autoResumeAfterLimit":true}`)
+	eventually(t, 10*time.Second, func() bool {
+		runs, err := b.box.Store().ListRuns(t.Context(), id)
+		return err == nil && len(runs) == 2
+	}, "the thread didn't go on")
+}
+
 // A hub that is away, says nothing, is too old or didn't make this machine doesn't
 // keep an agent from starting.
 func TestAgentsStartWithoutSettingsOfTheHub(t *testing.T) {

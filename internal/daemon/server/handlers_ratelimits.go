@@ -343,6 +343,7 @@ func (s *Server) evaluateLimitResume(baseCtx context.Context, threadID, runID st
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
+	s.agentSettings(ctx, "", "") // The user may have turned it on during the run.
 	resetAt, ok := s.limitResumeTarget(ctx, threadID, runID, true)
 	if !ok {
 		return

@@ -288,6 +288,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -2160,6 +2161,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			}
 
 			if e.vault != nil {
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
 				secretFiles := make(map[string]string, len(resCopy.SavedKeys))
 				for _, k := range resCopy.SavedKeys {

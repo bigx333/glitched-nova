@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Suspicion is why a text that people write by hand may hold a secret.
@@ -26,6 +27,12 @@ var (
 	named = regexp.MustCompile("(?i)(pass(?:word|wd|phrase|code)?|pwd|pin|secret|token|credentials?|(?:api|access|private|auth)[ _-]?key)[\\w-]*[\"'`*]*\\s*(=|:|\\bis\\b)[ \\t\"'`*]*([^\\s\"'`*]+)([^\\n]*)")
 	// A long word of letters and digits. The IDs of threads have hyphens.
 	longWord = regexp.MustCompile(`[A-Za-z0-9+]{20,}`)
+	// What stands before a hash that is no secret.
+	hashOf = regexp.MustCompile("(?i)(?:\\b(?:commit|revision|rev|sha)[ \\t:=]+[\"'`]?|/commit/|\\bsha256:)$")
+	hash   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// Instead of a secret: $NAME, <name>, {{name}}, [name], (name), %NAME%, a path
+	// or a flag.
+	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[^>]*>?|\{+[\w. -]*\}*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+)+/?|--?[A-Za-z][A-Za-z-]*)$`)
 )
 
 // Suspect looks for secrets in text, such as instructions for agents: one of
@@ -35,10 +42,8 @@ var (
 func Suspect(text string, known []string) (Suspicion, bool) {
 	first := func(at int) int { return 1 + strings.Count(text[:at], "\n") }
 	for _, value := range known {
-		if value = strings.TrimSpace(value); len(value) >= MinLength {
-			if at := strings.Index(text, value); at >= 0 {
-				return Suspicion{Line: first(at), Known: true}, true
-			}
+		if at := indexKnown(text, strings.TrimSpace(value)); at >= 0 {
+			return Suspicion{Line: first(at), Known: true}, true
 		}
 	}
 	at := -1
@@ -57,7 +62,11 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 		}
 	}
 	for _, m := range longWord.FindAllStringIndex(text, -1) {
-		if letters, digits := mix(text[m[0]:m[1]]); letters && digits {
+		word := text[m[0]:m[1]]
+		if hash.MatchString(word) && hashOf.MatchString(text[:m[0]]) {
+			continue
+		}
+		if letters, digits := mix(word); letters && digits {
 			note(m[0])
 		}
 	}
@@ -67,10 +76,35 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	return Suspicion{Line: first(at)}, true
 }
 
+// indexKnown finds a saved value in text. A short one, such as a PIN, counts only
+// as a whole word, and one of three characters or fewer is in any text.
+func indexKnown(text, value string) int {
+	if len(value) < 4 {
+		return -1
+	}
+	if len(value) >= MinLength {
+		return strings.Index(text, value)
+	}
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for from := 0; ; {
+		at := strings.Index(text[from:], value)
+		if at < 0 {
+			return -1
+		}
+		at += from
+		before, _ := utf8.DecodeLastRuneInString(text[:at])
+		after, _ := utf8.DecodeRuneInString(text[at+len(value):])
+		if !inWord(before) && !inWord(after) {
+			return at
+		}
+		from = at + 1
+	}
+}
+
 // looksSecret reports whether "name op value rest" gives a secret away.
 func looksSecret(name, op, value, rest string) bool {
 	value = strings.TrimRight(value, ".,;:!?)")
-	if value == "" || strings.ContainsAny(value[:1], "$<{[(%/#-") { // a placeholder, a path or a flag
+	if value == "" || placeholder.MatchString(value) {
 		return false
 	}
 	letters, digits := mix(value)
