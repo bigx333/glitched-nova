@@ -32,6 +32,9 @@ func TestFoldsStayOpenUnderAReader(t *testing.T) {
 			if n := len(f.Shown(folded)); n != map[bool]int{true: 4, false: 2}[tc.open] {
 				t.Errorf("%s: %d rows show", tc.name, n)
 			}
+			if _, decided := f.open[line.Key]; !decided { // or each update looks again
+				t.Errorf("%s: the turn isn't decided on", tc.name)
+			}
 		}, 100, 100)
 		tt.Close()
 	}

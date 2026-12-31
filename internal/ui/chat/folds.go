@@ -60,6 +60,11 @@ func (f *Folds) Shown(all []timeline.Entry) []timeline.Entry {
 			f.open[e.Turn] = true
 		}
 	}
+	for _, e := range all { // Each turn is decided on once.
+		if _, known := f.open[e.Key]; e.Kind == timeline.KindTurn && !known {
+			f.open[e.Key] = false
+		}
+	}
 	f.last = all
 	return timeline.Shown(all, func(turn string) bool { return f.open[turn] })
 }
