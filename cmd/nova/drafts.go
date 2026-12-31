@@ -56,7 +56,7 @@ type draftSaver struct {
 	path  string
 	mu    sync.Mutex
 	next  map[string]state.ComposerDraft // nil once written
-	timer *time.Timer                    // that writes next
+	batch int                            // which next it is
 	write sync.Mutex                     // held while writing, so that the newest are written last
 }
 
@@ -94,20 +94,28 @@ func (s *draftSaver) keep(drafts map[string]state.ComposerDraft) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.next == nil {
-		s.timer = time.AfterFunc(draftSaveDelay, s.save)
+		s.batch++
+		batch := s.batch
+		time.AfterFunc(draftSaveDelay, func() { s.saveBatch(batch) })
 	}
 	s.next = drafts
 }
 
 // save writes what changed since the last time.
-func (s *draftSaver) save() {
+func (s *draftSaver) save() { s.saveBatch(0) }
+
+// saveBatch is save for the timer of a batch. If that was written before its time,
+// the next one has a whole second again.
+func (s *draftSaver) saveBatch(batch int) {
 	s.write.Lock()
 	defer s.write.Unlock()
 	s.mu.Lock()
-	drafts := s.next
-	if s.next = nil; s.timer != nil {
-		s.timer.Stop() // The next change has a whole second again.
+	if batch != 0 && batch != s.batch {
+		s.mu.Unlock()
+		return
 	}
+	drafts := s.next
+	s.next = nil
 	s.mu.Unlock()
 	if drafts == nil {
 		return

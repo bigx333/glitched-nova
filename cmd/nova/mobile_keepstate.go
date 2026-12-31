@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
@@ -35,6 +36,7 @@ type mobileKeepState struct {
 	DraftText  string             `json:",omitempty"`
 	Drafts     map[string]string  `json:",omitempty"`
 	DraftFiles []mobile.DraftFile `json:",omitempty"`
+	LeftIn     *mobile.ChatPlace  `json:",omitempty"` // where the new chat was to run that a thread was opened over
 	// Unsent has the messages, by thread, that an older app saved here; see keepUnsent.
 	Unsent map[string][]state.UnsentMessage `json:",omitempty"`
 }
@@ -94,6 +96,9 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	if sh.DraftChat = saved.DraftChat; saved.DraftText != "" || len(saved.Drafts) > 0 || len(saved.DraftFiles) > 0 {
 		sh.DraftText, sh.Drafts = saved.DraftText, saved.Drafts
 		sh.RestoreDraftFiles(saved.DraftFiles)
+		if hubID, _, _ := strings.Cut(saved.DraftChat, " "); saved.LeftIn != nil {
+			sh.RestoreNewStart(hubID, *saved.LeftIn)
+		}
 	} else if text := sh.Drafts[sh.DraftChat]; text != "" { // An edit without text stays in Drafts, which says that it goes on.
 		sh.DraftText = text
 		delete(sh.Drafts, sh.DraftChat)

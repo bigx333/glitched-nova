@@ -94,7 +94,7 @@ func TestDraftsOfAnOlderPhoneApp(t *testing.T) {
 	dir := t.TempDir()
 	st, sh := state.NewAppState(nil), mobile.NewShell()
 	saver := keepPhoneDrafts(sh, dir)
-	applyKeptMobileState(sh, st, decodeKeptMobileState([]byte(`{"DraftText": "on the screen", "DraftChat": "hub-1 th-1", "Drafts": {"hub-1 th-2": "another"},
+	applyKeptMobileState(sh, st, decodeKeptMobileState([]byte(`{"DraftText": "on the screen", "DraftChat": "hub-1 th-1", "Drafts": {"hub-1 th-2": "another", "hub-1 ": "a new one"}, "DraftSettingsOf": "th-1", "LeftIn": {"HostID": "", "ProjectID": "proj-1"},
 		"DraftFiles": [{"Attachment": {"id": "att-1", "filename": "a.txt"}, "HubID": "hub-1", "Chat": "hub-1 th-2"}]}`)))
 	if sh.DraftText != "on the screen" || sh.Drafts["hub-1 th-2"] != "another" || len(sh.DraftFiles()) != 1 {
 		t.Errorf("came back: %q, %q, %+v", sh.DraftText, sh.Drafts, sh.DraftFiles())
@@ -102,7 +102,7 @@ func TestDraftsOfAnOlderPhoneApp(t *testing.T) {
 	sh.NoteDrafts(st)
 	saver.save()
 	kept, err := readDrafts(filepath.Join(dir, clientDraftsFileName))
-	if err != nil || len(kept) != 2 || kept["hub-1 th-1"].Text != "on the screen" || len(kept["hub-1 th-2"].Files) != 1 {
+	if err != nil || len(kept) != 3 || kept["hub-1 "].Start == nil || kept["hub-1 "].Start.ProjectID != "proj-1" || kept["hub-1 th-1"].Text != "on the screen" || len(kept["hub-1 th-2"].Files) != 1 {
 		t.Errorf("kept %+v, %v", kept, err)
 	}
 }
@@ -119,5 +119,23 @@ func TestAnEmptyEditComesBackOnThePhone(t *testing.T) {
 	applyKeptMobileState(sh, st, &mobileKeepState{ActiveThreadID: "th-1", DraftChat: edit})
 	if _, ok := sh.Drafts[edit]; !ok {
 		t.Errorf("drafts %q", sh.Drafts)
+	}
+}
+
+// Drafts written before their time, as the system suspends the app, leave a timer
+// behind that isn't for the next ones.
+func TestDraftsWaitTheirWholeSecond(t *testing.T) {
+	s, _ := openDrafts(t.TempDir())
+	s.keep(map[string]state.ComposerDraft{"hub-1 th-1": {Text: "a"}})
+	first := s.batch
+	s.save()
+	s.keep(map[string]state.ComposerDraft{"hub-1 th-1": {Text: "ab"}})
+	s.saveBatch(first)
+	if kept, err := readDrafts(s.path); err != nil || kept["hub-1 th-1"].Text != "a" {
+		t.Errorf("the timer of the first wrote %+v, %v", kept, err)
+	}
+	s.saveBatch(s.batch)
+	if kept, err := readDrafts(s.path); err != nil || kept["hub-1 th-1"].Text != "ab" {
+		t.Errorf("kept %+v, %v", kept, err)
 	}
 }

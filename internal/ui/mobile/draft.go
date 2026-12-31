@@ -267,6 +267,15 @@ func (s *Shell) setNewStart(key string, p *protocol.ThreadCreateParams) {
 	s.newStarts[key] = p
 }
 
+// ChatPlace is where a new chat is to run.
+type ChatPlace struct{ HostID, ProjectID string }
+
+// RestoreNewStart puts back where the new chat of a hub was to run, as an older app
+// saved it.
+func (s *Shell) RestoreNewStart(hubID string, at ChatPlace) {
+	s.setNewStart(state.DraftKey(hubID, ""), &protocol.ThreadCreateParams{HostID: at.HostID, ProjectID: at.ProjectID})
+}
+
 // resumeNewStart has the new chat run where what waits in it was to. It reports
 // false if nothing does.
 func (s *Shell) resumeNewStart(st *state.AppState) bool {
