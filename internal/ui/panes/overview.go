@@ -277,7 +277,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				prop("sparkles", th.ModelID)
 			}
 		})
-		if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
+		if ds := th.DiffStat; !isCaptainThread(th) && ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
 			label := fmt.Sprintf("%d files", ds.FilesChanged)
 			if ds.FilesChanged == 1 {
 				label = "1 file"

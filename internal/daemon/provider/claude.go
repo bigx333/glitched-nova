@@ -462,7 +462,7 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 	// (or the CLI exits); nil when no rate-limit store is attached.
 	const usageID = "nova-usage-probe"
 	var usageDone chan struct{}
-	if a.rateLimits.store() != nil {
+	if a.rateLimits.store() != nil && !a.usesLoginToken(nil) {
 		usageDone = make(chan struct{})
 	}
 	usageAsked := false
@@ -512,8 +512,8 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 						u := claudeUsageFailed()
 						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
 							u = parseClaudeUsageResponse(body.Response.Response)
-							u.AccountKey = a.loginAccountKey(nil)
 						}
+						u.AccountKey = a.loginKey()
 						a.rateLimits.apply(u)
 						return
 					}
@@ -847,7 +847,7 @@ func parseClaudeAuthStatus(raw []byte, info *protocol.ProviderInfo) {
 
 	for _, key := range []string{"loggedIn", "authenticated", "logged_in"} {
 		if b, ok := payload[key].(bool); ok {
-			info.Authenticated = b
+			info.Authenticated, info.SignedOut = b, !b
 			break
 		}
 	}
@@ -2216,7 +2216,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 		s.adapter.rateLimited.Store(true)
 	}
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
-		u.AccountKey = s.accountKey()
+		u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 		s.adapter.rateLimits.apply(u)
 	}
 }
@@ -3856,7 +3856,7 @@ func (a *ClaudeAdapter) ProbeRateLimits(ctx context.Context, spawn bool) error {
 	if ok, err := a.rateLimits.probeLive(ctx); ok {
 		return err
 	}
-	if !spawn || a.rateLimits.store() == nil {
+	if !spawn || a.rateLimits.store() == nil || a.usesLoginToken(nil) {
 		return nil
 	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
@@ -3890,6 +3890,21 @@ func (s *claudeSession) idleForProbe() bool {
 	return !s.turnActive
 }
 
+func (s *claudeSession) pooled() bool { return s.req.Env[accountpool.ParentURLEnv] != "" }
+
+// answersUsage: behind the account pool or with a login token, Claude Code says
+// that the account has no limits, as it doesn't know better.
+func (s *claudeSession) answersUsage() bool {
+	return !s.pooled() && !s.adapter.usesLoginToken(s.req.Env)
+}
+
+// usesLoginToken reports whether the CLI's login is a token in the environment.
+// Its usage comes only with the turns.
+func (a *ClaudeAdapter) usesLoginToken(sessionEnv map[string]string) bool {
+	set := func(key string) bool { return strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" }
+	return set("CLAUDE_CODE_OAUTH_TOKEN") && !set("ANTHROPIC_AUTH_TOKEN") && !set("ANTHROPIC_API_KEY")
+}
+
 // probeRateLimits sends `get_usage` on this session's control channel and
 // waits for the matching control_response.
 func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
@@ -3919,10 +3934,10 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		if !ok {
 			return RateLimitUpdate{}, ErrSessionClosed
 		}
-		if body == nil {
-			return claudeUsageFailed(), nil
+		u := claudeUsageFailed()
+		if body != nil {
+			u = parseClaudeUsageResponse(body)
 		}
-		u := parseClaudeUsageResponse(body)
 		u.AccountKey = s.accountKey()
 		return u, nil
 	case <-ctx.Done():
@@ -3950,9 +3965,11 @@ func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
 	return accountpool.ClaudeLoginKey(raw)
 }
 
+func (a *ClaudeAdapter) loginKey() string { return a.loginAccountKey(nil) }
+
 // accountKey identifies the account that answers this session's turns.
 func (s *claudeSession) accountKey() string {
-	if s.req.Env[accountpool.ParentURLEnv] == "" {
+	if !s.pooled() {
 		return s.adapter.loginAccountKey(s.req.Env)
 	}
 	s.stateMu.Lock()

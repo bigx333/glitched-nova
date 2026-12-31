@@ -190,6 +190,8 @@ var Files = []Entry{
 	note(Disposable, "daemon-stderr.log", "log of a daemon that was started by the app"),
 
 	note(Machine, "nova.sqlite", "each of its tables has its own class in Tables"),
+	note(Machine, "backups", "copies of nova.sqlite that scripts/update.sh made on the hub's machine"),
+	note(Machine, "start-options", "how scripts/start.sh started the hub, for scripts/update.sh"),
 	note(Machine, "host-id", "identity of this daemon"),
 	note(Machine, "ipc-token", "access to this daemon"),
 	note(Machine, "ipc-token-agent", "access to this daemon"),
