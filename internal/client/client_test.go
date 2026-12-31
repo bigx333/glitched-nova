@@ -753,11 +753,19 @@ func TestLostConnectionIsNotConnected(t *testing.T) {
 			connected, redialed := make(chan error, 1), make(chan error, 1)
 			go func() { connected <- c.Connect(ctx) }()
 			go func() { redialed <- c.RedialNow(ctx) }()
+			for waits := false; !waits; {
+				select {
+				case err := <-redialed:
+					t.Fatalf("RedialNow didn't wait: %v", err)
+				case <-time.After(time.Millisecond):
+				}
+				c.connMu.Lock()
+				waits = len(c.redialed) > 0
+				c.connMu.Unlock()
+			}
 			select {
 			case err := <-connected:
 				t.Fatalf("Connect didn't wait: %v", err)
-			case err := <-redialed:
-				t.Fatalf("RedialNow didn't wait: %v", err)
 			case <-time.After(50 * time.Millisecond):
 			}
 			release()
@@ -771,6 +779,63 @@ func TestLostConnectionIsNotConnected(t *testing.T) {
 				t.Errorf("the next call: %v", err)
 			}
 		})
+	}
+}
+
+// The new connection breaks before those who wait for one hear of it.
+func TestRedialNowSkipsABrokenConnection(t *testing.T) {
+	srv := newMockDaemon(t, "token")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var c *Client
+	var broken *websocket.Conn
+	redialed := make(chan error, 1)
+	connections := 0
+	c, err := New(Options{
+		Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) { return srv.bootstrap(), nil },
+		OnStateChange: func(st State) {
+			if st != StateConnected {
+				return
+			}
+			if connections++; connections != 2 {
+				return
+			}
+			c.connMu.Lock()
+			broken = c.conn
+			c.outbox.cancel()
+			c.connMu.Unlock()
+			go func() {
+				err := c.RedialNow(ctx)
+				c.connMu.Lock()
+				defer c.connMu.Unlock()
+				if err == nil && c.conn == broken {
+					err = errors.New("it is the broken connection")
+				}
+				redialed <- err
+			}()
+			for waits := false; !waits && ctx.Err() == nil; time.Sleep(time.Millisecond) {
+				c.connMu.Lock()
+				waits = len(c.redialed) > 0
+				c.connMu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DaemonInfo(ctx); err != nil { // The server has the connection by now.
+		t.Fatal(err)
+	}
+	srv.closeAllConns()
+	if err := <-redialed; err != nil {
+		t.Errorf("RedialNow: %v", err)
+	}
+	if _, err := c.DaemonInfo(ctx); err != nil {
+		t.Errorf("the next call: %v", err)
 	}
 }
 

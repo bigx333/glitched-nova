@@ -1268,7 +1268,13 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
 		}
-		for _, w := range append(waiting, c.takeRedialed()...) {
+		c.connMu.Lock()
+		if c.sendsLocked() { // Or else those who came since the dial wait for the next one.
+			waiting = append(waiting, c.redialed...)
+			c.redialed = nil
+		}
+		c.connMu.Unlock()
+		for _, w := range waiting {
 			w <- nil
 		}
 		return errCh, true
