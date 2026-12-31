@@ -37,10 +37,11 @@ func TestChatCardsFollowAppearance(t *testing.T) {
 				st.ActiveTurnItems[tid] = []protocol.TurnItem{
 					{ID: "i1", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, ToolName: "edit_file", Title: "Update a.go", InputSummary: "two files", TouchedPaths: []string{"pkg/a.go", "lib/b.go"}, DurationMs: 420, CreatedAt: now, UpdatedAt: now},
 					{ID: "i2", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "bash", Title: "make test", Error: "exit 1", CreatedAt: now, UpdatedAt: now},
+					{ID: "i3", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseRunning, ToolName: "bash", Title: "make paint", CreatedAt: now, UpdatedAt: now},
 				}
 			},
-			click: "2 tool actions",
-			texts: []string{"Update a.go", "two files", "420ms", "pkg/a.go", "make test", "Open diff for pkg/a.go", "a.go", "pkg/", "b.go", "lib/"},
+			click: "3 tool actions",
+			texts: []string{"Update a.go", "two files", "420ms", "pkg/a.go", "make test", "make paint", "Open diff for pkg/a.go", "a.go", "pkg/", "b.go", "lib/"},
 		},
 		"notification": {
 			seed: func(st *state.AppState) {
