@@ -102,6 +102,8 @@ const (
 const (
 	composerEditorMinHeight = 2 * composerLineHeight
 	composerEditorMaxHeight = 10 * composerLineHeight
+	// composerEditorBeside is what a chat needs above and below the editor.
+	composerEditorBeside = 180
 )
 
 // composerSpans is the editor's Spans: prose shows its Markdown live, as

@@ -518,8 +518,10 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
 						toEnd()
 					}
+					room := root.Size()
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
+						Room:      func() float32 { return room.Get().Height },
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
