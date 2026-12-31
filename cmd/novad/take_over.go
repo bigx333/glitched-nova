@@ -130,7 +130,7 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	}
 	if same {
 		if health, ok := lifecycle.AskHealth(ctx, listenAddr, askNovadTimeout); !ok || !health.Ready || health.PID != pid {
-			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
+			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it. If you just did, restart the machine itself, for example with \"sudo reboot\" in a terminal there.")
 		}
 		active, err := "", error(nil)
 		if kept, err = readsFile(pid, df.remoteTokenFile, tokenFile); kept {
