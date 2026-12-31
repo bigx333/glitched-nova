@@ -283,6 +283,22 @@ func (s *Store) ListHosts(ctx context.Context, includeDisabled bool) ([]protocol
 	return out, nil
 }
 
+// ManageSandbox records first use without moving the idle deadline or
+// overwriting a concurrent change to the machine's address or state.
+func (s *Store) ManageSandbox(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{manageSandbox(hostID)})
+	return err
+}
+
+func manageSandbox(hostID string) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.managed', json('true'))
+			WHERE id = ? AND kind = 'sandbox' AND json_valid(sandbox_json)
+			AND json_extract(sandbox_json, '$.managed') IS NOT 1`,
+		Args: []any{hostID},
+	}
+}
+
 // SetSandboxProjects keeps the projects of a sandbox, and leaves the rest of its
 // record alone.
 func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects []protocol.Project) error {

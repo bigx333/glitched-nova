@@ -421,6 +421,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		}
 		if p.Sandbox != nil {
 			p.Sandbox.ForkedFrom = "" // Only sandbox.fork says so.
+			p.Sandbox.Managed = false
 		}
 		h, err := s.hosts.AddHost(ctx, p)
 		if err != nil {
@@ -507,6 +508,12 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		h, err := s.hosts.Connect(ctx, p.ID)
 		if err != nil {
 			return nil, err
+		}
+		if h.Sandbox != nil && !h.Sandbox.Managed {
+			if err := s.store.ManageSandbox(ctx, h.ID); err != nil {
+				return nil, err
+			}
+			h.Sandbox.Managed = true
 		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, protocol.HintScopes{HostID: h.ID})
 		return h, nil
@@ -850,6 +857,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, nil, uerr
 			}
+			savedSB.Managed = true
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
 			if p.Ephemeral {
 				s.freshSandboxes.Store(savedSB.HostID, launchID)
@@ -1036,6 +1044,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, uerr
 			}
+			savedSB.Managed = true
 			emptyCache := []protocol.Thread{}
 			savedHost := s.syncSandboxHostRecordWithCache(persistCtx, savedSB, ep, false, 0, hasToken, &emptyCache)
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
@@ -1406,11 +1415,15 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
-		return s.sandboxes.CreateSnapshot(ctx, providerID, sandboxID, p.Name)
+		snap, err := s.sandboxes.CreateSnapshot(ctx, providerID, sandboxID, p.Name)
+		if err == nil {
+			s.noteSandboxUse(ctx, existing.HostID)
+		}
+		return snap, err
 
 	case protocol.MethodSandboxSnapshotList:
 		p, err := decodeParams[protocol.SandboxSnapshotListParams](req.Params)
@@ -1479,6 +1492,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if existing.HostID != "" {
+			s.noteSandboxUse(ctx, existing.HostID)
 			s.touchSandboxActivity(existing.HostID, time.Now().UTC())
 		}
 		return protocol.SandboxStreamURLResult{
@@ -1617,7 +1631,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err := s.enterSandbox(ctx, hostID, req.Method); err != nil {
 			return nil, err
 		}
-		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
+		result, err := s.sandboxes.Exec(ctx, providerID, sandboxID, p)
+		if err == nil {
+			s.noteSandboxUse(ctx, hostID)
+		}
+		return result, err
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
@@ -1996,6 +2014,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	}
 	meta.ProviderID = sb.ProviderID
 	meta.SandboxID = sb.ID
+	meta.Managed = meta.Managed || sb.Managed || sb.ForkedFrom != "" || sb.Labels[sandbox.LabelManaged] == "true"
 	if ep != nil {
 		meta.NeedsBootstrap, meta.SetupFailed = false, false
 	}
@@ -2304,6 +2323,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		h.Status = protocol.HostStatusConnecting
 		if h.Sandbox != nil {
 			// Who looked at it meanwhile could not know that novad was starting.
+			h.Sandbox.Managed = true
 			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
 			h.Sandbox.SetupFailed, h.Sandbox.StoppedByUser = h.Sandbox.SetupFailed && !hasEP, false
 		}
@@ -3029,7 +3049,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil || s.shutting.Load() {
 			return
 		}
-		if h.IsLocal || !h.Enabled || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
+		if !managedSandbox(h) {
 			continue
 		}
 		sbState := strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
@@ -3278,6 +3298,9 @@ func (s *Server) rehydrateCachedSandboxThreads(ctx context.Context) {
 	for _, h := range all {
 		if h.IsLocal || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
 			continue
+		}
+		if !h.Sandbox.Managed && s.previouslyManaged(ctx, h) {
+			s.noteSandboxUse(ctx, h.ID)
 		}
 		for _, th := range h.Sandbox.CachedThreads {
 			if th.ID == "" {

@@ -252,6 +252,9 @@ func (s *Server) checkCLIUpdates(ctx context.Context, p protocol.ProviderCheckUp
 	}()
 
 	for i, h := range remotes {
+		if h.Sandbox != nil && !managedSandbox(h) {
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, host protocol.Host) {
 			defer wg.Done()

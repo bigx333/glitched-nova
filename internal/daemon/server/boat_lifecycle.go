@@ -50,6 +50,9 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		if state == sandbox.StateDeleted || state != h.Sandbox.SandboxState {
 			return
 		}
+		if listed != nil && !h.Sandbox.Managed && listed.Labels[sandbox.LabelManaged] == "true" {
+			s.noteSandboxUse(ctx, h.ID)
+		}
 		if listed != nil && listed.State == state {
 			// Refresh mutable provider details even when there was no state
 			// change. Preserve the endpoint, routing and last wake error.
@@ -135,7 +138,34 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 	return got, err
 }
 
-// eachRunningSandbox calls do for all sandboxes that run at once, and waits.
+// A provider action that succeeded must not be retried if the local save fails.
+func (s *Server) noteSandboxUse(ctx context.Context, hostID string) {
+	if err := s.store.ManageSandbox(context.WithoutCancel(ctx), hostID); err != nil {
+		slog.Warn("remember sandbox use", "host", hostID, "err", err)
+	}
+}
+
+// previouslyManaged recognizes machines saved by hubs before the Managed flag.
+// LastSeenAt alone isn't enough. Even a delete preview can connect to a peer.
+func (s *Server) previouslyManaged(ctx context.Context, h protocol.Host) bool {
+	m := h.Sandbox
+	if h.HasToken || m.Ephemeral || m.AutoStopIdleExplicit || m.ForkedFrom != "" || len(m.CachedThreads) > 0 {
+		return true
+	}
+	if n, _ := s.store.CountRemoteThreadReplicas(ctx, h.ID); n > 0 {
+		return true
+	}
+	sb, err := s.store.GetSandbox(ctx, m.SandboxID)
+	return err == nil && sb.HostID == h.ID && sb.ProviderID == m.ProviderID && sb.Labels[sandbox.LabelManaged] == "true"
+}
+
+// managedSandbox is the boundary for automatic work. Listing the provider's
+// machines makes them available for explicit actions, not for background use.
+func managedSandbox(h protocol.Host) bool {
+	return !h.IsLocal && h.Enabled && h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Managed
+}
+
+// eachRunningSandbox calls do for all running managed sandboxes at once, and waits.
 func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host)) {
 	if s.hosts == nil || s.sandboxes == nil || s.store == nil {
 		return
@@ -147,7 +177,7 @@ func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, h := range all {
-		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped {
+		if !managedSandbox(h) || h.Status == protocol.HostStatusStopped {
 			continue
 		}
 		if state := h.Sandbox.SandboxState; state != sandbox.StateRunning && state != "" {

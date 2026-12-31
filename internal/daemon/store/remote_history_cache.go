@@ -52,8 +52,11 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 	if closed, err := s.replicaClosed(ctx, hostID, threadID); err != nil || closed {
 		return "", err
 	}
-	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, threadID, hostID, timeToInt64(nowUTC()))
+	_, err = s.writer.Transaction(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`,
+		Args: []any{threadID, hostID, timeToInt64(nowUTC())},
+	}, manageSandbox(hostID)})
 	return hostID, err
 }
 

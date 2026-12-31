@@ -261,11 +261,11 @@ func (s *Server) wireGitHubAccess() {
 	s.engine.SetExtraRedactions(s.githubTokens.values)
 }
 
-// managesSandbox reports whether hostID is a sandbox that this hub made. A
+// managesSandbox also verifies the provider record before trusting a peer. A
 // machine that was paired, or added as a sandbox by hand, has no such record.
 func (s *Server) managesSandbox(ctx context.Context, hostID string) bool {
 	host, err := s.store.GetHost(ctx, hostID)
-	if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || host.Sandbox.SandboxID == "" {
+	if err != nil || !managedSandbox(host) || host.Sandbox.SandboxID == "" {
 		return false
 	}
 	sb, err := s.store.GetSandbox(ctx, host.Sandbox.SandboxID)
