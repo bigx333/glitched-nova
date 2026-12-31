@@ -896,6 +896,16 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		// Follow pr.pushCreate to the thread's machine before interpreting
+		// its path. The same path on the hub can be a different repository.
+		if p.ThreadID != "" {
+			if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+				return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+			}
+			if p.RepoPath, err = s.resolveWorktreePath(ctx, p.RepoPath, p.ThreadID); err != nil {
+				return nil, err
+			}
+		}
 		if p.RepoPath == "" && p.ProjectID != "" {
 			// Without the project's path gh would run in the daemon's own
 			// directory and list some other repository, or none.

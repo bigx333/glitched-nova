@@ -185,6 +185,12 @@ func (b *clientBackend) Client() *client.Client {
 	return b.client
 }
 
+// CanSend checks the socket even when the UI hasn't heard of a drop yet.
+func (b *clientBackend) CanSend() bool {
+	cli, err := b.ready()
+	return err == nil && cli.CanSend()
+}
+
 // SetNotifyFunc registers a desktop notification callback for run completion
 // and pending runtime requests.
 func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
