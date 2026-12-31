@@ -700,6 +700,80 @@ func TestRedialNow(t *testing.T) {
 	}
 }
 
+// Whoever hears of a lost connection can wait for the next one, however long the
+// supervisor takes. Here it stops between ending the connection and saying so.
+func TestLostConnectionIsNotConnected(t *testing.T) {
+	for name, end := range map[string]func(*Client, *mockDaemon){
+		"closed by the daemon": func(_ *Client, srv *mockDaemon) { srv.closeAllConns() },
+		"given up here": func(c *Client, _ *mockDaemon) {
+			c.connMu.Lock()
+			defer c.connMu.Unlock()
+			c.outbox.cancel()
+			if c.stateLocked() != StateReconnecting {
+				t.Errorf("given up, but %s", c.stateLocked())
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newMockDaemon(t, "token")
+			lost, goOn := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			c, err := New(Options{
+				Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) { return srv.bootstrap(), nil },
+				Unreached: func(err error, _ bool) error {
+					if errors.Is(err, ErrConnectionLost) {
+						close(lost)
+						<-goOn
+					}
+					return err
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			defer release()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if err := c.Connect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.DaemonInfo(ctx); err != nil { // The server has the connection by now.
+				t.Fatal(err)
+			}
+			end(c, srv)
+			select {
+			case <-lost:
+			case <-ctx.Done():
+				t.Fatal("the loss wasn't noticed")
+			}
+			if s := c.State(); s != StateReconnecting {
+				t.Errorf("the connection ended, but the state is %s", s)
+			}
+			connected, redialed := make(chan error, 1), make(chan error, 1)
+			go func() { connected <- c.Connect(ctx) }()
+			go func() { redialed <- c.RedialNow(ctx) }()
+			select {
+			case err := <-connected:
+				t.Fatalf("Connect didn't wait: %v", err)
+			case err := <-redialed:
+				t.Fatalf("RedialNow didn't wait: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			release()
+			if err := <-redialed; err != nil {
+				t.Errorf("RedialNow: %v", err)
+			}
+			if err := <-connected; err != nil {
+				t.Errorf("Connect: %v", err)
+			}
+			if _, err := c.DaemonInfo(ctx); err != nil {
+				t.Errorf("the next call: %v", err)
+			}
+		})
+	}
+}
+
 func TestClientAttachmentsHTTP(t *testing.T) {
 	srv := newMockDaemon(t, "token-att")
 	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
