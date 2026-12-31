@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"cmp"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +10,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // captainScene is the New Captain sheet for a sandbox that is there, or the
@@ -75,6 +78,18 @@ func launchedCaptain(t *testing.T, hub *gitHub, tt *ui.Tester) protocol.CaptainC
 	return protocol.CaptainCreateParams{}
 }
 
+func openCaptainModels(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for _, a := range tt.AccessAll() {
+		if strings.HasPrefix(a.Name, "Model, ") {
+			press(t, tt, a.Name)
+			advanceFrames(tt, time.Second)
+			return
+		}
+	}
+	t.Fatalf("no row for the model; texts=%q", tt.Texts())
+}
+
 func TestNewCaptainSettings(t *testing.T) {
 	const cloud = "Worktree and branch, New sandbox"
 	const box = "Worktree and branch, New worktree"
@@ -84,8 +99,10 @@ func TestNewCaptainSettings(t *testing.T) {
 		want protocol.CaptainCreateParams
 	}{
 		{"as it opens", nil, protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", Effort: "medium", Speed: protocol.ModelSpeedStandard}},
-		{"effort, speed and branch", []string{"High", "Fast", cloud, "topic, checked out"},
+		{"effort, speed and branch", []string{"Model, ", "effort High", "Fast", "Close", cloud, "topic, checked out"},
 			protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", Branch: "topic", Effort: "high", Speed: "fast"}},
+		{"access", []string{"Access, Full access", "Supervised, Ask before file edits and most commands"},
+			protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", PermissionMode: protocol.PermissionSupervised}},
 		{"a sandbox", []string{"Host box"}, protocol.CaptainCreateParams{HostID: "box", WorktreeMode: "worktree", Branch: "main"}},
 		{"its checkout", []string{"Host box", box, "Current checkout, Edit directly in the project's active working tree"},
 			protocol.CaptainCreateParams{HostID: "box", WorktreeMode: "checkout"}},
@@ -97,9 +114,15 @@ func TestNewCaptainSettings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, _, sh, tt := captainPhone(t)
 			for _, label := range tc.tap {
-				if label == "Close" {
+				switch label {
+				case "Close":
 					sh.workSheet.Set(false)
-				} else {
+					sh.modelSheetSig.Set(false)
+				case "Model, ":
+					openCaptainModels(t, tt)
+				case "effort High":
+					pickEffort(t, tt, 2, 4)
+				default:
 					press(t, tt, label)
 				}
 				advanceFrames(tt, time.Second)
@@ -113,10 +136,10 @@ func TestNewCaptainSettings(t *testing.T) {
 			if tc.want.Effort != "" && (got.Effort != tc.want.Effort || got.Speed != tc.want.Speed) {
 				t.Errorf("effort %q, speed %q", got.Effort, got.Speed)
 			}
-			if got.PermissionMode != protocol.PermissionFullAccess {
-				t.Errorf("access %q", got.PermissionMode)
+			if want := cmp.Or(tc.want.PermissionMode, protocol.PermissionFullAccess); got.PermissionMode != want {
+				t.Errorf("access %q, want %q", got.PermissionMode, want)
 			}
-			if sh.DraftWork != (WorkPick{}) || sh.DraftEffort != "" || sh.DraftSpeed != "" {
+			if sh.DraftWork != (WorkPick{}) || sh.DraftEffort != "" || sh.DraftSpeed != "" || sh.DraftPermission == tc.want.PermissionMode && sh.DraftPermission != "" {
 				t.Errorf("the new chat was changed: %+v", sh.picks())
 			}
 		})
@@ -158,13 +181,70 @@ func TestNewCaptainWorktreeGone(t *testing.T) {
 
 // The sheet launches what it shows: another model may lack the effort and speed.
 func TestNewCaptainFitsItsModel(t *testing.T) {
-	hub, st, sh, tt := captainPhone(t)
+	hub, _, sh, tt := captainPhone(t)
+	openCaptainModels(t, tt)
 	press(t, tt, "Fast")
 	sh.NewCaptainEffort = "none-such"
 	advanceFrames(tt, time.Second)
-	press(t, tt, "Model X, "+mobileModelRowSubtitle(st, "", protocol.ModelInfo{ID: "x", ProviderID: "codex"}))
+	press(t, tt, theme.LabName("codex"))
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Model X")
+	sh.modelSheetSig.Set(false)
 	advanceFrames(tt, time.Second)
 	if got := launchedCaptain(t, hub, tt); got.ModelID != "x" || got.Effort != protocol.EffortMedium || got.Speed != protocol.ModelSpeedStandard {
 		t.Errorf("launched %q with effort %q and speed %q", got.ModelID, got.Effort, got.Speed)
+	}
+}
+
+// Escape, as Back, closes the sheet on top only, and news from the hub leaves
+// what was picked.
+func TestNewCaptainKeepsItsPicks(t *testing.T) {
+	_, st, sh, tt := captainPhone(t)
+	openCaptainModels(t, tt)
+	tt.Key(0, ui.KeyEscape)
+	advanceFrames(tt, time.Second)
+	if sh.ModelSheetOpen || !sh.NewCaptainSheetOpen {
+		t.Fatalf("after Escape: models %v, New Captain %v", sh.ModelSheetOpen, sh.NewCaptainSheetOpen)
+	}
+	press(t, tt, "Access, Full access")
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Plan mode") {
+		t.Error("a Captain can't begin plan mode")
+	}
+	press(t, tt, "Auto-accept edits, Edit files without asking; other actions may still ask")
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if p := sh.newCaptainParams(st); !tt.HasText("Auto-accept edits") || p.PermissionMode != protocol.PermissionAutoEdit {
+		t.Errorf("access %q; texts=%q", p.PermissionMode, tt.Texts())
+	}
+	openMobileNewCaptainSheet(st, sh)
+	if p := sh.newCaptainParams(st); p.PermissionMode != protocol.PermissionFullAccess {
+		t.Errorf("the next one opens with access %q", p.PermissionMode)
+	}
+}
+
+// Until the sandbox has reported its models the hub's are offered, and what is
+// picked of them stays if the sandbox has it.
+func TestNewCaptainPicksBeforeTheSandboxAnswers(t *testing.T) {
+	hub, st, sh, tt := captainPhone(t)
+	sh.NewCaptainHostProvs["box"] = true // Asked, without an answer yet.
+	press(t, tt, "Host box")
+	advanceFrames(tt, time.Second)
+	openCaptainModels(t, tt)
+	press(t, tt, "Fast")
+	advanceFrames(tt, time.Second)
+	picked := sh.newCaptainParams(st)
+	if picked.Speed != protocol.ModelSpeedFast {
+		t.Fatalf("Fast didn't stay: %+v", picked)
+	}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	mod, _ := findMobileModelInfo(st, "", picked.ProviderID, picked.ModelID)
+	st.SetHostProviders("box", []protocol.ProviderInfo{{ID: mod.ProviderID, Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "other", ProviderID: mod.ProviderID, Name: "Other", Enabled: true}, mod}}})
+	advanceFrames(tt, time.Second)
+	sh.modelSheetSig.Set(false)
+	advanceFrames(tt, time.Second)
+	if got := launchedCaptain(t, hub, tt); got.HostID != "box" || got.ModelID != picked.ModelID || got.Speed != protocol.ModelSpeedFast {
+		t.Errorf("launched %+v, picked %+v", got, picked)
 	}
 }
