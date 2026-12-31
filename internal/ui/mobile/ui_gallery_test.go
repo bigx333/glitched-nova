@@ -513,6 +513,21 @@ func usageScene(width float32, n int, open bool) func(*mobileGallery) {
 	}
 }
 
+// usagePooledScene shows two accounts of the hub's pool, one without usage.
+func usagePooledScene(open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		list := pooledUsage()
+		g.st.Backend = &usageHub{mockMobileBackend: g.be, list: list}
+		g.st.RateLimits = nil
+		g.st.SetRateLimits(list)
+		g.sh.ActiveTab = TabAgents
+		g.settle()
+		if open {
+			g.tap("Usage limits")
+		}
+	}
+}
+
 // issuesScene opens the Issues tab with issues.
 func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobileGallery) {
 	return func(g *mobileGallery) {
@@ -2112,6 +2127,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "usage", setup: usageScene(galWidth, 2, false)},
 		{name: "usage-many", setup: usageScene(galWidth, 8, false)},
 		{name: "usage-many-320", setup: usageScene(320, 8, false)},
+		{name: "usage-pooled", setup: usagePooledScene(false)},
+		{name: "usage-pooled-sheet", setup: usagePooledScene(true)},
 		{name: "usage-none", setup: usageScene(galWidth, 0, true)},
 		{name: "usage-sheet", setup: usageScene(galWidth, 2, true)},
 		{name: "usage-sheet-many-320", setup: usageScene(320, 8, true)},

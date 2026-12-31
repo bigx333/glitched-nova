@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -204,5 +205,72 @@ func TestServer_AutoResumeIgnoresUnrelatedFailure(t *testing.T) {
 	time.Sleep(800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {
 		t.Fatalf("auto-resume must only follow a usage-limit failure; turns=%q", texts)
+	}
+}
+
+// The hub tells clients with full access the usage of its pool's accounts.
+func TestServer_RateLimitsOfPooledAccounts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv, err := server.New(server.Config{
+		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		AccountPool: accountpool.ServiceOptions{Getenv: func(string) string { return "" }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Cancel()
+
+	var added protocol.PoolAccountAddResult
+	if err := cli.Call(ctx, protocol.MethodPoolAccountAdd, protocol.PoolAccountAddParams{
+		Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceAPIKey, APIKey: "sk-fake", Label: "dev@example.com",
+	}, &added); err != nil {
+		t.Fatal(err)
+	}
+	res, err := cli.ProviderRateLimits(ctx, protocol.ProviderRateLimitsParams{})
+	if err != nil || len(res.Providers) != 1 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if rl := res.Providers[0]; rl.HostID != "local" || rl.PoolAccountID != added.Account.ID || rl.AccountName != "dev@example.com" || rl.Unavailable == "" {
+		t.Errorf("%+v", rl)
+	}
+	// The names are often email addresses.
+	if res, err := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent).ProviderRateLimits(ctx, protocol.ProviderRateLimitsParams{}); err == nil {
+		t.Errorf("an agent got %+v", res)
+	}
+
+	// Every client gets the event, so it may not have the usage in it.
+	for {
+		var ev protocol.RealtimeEvent
+		if ok, err := stream.NextContext(ctx, &ev); err != nil || !ok {
+			t.Fatalf("no event about the pool's usage: %v", err)
+		}
+		if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaProviderRateLimits {
+			if ev.Delta.RateLimits != nil || len(ev.Delta.Payload) > 0 {
+				t.Errorf("event = %+v", ev.Delta)
+			}
+			break
+		}
+	}
+
+	// A session's report about an account that the pool doesn't have any more.
+	used := 40.0
+	srv.Engine().Registry().RateLimits().Apply(provider.RateLimitUpdate{
+		ProviderID: "codex", AccountKey: "gone", Pooled: true, Windows: []protocol.RateLimitWindow{{ID: "primary", UsedPercent: &used}},
+	})
+	if err := cli.Call(ctx, protocol.MethodPoolAccountDisable, protocol.PoolAccountIDParams{ID: added.Account.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := cli.ProviderRateLimits(ctx, protocol.ProviderRateLimitsParams{}); err != nil || len(res.Providers) != 0 {
+		t.Errorf("with the account off: %+v, %v", res, err)
 	}
 }
