@@ -63,8 +63,14 @@ else
   cat >"$bin" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" == daemon ]]; then
-  sqlite3 "$TEST_DATA/nova.sqlite" 'CREATE TABLE half_migrated (x)'
+  sqlite3 "$TEST_DATA/nova.sqlite" 'CREATE TABLE IF NOT EXISTS half_migrated (x)'
   [[ $kind == exits ]] && exit 1
+  [[ $kind == crashes && ! -e "$TEST_DATA/crashed" ]] && {
+    touch "$TEST_DATA/crashed"
+    echo "{\"buildId\":\"\$(source scripts/build-fingerprint.sh; nova_exec_build_id "\$0")\"}" >"$TEST_DATA/daemon.json"
+    exit 1
+  }
+  [[ $kind == crashes ]] && exec "$TEST_NOVAD" "\$@"
   [[ $kind == loses ]] && { "$TEST_NOVAD" "\$@" >/dev/null 2>&1 & }
   exec sleep 300
 fi
@@ -328,7 +334,7 @@ func testUpdates(t *testing.T, novad string) {
 
 func testGoesBack(t *testing.T, novad string) {
 	t.Parallel()
-	for _, kind := range []string{"exits", "hangs", "loses"} {
+	for _, kind := range []string{"exits", "hangs", "loses", "crashes"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			u := newUpdateTest(t, novad)
@@ -336,8 +342,9 @@ func testGoesBack(t *testing.T, novad string) {
 			u.release(kind)
 			u.env = append(u.env, "NOVA_UPDATE_WAIT=5")
 			out, err := u.update()
-			if kind == "loses" { // Another hub got the folder, so its work stays.
-				if err == nil || !strings.Contains(lastLine(out), "Another hub has started") {
+			// Once a hub of the new version was ready, its work stays.
+			if want := map[string]string{"loses": "Another hub has started", "crashes": "at the second try"}[kind]; want != "" {
+				if (err == nil) != (kind == "crashes") || !strings.Contains(lastLine(out), want) {
 					t.Fatalf("update: %v\n%s", err, out)
 				}
 				if got := u.sql("SELECT count(*) FROM sqlite_master WHERE name = 'half_migrated'"); u.hub().PID == before.PID || got != "1" {
@@ -408,6 +415,12 @@ func testChangesNothing(t *testing.T, novad string) {
 				u.Fatal(err)
 			}
 			u.Cleanup(func() { _ = f.Close() })
+		}, nil, "another program uses"},
+		"an lsof that fails": {func(u *updateTest) {
+			u.release("good 2")
+			bin := u.T.TempDir()
+			testscript.Write(u.T, filepath.Join(bin, "lsof"), "#!/bin/sh\necho 'lsof: no permission' >&2\nexit 1\n")
+			u.env = append(u.env, "PATH="+bin+":"+os.Getenv("PATH"))
 		}, nil, "another program uses"},
 		"a full disk": {func(u *updateTest) {
 			u.release("good 2")

@@ -57,8 +57,8 @@ Options:
   --hub-only           Start only the hub daemon without launching the GUI window
   --stop               Stop the running hub daemon cleanly
   --no-pair            With --remote: don't create a pairing code
-  --wait <seconds>     Give a new hub this long to get ready. If it doesn't, or
-                       another hub answers, end it and fail
+  --wait <seconds>     Start a new hub and give it this long to get ready. If it
+                       doesn't, end it and fail. Fail too if another hub runs
   -h, --help           Show this help message
 
 Examples:
@@ -417,17 +417,22 @@ save_options() {
 # end_child ends the hub that this script has started, and waits until it has.
 end_child() {
   local i
-  kill -TERM "$1" 2>/dev/null || true
   for ((i = 0; i < 300; i++)); do
-    kill -0 "$1" 2>/dev/null || return 0
-    [[ "${i}" -ne 200 ]] || kill -KILL "$1" 2>/dev/null || true
+    # Its number may be another program's by now.
+    [[ "$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')" == "$$" ]] || return 0
+    case "${i}" in
+      0) kill -TERM "$1" 2>/dev/null || true ;;
+      200) kill -KILL "$1" 2>/dev/null || true ;;
+    esac
     sleep 0.1
   done
+  die "the new hub (pid=$1) can't be ended"
 }
 
 start_hub() {
   local status_json=""
   if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
+    [[ -z "${START_WAIT}" ]] || die "another hub runs already"
     local running_pid running_url running_port running_build_id expected_build_id
     running_pid="$(json_get_int "${status_json}" "pid")"
     running_url="$(json_get_string "${status_json}" "httpUrl")"

@@ -71,16 +71,18 @@ runs_this() {
 # database_in_use is about others than process $1. An error of lsof counts too.
 database_in_use() {
   [[ -f "${DATA}/nova.sqlite" ]] || return 1
-  lsof -w -t -- "${DATA}/nova.sqlite" 2>&1 | grep -qvx "${1:-none}"
+  local users
+  users="$(lsof -w -t -- "${DATA}/nova.sqlite" 2>&1)" || true
+  [[ -n "${users}" ]] && grep -qvx "${1:-none}" <<<"${users}"
 }
 
 # read_options finds out how the hub was started, or fails.
 read_options() {
-  local pid="$1" line
+  local pid="$1" line app="${BIN} daemon --data-dir ${DATA} --port "
   if [[ -n "${pid}" && "$(head -n 1 "${DATA}/start-options" 2>/dev/null)" != "${pid}" ]]; then
     # The app starts a hub without options.
     case "$(ps -ww -o command= -p "${pid}")" in
-      "${BIN} daemon --data-dir ${DATA} --port "*) return 0 ;;
+      "${app}0"|"${app}28480"|"${app}28481") return 0 ;;
       *) return 1 ;;
     esac
   fi
@@ -100,10 +102,15 @@ check_space() {
 }
 
 # app_pids lists this clone's app, if it uses this hub's data folder. An open app
-# starts a hub by itself when its own disappears, and without --remote.
+# starts a hub by itself when its own disappears, and without --remote. One that
+# start.sh hasn't opened has a "?", unless it clearly has another folder.
 app_pids() {
-  ps -axww -o pid=,command= |
-    WANT="${BIN}${DIR_OPTS[*]+ ${DIR_OPTS[*]}}" awk '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == ENVIRON["WANT"]) print pid }'
+  ps -axww -o pid=,command= | BIN="${BIN}" OPTS="${DIR_OPTS[*]+ ${DIR_OPTS[*]}}" awk '
+    { pid = $1; sub(/^ *[0-9]+ /, "") }
+    index($0, ENVIRON["BIN"]) != 1 { next }
+    { opts = substr($0, length(ENVIRON["BIN"]) + 1) }
+    opts == ENVIRON["OPTS"] { print pid; next }
+    opts ~ /^ -/ && opts !~ /^( --dev)?( --data-dir \/.*)?$/ { print "?" pid }'
 }
 
 quit_app() {
@@ -156,13 +163,24 @@ restore_database() {
 
 checkout_old() { git -C "${REPO}" checkout -q --no-overwrite-ignore "${OLD_REF}"; }
 
+# quoted is the folder's options and $@, for the user to paste.
+quoted() { printf ' %q' ${DIR_OPTS[@]+"${DIR_OPTS[@]}"} "$@" | sed "s/ ''\$//"; }
+
 # go_back ends with a running hub, whatever failed.
 go_back() {
   local why="$1" i note=""
-  if [[ "${SWAPPED}" -eq 1 ]] && nova status >/dev/null 2>&1; then
-    # An app that was opened meanwhile, say, has started it. It may have new work.
-    info "${why}. Another hub has started, so $(describe HEAD) stays. The database from before is in ${BACKUP}. To have your options again: ./scripts/start.sh --stop, then ./scripts/start.sh ${DIR_OPTS[*]-} ${OPTIONS[*]-}"
-    return 1
+  if [[ "${SWAPPED}" -eq 1 ]]; then
+    # novad writes daemon.json when it gets ready. Then the database can have new
+    # work, also if it has ended since.
+    if ! nova status >/dev/null 2>&1 && grep -q "\"$(nova_exec_build_id "${BIN}")\"" "${DATA}/daemon.json" 2>/dev/null && start_hub; then
+      info "Nova now runs $(describe HEAD), at the second try."
+      return 0
+    fi
+    if nova status >/dev/null 2>&1; then
+      # An app that was opened meanwhile, say, has started it.
+      info "${why}. Another hub has started, so $(describe HEAD) stays. The database from before is in ${BACKUP}. To have your options again, run ./scripts/start.sh --stop$(quoted) and then ./scripts/start.sh$(quoted ${OPTIONS[@]+"${OPTIONS[@]}"})"
+      return 1
+    fi
   fi
   info "${why}. Going back to $(describe "${OLD}")..."
   if [[ "${SWAPPED}" -eq 1 ]]; then
@@ -190,20 +208,20 @@ go_back() {
     fi
     sleep 5
   done
-  info "Update failed, and NO HUB RUNS: ${why}.${note} See ${DATA}/daemon.log, then run ./scripts/start.sh ${OPTIONS[*]-}"
+  info "Update failed, and NO HUB RUNS: ${why}.${note} See ${DATA}/daemon.log, then run ./scripts/start.sh$(quoted ${OPTIONS[@]+"${OPTIONS[@]}"})"
   return 1
 }
 
 # replace does all that needs the hub to be stopped.
 replace() {
   info "Stopping the hub..."
-  nova stop || { go_back "the hub didn't stop"; return 1; }
-  ! database_in_use || { go_back "another program uses ${DATA}/nova.sqlite"; return 1; }
+  nova stop || { go_back "the hub didn't stop"; return; }
+  ! database_in_use || { go_back "another program uses ${DATA}/nova.sqlite"; return; }
   info "Copying the database..."
-  copy_database || { go_back "the database couldn't be copied"; return 1; }
+  copy_database || { go_back "the database couldn't be copied"; return; }
   SWAPPED=1
-  mv "${APP}" "${OLD_APP}" && mv "${NEXT_APP}" "${APP}" || { go_back "the new app couldn't be put in place"; return 1; }
-  start_hub || { go_back "the new version didn't start"; return 1; }
+  mv "${APP}" "${OLD_APP}" && mv "${NEXT_APP}" "${APP}" || { go_back "the new app couldn't be put in place"; return; }
+  start_hub || { go_back "the new version didn't start"; return; }
   # It was ready, so from here on the database can have new work in it.
 
   # Two copies stay.
@@ -265,7 +283,7 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
   git -C "${REPO}" merge-base --is-ancestor "${OLD}" "${commit}" ||
     die "$(describe "${commit}") doesn't have all that is in $(describe "${OLD}"), and an older version can't use a newer database"
   hub="$(nova status --json 2>/dev/null | field pid)" || hub=""
-  read_options "${hub}" ||
+  { [[ -z "${hub}" ]] || runs_this; } && read_options "${hub}" ||
     die "it isn't known how this hub was started. Stop it with ./scripts/start.sh --stop, start it once with ./scripts/start.sh and your options, and try again"
   check_space
 
@@ -280,6 +298,7 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
   fi
   "${NEXT}/scripts/build-macos.sh" || die "the build failed"
   "${NEXT_APP}/Contents/MacOS/Glitched Nova" version || die "the new version doesn't run on this Mac"
+  [[ "$(app_pids)" != *"?"* ]] || die "the app was opened in an unusual way. Close it, and try again"
   check_space # The build took some.
   rm -rf -- "${OLD_APP}"
   [[ "$(nova status --json 2>/dev/null | field pid)" == "${hub}" ]] || die "the hub was started or stopped meanwhile. Try again"
