@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +20,8 @@ import (
 )
 
 type fakePeerRPC func(ctx context.Context, req protocol.Request) (any, error)
+
+var dropPeerReply = errors.New("drop the connection instead of replying")
 
 // startFakePeerWS starts a minimal Nova peer HTTP/WS server for testing
 // multi-host hub behavior against slow, wedged, or instrumented peers.
@@ -116,6 +119,10 @@ func startFakePeerWS(t *testing.T, hostID string, handler fakePeerRPC) (httpURL,
 							res, err = handler(reqCtx, req)
 						}
 						if reqCtx.Err() != nil {
+							return
+						}
+						if err == dropPeerReply {
+							conn.CloseNow()
 							return
 						}
 						if err != nil {

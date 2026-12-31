@@ -347,6 +347,7 @@ type AppState struct {
 	// ToastInset is the height at the window's bottom that toasts leave free.
 	ToastInset          float32
 	Connection          ConnectionStatus
+	gitReads            []gitRead
 	ConnectionError     string
 	Modal               *ModalState
 	BannerMessage       string
@@ -398,7 +399,7 @@ type AppState struct {
 	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // by thread, on any hub; change them through changeUnsent
 	outbox          outbox
-	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
+	machineWaking   map[string][]func()        // In-flight wakes by host and actions waiting for success
 	ActiveMessages  map[string][]protocol.Message
 	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
 	promptsBefore   map[string]map[string]bool // by thread, see noteSend
@@ -3811,6 +3812,7 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		}
 		s.hostStreamSeq[h.Scopes.HostID]++
 		s.hostStreamSeq[""]++ // for threads whose host isn't known yet
+		s.retryGitReads(h.Scopes.HostID)
 		s.Touch(DomainConnection)
 	}
 	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
@@ -3889,6 +3891,7 @@ func (s *AppState) ThreadStreamSeq(threadID string) uint64 {
 // NoteEventStreamStarted records that the hub's event stream (re)started.
 func (s *AppState) NoteEventStreamStarted() {
 	s.EventStreamSeq++
+	s.retryGitReads("") // A machine may have come back while the stream was down.
 	s.pullsChanged("")
 	s.Touch(DomainConnection, DomainData)
 }

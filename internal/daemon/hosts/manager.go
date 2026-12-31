@@ -843,7 +843,6 @@ type sandboxWakePolicy uint8
 
 const (
 	wakeAllSandboxes sandboxWakePolicy = iota
-	wakeManagedNonBoatSandboxes
 	wakeNoSandboxes
 )
 
@@ -926,17 +925,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
 	}
-	if ctx.Value(withoutWakingKey{}) == hostID && NeedsWake(host) {
+	// A stop can finish while a read waits for this host lock.
+	wake := NeedsWake(host)
+	if wake && ctx.Value(withoutWakingKey{}) == hostID {
 		return protocol.Host{}, ErrAsleep
 	}
-	// A stop can finish while a background read waits for this host lock.
-	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
-		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
+	if wake && wakePolicy == wakeNoSandboxes {
+		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is asleep or changing state. Wake it or send a message to continue.", true)
 	}
-	if wakePolicy == wakeNoSandboxes && isStoppedSandbox(host) || wakePolicy == wakeManagedNonBoatSandboxes && PassiveReadAsleep(host) {
-		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "sandbox host is stopped", true)
-	}
-	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
@@ -1903,87 +1899,100 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 	return health, nil
 }
 
-// MethodCrewCollect asks a machine what its crew has to tell Captains elsewhere.
-// Only the hub calls it, all the time, so it must not keep a sandbox awake.
-const MethodCrewCollect = "crew.collect"
+// Private peer calls share the same wake policy as public RPCs.
+const (
+	MethodCrewCollect  = "crew.collect"
+	MethodCrewPeer     = "crew.peer"
+	MethodSubagentPeer = "subagent.peer"
+)
 
-// IsPassiveRemoteMethod reports whether a background refresh should neither
-// wake a sleeping Boat or unmanaged machine nor extend the sandbox idle deadline.
+// IsPassiveRemoteMethod reports whether a call may neither wake a sandbox nor
+// extend its idle deadline. New RPCs are passive until explicitly admitted.
 func IsPassiveRemoteMethod(method string) bool {
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return true
-	}
-	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
-		return true
-	}
-	switch method {
-	case MethodCrewCollect,
-		protocol.MethodThreadList,
-		protocol.MethodThreadGet,
-		protocol.MethodThreadChildren,
-		protocol.MethodArtifactList,
-		protocol.MethodArtifactGet,
-		protocol.MethodCaptainList,
-		protocol.MethodCaptainCrewList,
-		protocol.MethodMessageList,
-		protocol.MethodMessageQueueList,
-		protocol.MethodReplyActionList,
-		protocol.MethodThreadPromptSuggestion,
-		protocol.MethodThreadReadToolOutput,
-		protocol.MethodThreadReadToolInput,
-		protocol.MethodThreadContextPreview,
-		protocol.MethodThreadRollbackState,
-		protocol.MethodVisualList,
-		protocol.MethodVisualGet,
-		protocol.MethodGitBranches,
-		protocol.MethodGitStatus,
-		protocol.MethodGitDiff,
-		protocol.MethodGitTurns,
-		protocol.MethodGitCheckpoints,
-		protocol.MethodGitLog,
-		protocol.MethodFSList,
-		protocol.MethodFSRead,
-		protocol.MethodFSStat,
-		protocol.MethodSearchFiles,
-		protocol.MethodSearchContent,
-		protocol.MethodSearchGlobal,
-		protocol.MethodPRAutopilotGet,
-		protocol.MethodPRAutopilotList,
-		protocol.MethodPRList,
-		protocol.MethodPRGet,
-		protocol.MethodPRDiff,
-		protocol.MethodDaemonInfo,
-		protocol.MethodDaemonHealth,
-		protocol.MethodProjectList,
-		protocol.MethodProjectGet,
-		protocol.MethodProjectSetupGet,
-		protocol.MethodWorktreeList,
-		protocol.MethodDriveVolumeList,
-		protocol.MethodDriveTree,
-		protocol.MethodDriveRead,
-		protocol.MethodDriveVersions,
-		protocol.MethodTerminalList,
-		protocol.MethodRequestList,
-		protocol.MethodRequestGet,
-		protocol.MethodProviderList,
-		protocol.MethodProviderModels,
-		protocol.MethodProviderCapabilities,
-		protocol.MethodProviderProbe,
-		protocol.MethodProviderPrewarm,
-		protocol.MethodProviderCheckUpdates,
-		protocol.MethodProviderRateLimits,
-		protocol.MethodPortsList,
-		protocol.MethodPortsProbe,
-		protocol.MethodSubscribeEvents,
-		protocol.MethodSubscribeThread,
-		protocol.MethodSubscribeCommandOutput,
-		protocol.MethodSubscribeGit,
-		protocol.MethodSubscribeFS,
-		string(protocol.EventCLIUpdatesAvailable):
-		return true
-	default:
+	switch strings.TrimSpace(method) {
+	case MethodCrewPeer, MethodSubagentPeer,
+		protocol.MethodProjectCreate,
+		protocol.MethodProjectUpdate,
+		protocol.MethodProjectSetFolder,
+		protocol.MethodProjectDelete,
+		protocol.MethodProjectRestore,
+		protocol.MethodProjectClone,
+		protocol.MethodProjectSetupUpdate,
+		protocol.MethodProjectSetupRun,
+		protocol.MethodWorktreeEnsure,
+		protocol.MethodWorktreeArchive,
+		protocol.MethodWorktreeRestore,
+		protocol.MethodWorktreeDelete,
+		protocol.MethodWorktreeInstallRift,
+		protocol.MethodThreadCreate,
+		protocol.MethodThreadUpdate,
+		protocol.MethodThreadDelete,
+		protocol.MethodThreadArchive,
+		protocol.MethodThreadPin,
+		protocol.MethodThreadSettle,
+		protocol.MethodThreadFork,
+		protocol.MethodThreadCreateSide,
+		protocol.MethodThreadStop,
+		protocol.MethodThreadCompact,
+		protocol.MethodThreadAtLimitReset,
+		protocol.MethodThreadRegenerateTitle,
+		protocol.MethodThreadRollback,
+		protocol.MethodThreadRollbackUndo,
+		protocol.MethodThreadNotify,
+		protocol.MethodSubagentDraft,
+		protocol.MethodSubagentStart,
+		protocol.MethodSubagentMessage,
+		protocol.MethodSubagentStop,
+		protocol.MethodSubagentOpenPR,
+		protocol.MethodMessageSend,
+		protocol.MethodMessageSteer,
+		protocol.MethodMessageEdit,
+		protocol.MethodMessageRetry,
+		protocol.MethodMessageSwitchVer,
+		protocol.MethodMessageQueueCancel,
+		protocol.MethodMessageQueueNow,
+		protocol.MethodMessageQueueEdit,
+		protocol.MethodMessageInterruptSteer,
+		protocol.MethodReplyActionPress,
+		protocol.MethodRequestCreate,
+		protocol.MethodRequestResolve,
+		protocol.MethodRequestDismiss,
+		protocol.MethodCaptainCreate,
+		protocol.MethodCaptainUpdate,
+		protocol.MethodCaptainPromoteThread,
+		protocol.MethodCaptainDemote,
+		protocol.MethodCaptainCrewAdd,
+		protocol.MethodCaptainCrewRemove,
+		protocol.MethodCaptainCrewMove,
+		protocol.MethodCaptainCrewStart,
+		protocol.MethodProviderUpdateCLI,
+		protocol.MethodTerminalCreate,
+		protocol.MethodTerminalWrite,
+		protocol.MethodGitCheckout,
+		protocol.MethodGitCommit,
+		protocol.MethodGitCommitFiles,
+		protocol.MethodGitPush,
+		protocol.MethodGitRevert,
+		protocol.MethodFSWrite,
+		protocol.MethodFSDelete,
+		protocol.MethodFSMkdir,
+		protocol.MethodFSRename,
+		protocol.MethodPRAutopilotSet,
+		protocol.MethodPRAutopilotTrigger,
+		protocol.MethodPRCreate,
+		protocol.MethodPRPushCreate,
+		protocol.MethodPRDraft,
+		protocol.MethodDriveSyncMount,
+		protocol.MethodDriveVolumeCreate,
+		protocol.MethodDriveWrite,
+		protocol.MethodDriveDelete,
+		protocol.MethodDriveRestore,
+		protocol.MethodArtifactSave,
+		protocol.MethodArtifactDelete,
+		protocol.MethodArtifactAttachPR:
 		return false
+	default:
+		return true
 	}
 }
 
@@ -2034,7 +2043,7 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 	passive := IsPassiveRemoteMethod(method)
 	wakePolicy := wakeAllSandboxes
 	if passive {
-		wakePolicy = wakeManagedNonBoatSandboxes
+		wakePolicy = wakeNoSandboxes
 	}
 	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
 	if err != nil {
@@ -2060,7 +2069,7 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
 	wakePolicy := wakeAllSandboxes
 	if IsPassiveRemoteMethod(method) {
-		wakePolicy = wakeManagedNonBoatSandboxes
+		wakePolicy = wakeNoSandboxes
 	} else if m.cfg.EnterHost != nil {
 		leave, err := m.cfg.EnterHost(ctx, hostID, method)
 		if leave != nil {
@@ -2751,12 +2760,6 @@ func BoatNeedsWake(h protocol.Host) bool {
 	sb := h.Sandbox
 	return sb != nil && sb.ProviderID == protocol.SandboxProviderBoat &&
 		(isStoppedSandbox(h) || sb.NeedsBootstrap || sb.SandboxState == "stopping" || sb.SandboxState == "starting")
-}
-
-// PassiveReadAsleep keeps refreshes from starting an unmanaged sandbox.
-// A managed non-Boat sandbox can still wake for a read as before.
-func PassiveReadAsleep(h protocol.Host) bool {
-	return BoatNeedsWake(h) || isStoppedSandbox(h) && (h.Sandbox == nil || !h.Sandbox.Managed)
 }
 
 // NeedsWake reports whether a machine has to be woken or set up again before it

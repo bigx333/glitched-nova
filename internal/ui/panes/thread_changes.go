@@ -280,7 +280,7 @@ func (s *Changes) request(st *state.AppState, threadID string) changesRequest {
 
 // Load asks for the changes of Scope and TurnIdx.
 func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
-	if s.Loading.Peek() {
+	if s.Loading.Peek() || st.ThreadSandboxStatus(threadID).DeferReads {
 		return
 	}
 	s.Loading.Set(true)
@@ -296,7 +296,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		return hub.Call(ctx, protocol.MethodGitDiff, req.GitDiffParams, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)
-		asleep := st.ThreadBoatStatus(threadID).DeferReads
+		asleep := st.ThreadSandboxStatus(threadID).DeferReads
 		if now := s.request(st, threadID); now != req {
 			s.Loaded.Set(false)
 			// It is read again when its hub is back, or its machine awake.
@@ -308,8 +308,8 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		if err != nil {
 			if !asleep {
 				s.Loaded.Set(true)
+				s.Err.Set(err.Error())
 			}
-			s.Err.Set(err.Error())
 			return
 		}
 		s.Loaded.Set(true)
@@ -361,7 +361,7 @@ func (s *Changes) FollowUncommitted(st *state.AppState, run state.RunCall, threa
 		case now == was || now == s.counted || s.Scope != protocol.DiffScopeUncommitted:
 		case s.Loading.Peek():
 			s.outdated++ // The answer on its way can be from before the change.
-		case s.Loaded.Peek() && !st.ThreadBoatStatus(threadID).DeferReads:
+		case s.Loaded.Peek() && !st.ThreadSandboxStatus(threadID).DeferReads:
 			s.Load(st, run, threadID)
 		}
 	})
@@ -386,13 +386,34 @@ func (s *Changes) ShowsErrors() (gone func()) {
 	return func() { *n-- }
 }
 
-// fail tells once that a call failed: where the changes are on screen, or else
-// in a toast. why is what ActionErr says, told what the toast does.
-func (s *Changes) fail(tell func(kind state.ToastKind, title, body string), title, why, told string) {
-	s.ActionErr.Set(why)
-	if *s.onScreen == 0 {
-		tell(state.ToastError, title, told)
+// fail tells once, in the pane or in a toast. A commit can have succeeded
+// even when the push that followed it got no answer.
+func (s *Changes) fail(st *state.AppState, epoch uint64, err error, action, failed, committed string, read func()) {
+	kind, title, body := st.GitProblem(err, action, failed, func() {
+		if epoch == st.HubEpoch() {
+			read()
+		}
+	})
+	if committed != "" {
+		if kind == state.ToastWarning {
+			body = committed + ". " + body
+		} else {
+			body = committed + ", push failed: " + body
+			if epoch == st.HubEpoch() {
+				read() // The commit itself is known to have gone through.
+			}
+		}
 	}
+	s.ActionErr.Set(body)
+	if *s.onScreen == 0 && epoch == st.HubEpoch() {
+		st.PushToast(kind, title, body)
+	}
+}
+
+// reload also invalidates a diff already on its way from before the write.
+func (s *Changes) reload(st *state.AppState, run state.RunCall, threadID string) {
+	s.Outdate()
+	s.Load(st, run, threadID)
 }
 
 func (s *Changes) end() {
@@ -446,7 +467,12 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 	}, func(err error) {
 		s.end()
 		if err != nil {
-			s.fail(tell, "Commit failed", err.Error(), err.Error())
+			s.fail(st, epoch, err, "commit", "Commit failed", "", func() {
+				s.reload(st, run, threadID)
+				if s.Scope != protocol.DiffScopeUncommitted {
+					s.LoadCommitFiles(st, run, threadID)
+				}
+			})
 			return
 		}
 		s.CommitMsg.Set("")
@@ -457,21 +483,21 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 			if sha != "" {
 				what = "Committed " + sha
 			}
-			s.fail(tell, "Push failed", fmt.Sprintf("%s, push failed: %v", what, pushErr), pushErr.Error())
-		} else {
-			ok()
-			if res.Unsigned {
-				tell(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
-			}
-			title, body := "Committed", msg
-			if push {
-				title = "Committed & pushed"
-			}
-			if sha != "" {
-				body = sha + " — " + msg
-			}
-			tell(state.ToastSuccess, title, body)
+			s.fail(st, epoch, pushErr, "push", "Push failed", what, func() { s.reload(st, run, threadID) })
+			return
 		}
+		ok()
+		if res.Unsigned {
+			tell(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
+		}
+		title, body := "Committed", msg
+		if push {
+			title = "Committed & pushed"
+		}
+		if sha != "" {
+			body = sha + " — " + msg
+		}
+		tell(state.ToastSuccess, title, body)
 		if st.HubEpoch() == epoch {
 			s.Load(st, run, threadID)
 		} else {
@@ -501,7 +527,7 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 	}, func(err error) {
 		s.end()
 		if err != nil {
-			s.fail(tell, "Push failed", err.Error(), err.Error())
+			s.fail(st, epoch, err, "push", "Push failed", "", func() { s.reload(st, run, threadID) })
 			return
 		}
 		body := "Pushed current branch to origin"
@@ -647,7 +673,10 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 			s.Unsent.Set(unsent)
 		}
 		if err != nil {
-			s.fail(tell, "Create PR failed", err.Error(), err.Error())
+			s.fail(st, epoch, err, "pull request", "Create PR failed", "", func() {
+				s.reload(st, run, threadID)
+				st.RefreshRepoPulls(params)
+			})
 			return
 		}
 		s.PRTitle.Set("")

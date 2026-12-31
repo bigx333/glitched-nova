@@ -375,6 +375,7 @@ func (s *AppState) SetConnection(now ConnectionStatus) {
 	if now != ConnConnected || was == ConnConnected {
 		return
 	}
+	s.retryGitReads("")
 	s.outbox.links++
 	s.outbox.unlisted = true
 	s.tryAgain()

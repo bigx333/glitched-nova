@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/egoist/mygo/style"
@@ -15,7 +14,7 @@ import (
 
 // MachineStatusChip is how a chat shows the state of its machine, on the
 // desktop and on the phone, each with the chip of its own size.
-func MachineStatusChip(status state.BoatStatus) theme.ChipSpec {
+func MachineStatusChip(status state.MachineStatus) theme.ChipSpec {
 	return theme.ChipSpec{
 		Kind:  theme.ChipTonal,
 		Tone:  status.Tone,
@@ -24,75 +23,51 @@ func MachineStatusChip(status state.BoatStatus) theme.ChipSpec {
 	}
 }
 
-func boatStatusChip(key string, status state.BoatStatus) ui.Element {
+func machineStatusChip(key string, status state.MachineStatus) ui.Element {
 	return theme.Chip(MachineStatusChip(status)).Key(key).Tooltip(status.Detail)
-}
-
-// WakeBoatHost wakes hostID, or connects to it if it is awake, and says why if
-// that fails.
-func WakeBoatHost(st *state.AppState, hostID string) {
-	if st == nil || st.Backend == nil || hostID == "" || st.IsBoatWaking(hostID) {
-		return
-	}
-	st.SetBoatWaking(hostID, true)
-	epoch := st.HubEpoch()
-	call := state.PinCall(st.Backend)
-	var connected protocol.Host
-	runBackendWithTimeout(st, state.BoatWakeTimeout, func(ctx context.Context) error {
-		return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
-	}, func(err error) {
-		if st.HubEpoch() != epoch {
-			return
-		}
-		st.SetBoatWaking(hostID, false)
-		if err != nil {
-			st.PushToast(state.ToastError, "Could not connect to Boat machine", err.Error())
-			return
-		}
-		st.UpsertHost(connected)
-	})
 }
 
 // Keep the editor mounted while the remote daemon comes online. Opening a
 // sleeping thread is passive, so Wake also lets the user load history first.
-func renderBoatStatus(st *state.AppState, hostID string) {
-	ui.DynamicOn(func() state.BoatStatus {
+func renderMachineStatus(st *state.AppState, hostID string) {
+	ui.DynamicOn(func() state.MachineStatus {
 		st.Track(state.DomainData)
-		return st.BoatHostStatus(hostID)
-	}, func(status state.BoatStatus) {
+		return st.SandboxStatus(hostID)
+	}, func(status state.MachineStatus) {
 		if status.Label == "" {
 			return
 		}
-		boatStatusChip("boat-status-"+hostID, status)
-		if !status.CanWake && !status.CanConnect {
+		machineStatusChip("boat-status-"+hostID, status)
+		label := status.WakeLabel()
+		if label == "" {
 			return
 		}
-		label, tip := "Wake", "Wake to load history. Sending a message also wakes this machine."
+		tip := "Wake to load history. Sending a message also wakes this machine."
 		if status.CanConnect {
-			label, tip = "Connect", "Reconnect to Nova to load history."
+			tip = "Reconnect to Nova to load history."
 		}
 		theme.Button("boat-wake-"+hostID, theme.ButtonSpec{
 			Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: label, Tooltip: tip,
 		}).OnClick(func() {
-			WakeBoatHost(st, hostID)
+			st.WakeMachine(hostID)
 		})
 	})
 }
 
-// renderBoatHeaderStatus shows the live sandbox VM state beside the thread title
+// renderMachineHeaderStatus shows the live sandbox VM state beside the thread title
 // so sleeping, waking, and awake machines stay obvious even with messages loaded.
-func renderBoatHeaderStatus(st *state.AppState, threadID string) {
+func renderMachineHeaderStatus(st *state.AppState, threadID string) {
 	if st == nil {
 		return
 	}
-	ui.DynamicOn(func() state.BoatStatus {
+	ui.DynamicOn(func() state.MachineStatus {
 		st.Track(state.DomainThreads, state.DomainData)
 		return st.ThreadSandboxStatus(threadID)
-	}, func(status state.BoatStatus) {
+	}, func(status state.MachineStatus) {
 		if status.Label == "" {
 			return
 		}
-		boatStatusChip("chat-hdr-boat-"+threadID, status)
+		machineStatusChip("chat-hdr-boat-"+threadID, status)
 	})
 }
 
@@ -120,7 +95,7 @@ func historyAction(st *state.AppState, h *chat.History, key string, n chat.Notic
 	return func() {
 		theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: size, Label: label, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
 			if n.HostID != "" {
-				WakeBoatHost(st, n.HostID)
+				st.WakeMachine(n.HostID)
 			} else {
 				h.TryAgain()
 			}
