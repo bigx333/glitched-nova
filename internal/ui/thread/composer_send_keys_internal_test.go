@@ -104,3 +104,26 @@ func TestComposerEnterStartsANewLine(t *testing.T) {
 		}
 	}
 }
+
+func TestOtherSendShortcutLeavesTheUsersKeys(t *testing.T) {
+	st := state.NewAppState(nil)
+	bind := func(action, keys string) protocol.ShortcutBinding {
+		return protocol.ShortcutBinding{Action: action, Keys: keys}
+	}
+	for _, tc := range []struct {
+		name  string
+		saved []protocol.ShortcutBinding
+		want  bool
+	}{
+		{"by default", nil, true},
+		{"a window's key", []protocol.ShortcutBinding{bind("thread.new", "Cmd+Shift+Enter")}, false},
+		{"Send & Next", []protocol.ShortcutBinding{bind(state.ActionComposerSubmitAndNext, "Cmd+Shift+Enter")}, false},
+		{"on the key of Send & Next", []protocol.ShortcutBinding{bind(state.ActionComposerSubmitOther, "Cmd+Enter")}, false},
+		{"Allow, which has it only with a request", []protocol.ShortcutBinding{bind(state.ActionRequestAllow, "Cmd+Shift+Enter")}, true},
+	} {
+		st.Preferences.Shortcuts = tc.saved
+		if _, _, ok := otherSendShortcut(st); ok != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, ok, tc.want)
+		}
+	}
+}

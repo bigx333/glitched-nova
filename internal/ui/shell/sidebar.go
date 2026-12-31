@@ -175,6 +175,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "models", RowID: "default-model", Title: "Default model & effort", Keywords: "default provider model effort reasoning"},
 				{Group: "Personal", Section: "models", RowID: "compact-at", Title: "Auto-compaction thresholds", Keywords: "context tokens compact"},
 				{Group: "Personal", Section: "models", RowID: "busy-delivery", Title: "Messages sent while the agent is working (Steer / Queue)", Keywords: "steer queue busy running follow-up message interrupt send"},
+				{Group: "Personal", Section: "models", RowID: "enter-key", Title: "Enter in the message field (Sends / New line)", Keywords: "enter return shift send new line newline message keyboard"},
 			},
 		},
 		{

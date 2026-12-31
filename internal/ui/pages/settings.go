@@ -2255,7 +2255,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			}
 			return 0
 		})
-		settingRowItem("mod-enter-key", "Enter in the message field", "The other of the two is Shift+Enter.", "enter return shift send new line newline message keyboard", q, pal, func() {
+		settingRowItem("mod-enter-key", "Enter in the message field", "Shift+Enter does the other one.", "enter return shift send new line newline message keyboard", q, pal, func() {
 			setSegmented(enterSig, "Sends", "New line").
 				Key("set-enter-key").
 				Label("Enter in the message field").

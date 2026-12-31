@@ -88,10 +88,15 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 // order files were added, so attachments keep their batch order and only one
 // file's bytes are held in memory at once.
 func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
+	queueUpload(st, cs, queuedUpload{threadID: threadID, path: rawPath})
+}
+
+func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 	if cs == nil {
 		return
 	}
-	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath, hubEpoch: st.HubEpoch()})
+	up.hubEpoch = st.HubEpoch()
+	cs.uploadQueue = append(cs.uploadQueue, up)
 	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
@@ -112,6 +117,13 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	cs.uploadQueue = cs.uploadQueue[1:]
 	cs.uploadRunning = true
 	uploadLocalFile(st, cs, next.threadID, next.path, func() {
+		if next.text != "" && next.hubEpoch == st.HubEpoch() && !slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return a.Path == next.path }) {
+			draft := cs.Draft.Peek()
+			if draft != "" {
+				draft += "\n"
+			}
+			cs.Draft.Set(draft + next.text)
+		}
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
 	})
@@ -121,6 +133,7 @@ type queuedUpload struct {
 	threadID string
 	path     string
 	hubEpoch uint64
+	text     string // of a paste, which goes into the draft if the upload fails
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
@@ -144,9 +157,16 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 // pasteComposerImages attaches the images on the clipboard and reports whether
 // it took the paste.
 func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
+	if LongPaste(text) && st.PendingLaunch(threadID) != nil {
+		return false // The thread to attach it to is still to come, and the draft goes there.
+	}
 	files, took, err := PastedFiles(clip, text)
 	if err != nil && st != nil {
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
+	}
+	if took && len(files) == 1 && LongPaste(text) {
+		queueUpload(st, cs, queuedUpload{threadID: threadID, path: files[0], text: text})
+		return true
 	}
 	attachLocalFiles(st, cs, threadID, files)
 	return took
@@ -201,6 +221,9 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...
 // pastedTextFileBytes is from where a pasted text is attached as a file
 // instead of filling the message field.
 const pastedTextFileBytes = 32 << 10
+
+// LongPaste reports whether PastedFiles makes a file of text.
+func LongPaste(text string) bool { return len(text) >= pastedTextFileBytes }
 
 func savePasted(name string, data []byte, keep []string) (string, error) {
 	dir := pastedImagesDir()

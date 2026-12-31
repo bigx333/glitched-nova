@@ -1670,7 +1670,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
-				if otherMods, otherKey, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther); ok && key == otherKey && mods == otherMods && !(hasNext && key == nextKey && mods == nextMods) {
+				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
+				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
+					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
 					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
 					switch {
 					case doc.Composing():
@@ -1688,9 +1691,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
-				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
-				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
 				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true
@@ -1922,19 +1922,28 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						}
 						return runningFn() && hasContentFn() && composerCanSteer(st, cs, opts.ThreadID)
 					}, func() {
-						ui.DynamicOn(func() string {
+						type other struct {
+							delivery string
+							mods     ui.Modifiers
+							key      ui.Key
+							hasKey   bool
+						}
+						ui.DynamicOn(func() other {
 							st.Track(state.DomainData)
+							o := other{delivery: "steer"}
 							if busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-								return "queue"
+								o.delivery = "queue"
 							}
-							return "steer"
-						}, func(delivery string) {
+							o.mods, o.key, o.hasKey = otherSendShortcut(st)
+							return o
+						}, func(o other) {
+							delivery := o.delivery
 							label, tip := "Queue", "Queue: send after this turn"
 							if delivery == "steer" {
 								label, tip = "Steer", "Steer: send into the current turn"
 							}
-							if mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther); ok {
-								tip += " (" + state.FormatShortcut(mods, key) + ")"
+							if o.hasKey {
+								tip += " (" + state.FormatShortcut(o.mods, o.key) + ")"
 							}
 							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
 								Style(style.Width(theme.SizeDefault.Height()), style.Padding(0), style.Radius(theme.PillRadius)).
@@ -2182,6 +2191,30 @@ func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOption
 		return "queue"
 	}
 	return "steer"
+}
+
+// otherSendShortcut is the key that sends by otherDeliveryFor, unless the user
+// gave it to something else. Allowing a request comes before it only while one
+// is shown.
+func otherSendShortcut(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
+	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther)
+	if !ok {
+		return 0, 0, false
+	}
+	if m, k, set := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext); set && m == mods && k == key {
+		return 0, 0, false
+	}
+	if st != nil {
+		for _, sc := range st.Preferences.Shortcuts {
+			if sc.Action == state.ActionComposerSubmitOther || sc.Action == state.ActionRequestAllow {
+				continue
+			}
+			if m, k, set := state.ParseShortcut(sc.Keys); set && m == mods && k == key {
+				return 0, 0, false
+			}
+		}
+	}
+	return mods, key, true
 }
 
 func composerSendTooltip(st *state.AppState, submitLabel string) string {

@@ -71,7 +71,7 @@ func MessagePreview(text string, atts []protocol.Attachment) string {
 // PastedFiles returns the files to attach for a paste of clip into a message:
 // files copied in Finder when at least one is an image, or image data when no
 // text is pasted alongside it (so spreadsheet cells, which carry both, still
-// paste as text). took says that text isn't to be pasted. keep are images from
+// paste as text), or a file of a LongPaste. took says that text isn't to be pasted. keep are images from
 // before that are still needed: others are deleted after a day.
 func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []string, took bool, err error) {
 	if files, err := clip.Files(); err == nil {
@@ -82,7 +82,7 @@ func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []strin
 			return files, clipboardTextIsFileNames(text, files), nil
 		}
 	}
-	if len(text) >= pastedTextFileBytes {
+	if LongPaste(text) {
 		path, err := savePasted("pasted-text-*.txt", []byte(text), keep)
 		if err != nil {
 			return nil, false, err // The field takes it.

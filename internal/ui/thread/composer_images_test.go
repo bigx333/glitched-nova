@@ -2,6 +2,7 @@ package thread_test
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -179,6 +180,42 @@ func TestComposerPastedLongTextIsAttached(t *testing.T) {
 	if info, _ := tt.AccessNamed(field); info.Value != "" {
 		t.Errorf("%d bytes are in the field too", len(info.Value))
 	}
+}
+
+func TestComposerPastedLongTextIsNotLost(t *testing.T) {
+	const field = "Ask anything, / for commands, @ for context"
+	text := strings.Repeat("0123456789\n", 4000) + "end"
+	paste := func(t *testing.T, tt *ui.Tester) {
+		if err := tt.Click(field); err != nil {
+			t.Fatal(err)
+		}
+		tt.SetClipboard(text)
+		tt.Key(ui.Cmd, ui.KeyV)
+		tt.Frame()
+	}
+	t.Run("the upload fails", func(t *testing.T) {
+		_, ub, tt, _ := imageComposerFixture(t, true)
+		ub.uploadErr = errors.New("no hub")
+		paste(t, tt)
+		if err := tt.Click("Send"); err != nil {
+			t.Fatal(err)
+		}
+		if len(ub.sentMessages) != 1 || ub.sentMessages[0].Text != text {
+			t.Errorf("the text isn't sent in full: %d messages", len(ub.sentMessages))
+		}
+	})
+	t.Run("the thread is being made", func(t *testing.T) {
+		st, ub, tt, _ := imageComposerFixture(t, true)
+		if err := tt.Click(field); err != nil {
+			t.Fatal(err)
+		}
+		st.PendingLaunches["th-img-1"] = &state.PendingLaunch{}
+		tt.SetClipboard(text)
+		tt.Key(ui.Cmd, ui.KeyV)
+		if len(ub.uploads) != 0 {
+			t.Errorf("%d uploads to a thread that isn't there", len(ub.uploads))
+		}
+	})
 }
 
 func TestComposerPastedImageUploadsAndAttaches(t *testing.T) {
