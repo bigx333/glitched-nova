@@ -438,18 +438,40 @@ func TestCommitFilesKeepsOneStagedBelow(t *testing.T) {
 // A commit that is taken back, or is on another branch than it was meant for, isn't
 // reported as made: what follows would push something else.
 func TestCommitFilesSaysWhereTheCommitIs(t *testing.T) {
-	for hook, tc := range map[string]struct{ script, want, left string }{
-		"post-commit": {"git reset -q --soft HEAD^", "was taken back", " M a.txt"},
-		"pre-commit":  {"git branch other; git symbolic-ref HEAD refs/heads/other", "on other", ""},
+	for _, tc := range []struct{ hook, script, want, left string }{
+		{"post-commit", "git reset -q --soft HEAD^", "HEAD was moved", " M a.txt"},
+		// Another commit in its place, whose files aren't staged for the user.
+		{"post-commit", "git reset -q --soft $(git commit-tree -p HEAD^ -m other $(git rev-parse HEAD^{tree}:sub))", "HEAD was moved", "-"},
+		{"pre-commit", "git branch other; git symbolic-ref HEAD refs/heads/other", "on other", ""},
 	} {
-		r, dir := commitRepo(t, "a.txt")
+		hook := tc.hook
+		r, dir := commitRepo(t, "a.txt", "sub/a")
+		index := gitIn(t, dir, "ls-files", "-s")
 		writeIn(t, dir, "a.txt", "changed")
 		testscript.Write(t, filepath.Join(dir, ".git/hooks", hook), "#!/bin/sh\n"+tc.script+"\n")
 		if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v", hook, err)
 		}
-		if left := gitIn(t, dir, "status", "--porcelain"); left != strings.TrimSpace(tc.left) {
+		if now := gitIn(t, dir, "ls-files", "-s"); hook == "post-commit" && now != index {
+			t.Errorf("%s: the index was\n%s\nis\n%s", hook, index, now)
+		}
+		if left := oneLine(gitIn(t, dir, "status", "--porcelain")); tc.left != "-" && left != strings.TrimSpace(tc.left) {
 			t.Errorf("%s: left %q", hook, left)
 		}
+	}
+}
+
+// A staged deletion isn't in the way of what a hook puts in its place.
+func TestCommitFilesPastAStagedDeletion(t *testing.T) {
+	r, dir := commitRepo(t, "a.txt", "path/child")
+	gitIn(t, dir, "rm", "-q", "path/child")
+	writeIn(t, dir, "path", "x")
+	writeIn(t, dir, "a.txt", "changed")
+	testscript.Write(t, filepath.Join(dir, ".git/hooks/pre-commit"), "#!/bin/sh\ngit add -A\n")
+	if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if left := gitIn(t, dir, "status", "--porcelain"); left != "" {
+		t.Errorf("committed %s, left %q", committed(t, dir), left)
 	}
 }

@@ -77,13 +77,12 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 		if err != nil {
 			return err
 		}
-		var staged []string // and not chosen
+		staged := make(map[string]bool) // and not chosen, with whether it is there
 		for _, c := range others {
 			if chosen[c.name] {
 				continue
 			}
-			staged = append(staged, c.name)
-			if c.mode == "000000" {
+			if staged[c.name] = c.mode != "000000"; !staged[c.name] {
 				continue
 			}
 			// The index can't have a file and one below it, so the staged one would be lost.
@@ -108,8 +107,11 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 			}
 			return errors.New("nothing was committed: another commit was made at the same time. Try again")
 		}
-		if sha == head {
-			return errors.New("the commit was taken back at the same time. Nothing is committed now")
+		if sha != made {
+			// A hook commits from this index. If HEAD has something else, it isn't for the user's.
+			if moved, err := r.changesOf(ctx, top, own, "diff-index", "--cached", "HEAD"); err != nil || len(moved) > 0 {
+				return errors.Join(fmt.Errorf("the files were committed as %s, but HEAD was moved at the same time. Look at the history first", made), err)
+			}
 		}
 		now, _ := r.RunText(ctx, top, PriorityInteractive, nil, "symbolic-ref", "-q", "HEAD")
 		var elsewhere error
@@ -230,14 +232,18 @@ func (r *Runner) changesOf(ctx context.Context, top string, env map[string]strin
 
 // takeCommitted makes the files that a commit changed those of the index of env, but
 // not those of except, nor what would push one of them out.
-func (r *Runner) takeCommitted(ctx context.Context, top string, env map[string]string, from, sha string, except []string) error {
+func (r *Runner) takeCommitted(ctx context.Context, top string, env map[string]string, from, sha string, except map[string]bool) error {
 	changes, err := r.changesOf(ctx, top, nil, "diff-tree", from, sha)
 	if err != nil {
 		return err
 	}
 	var gone, info strings.Builder
 	for _, c := range changes {
-		if slices.ContainsFunc(except, func(o string) bool { return o == c.name || oneBelowOther(o, c.name) }) {
+		_, skip := except[c.name]
+		for name, there := range except {
+			skip = skip || there && oneBelowOther(name, c.name)
+		}
+		if skip {
 			continue
 		}
 		at := &info
