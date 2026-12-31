@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -77,6 +78,10 @@ func (s *Shell) files() *ui.Signal[[]DraftFile] {
 	return s.draftFiles
 }
 
+// fileGone is for a file that the system, or an update of the app, removed with
+// the app's temporary files before it was uploaded.
+const fileGone = "The phone no longer has it. Remove it and attach it again."
+
 // DraftFiles are the files picked for the next message of each chat, to keep while the
 // system has the app closed.
 func (s *Shell) DraftFiles() []DraftFile { return s.files().Peek() }
@@ -88,7 +93,7 @@ func (s *Shell) RestoreDraftFiles(files []DraftFile) {
 		s.draftFileKey++
 		files[i].key = s.draftFileKey
 		files[i].Chat = cmp.Or(files[i].Chat, s.DraftChat)
-		if files[i].waiting() {
+		if files[i].waiting() { // without a reason yet
 			files[i].Err = "The upload was interrupted."
 		}
 	}
@@ -289,6 +294,9 @@ func (s *Shell) uploadNext(st *state.AppState) {
 			f.uploading = false
 			if err != nil {
 				f.Err = err.Error()
+				if errors.Is(err, fs.ErrNotExist) {
+					f.Err = fileGone
+				}
 				if noAnswer := (*url.Error)(nil); errors.As(err, &noAnswer) {
 					f.Err = "the hub can't be reached: " + noAnswer.Err.Error()
 				}
