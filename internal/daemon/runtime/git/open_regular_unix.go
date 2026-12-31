@@ -5,7 +5,14 @@ package git
 import (
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
+
+// linkInto gives the file from a second name in an opened folder.
+func linkInto(from string, dir *os.File, name string) error {
+	return unix.Linkat(unix.AT_FDCWD, from, int(dir.Fd()), name, 0)
+}
 
 func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)

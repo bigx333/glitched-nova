@@ -532,6 +532,9 @@ func TestRollbackLeavesWhoMayReadAFile(t *testing.T) {
 	if err := os.Chmod(filepath.Join(rig.top, ".git", "index"), want); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := rig.m.Rollback(context.Background(), RollbackParams{RollbackTarget: rig.target, State: "another"}); !errors.Is(err, ErrRollbackChanged) || mode(".git/index") != want {
+		t.Errorf("it says %v, and the index is %v", err, mode(".git/index"))
+	}
 	u := rig.rollback(p.State)
 	if mode(".git/index") != want {
 		t.Errorf("the index is %v", mode(".git/index"))
@@ -630,6 +633,10 @@ func TestRollbackShowsAStagedSubmodule(t *testing.T) {
 	if err := rig.undo(rig.rollback(p.State).ID); err != nil || rig.all() != before {
 		t.Errorf("undo: %v", err)
 	}
+	rig.git("commit", "-qm", "newer sub")
+	if p = rig.preview(); len(p.Files) != 2 || p.Files[1] != (protocol.RollbackFile{Path: "sub", Action: protocol.RollbackUnstages}) {
+		t.Errorf("once it is committed, the preview has %+v", p.Files)
+	}
 }
 
 // Such a rollback has no copy to go back to, so it must be possible to end it.
@@ -658,6 +665,17 @@ func TestRollbackRefusesNamesItCantKeep(t *testing.T) {
 	before := rig.all()
 	if _, err := rig.m.Rollback(context.Background(), RollbackParams{RollbackTarget: rig.target}); err == nil || !strings.Contains(err.Error(), "UTF-8") || rig.all() != before {
 		t.Errorf("it says %v", err)
+	}
+
+	rig = newRollbackRig(t)
+	if err := os.Symlink("\xff", filepath.Join(rig.top, "link")); err != nil {
+		t.Fatal(err)
+	}
+	rig.checkpoint()
+	os.Remove(filepath.Join(rig.top, "link"))
+	before = rig.all()
+	if _, err := rig.m.Rollback(context.Background(), RollbackParams{RollbackTarget: rig.target}); err == nil || !strings.Contains(err.Error(), "UTF-8") || rig.all() != before {
+		t.Errorf("with the link in the checkpoint it says %v", err)
 	}
 }
 

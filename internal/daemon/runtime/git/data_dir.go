@@ -313,6 +313,9 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 		if err := os.WriteFile(own, data, was.Mode().Perm()); err != nil {
 			return err
 		}
+		if err := os.Chmod(own, was.Mode().Perm()); err != nil { // Also what the umask takes.
+			return err
+		}
 		// git takes files that are older than the index for unchanged.
 		if err := os.Chtimes(own, was.ModTime(), was.ModTime()); err != nil {
 			return err
