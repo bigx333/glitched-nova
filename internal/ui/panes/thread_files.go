@@ -229,8 +229,18 @@ func IsMarkdownFile(path string) bool { return isMarkdownPath(path) }
 func IsMermaidFile(path string) bool  { return isMermaidPath(path) }
 func IsTableFile(path string) bool    { return isCSVPath(path) }
 
-// CompareEntries puts folders before files, and each by name.
+// novaFolder is where Nova keeps things of its own in a thread's folder.
+const novaFolder = ".nova"
+
+// CompareEntries puts folders before files, and each by name. Nova's own folder
+// comes last.
 func CompareEntries(a, b protocol.FileEntry) int {
+	if aNova, bNova := a.IsDir && a.Name == novaFolder, b.IsDir && b.Name == novaFolder; aNova != bNova {
+		if aNova {
+			return 1
+		}
+		return -1
+	}
 	if a.IsDir != b.IsDir {
 		if a.IsDir {
 			return -1
