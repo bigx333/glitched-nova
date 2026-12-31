@@ -48,9 +48,8 @@ func TestRunningAccessWaitsForConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		answer error
-		want   protocol.PermissionMode
 	}{
-		{"confirmed", nil, ask}, {"refused", provider.ErrUnsupported, full},
+		{"confirmed", nil}, {"refused", provider.ErrUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -66,7 +65,7 @@ func TestRunningAccessWaitsForConfirmation(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode})
-				if err == nil && (got.PermissionMode != ask || got.LivePermissionMode != tc.want) {
+				if err == nil && (got.PermissionMode != ask || (got.LivePermissionMode == ask) != (tc.answer == nil)) {
 					t.Errorf("update: stored %q, live %q", got.PermissionMode, got.LivePermissionMode)
 				}
 				done <- err
@@ -89,19 +88,25 @@ func TestRunningAccessWaitsForConfirmation(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
+			if tc.answer != nil {
+				waitFor(t, func() bool {
+					got, err := app.ThreadGet(ctx, th.ID)
+					return err == nil && got.ActiveRunID == "" && got.PermissionMode == ask && got.LivePermissionMode == ""
+				}, "a refused reduction left the agent working")
+				return
+			}
 			list, err := app.ThreadList(ctx, protocol.ThreadListParams{})
-			if err != nil || len(list.Threads) != 1 || list.Threads[0].LivePermissionMode != tc.want {
+			if err != nil || len(list.Threads) != 1 || list.Threads[0].LivePermissionMode != ask {
 				t.Fatalf("list: %+v, %v", list, err)
 			}
 			r, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "follow up"})
-			if err != nil || (r.Queued != nil) != (tc.want == full) {
+			if err != nil || r.Queued != nil {
 				t.Fatalf("steer %+v, %v", r, err)
 			}
-			if tc.want == ask {
-				waitFor(t, func() bool { return len(a.Sessions()[0].RecordedSteers()) == 1 }, "confirmed session didn't get the steer")
-			}
+
+			waitFor(t, func() bool { return len(a.Sessions()[0].RecordedSteers()) == 1 }, "confirmed session didn't get the steer")
 			up := full
-			if got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &up}); err != nil || got.LivePermissionMode != tc.want || len(a.asked) != 0 {
+			if got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &up}); err != nil || got.LivePermissionMode != ask || len(a.asked) != 0 {
 				t.Fatalf("raise: %+v, %v", got, err)
 			}
 
@@ -229,4 +234,39 @@ func TestStopDuringMessageAccessChange(t *testing.T) {
 	if len(a.Sessions()) != 1 || len(a.Sessions()[0].SentTurns()) != 1 || len(a.Sessions()[0].RecordedSteers()) != 0 {
 		t.Fatal("message reached agent despite Stop")
 	}
+}
+
+func TestMessageAccessWaitPreservesNewerChoice(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	srv := startTestServer(t, a)
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess, InitialPrompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "turn didn't start")
+	done := make(chan error, 1)
+	go func() {
+		_, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+		done <- err
+	}()
+	select {
+	case <-a.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no mode request")
+	}
+	newer := protocol.PermissionAutoEdit
+	if _, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &newer}); err != nil {
+		t.Fatal(err)
+	}
+	a.reply <- nil
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.ThreadGet(ctx, th.ID)
+	if err != nil || got.PermissionMode != newer || got.LivePermissionMode != protocol.PermissionPlan {
+		t.Fatalf("stored %q, live %q, err %v", got.PermissionMode, got.LivePermissionMode, err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()[0].RecordedSteers()) == 1 }, "message was not steered under Plan")
 }

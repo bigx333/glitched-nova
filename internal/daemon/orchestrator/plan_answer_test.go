@@ -273,11 +273,8 @@ func TestAYesThatDoesNotArriveKeepsPlanMode(t *testing.T) {
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the thread has %s", now.PermissionMode)
 	}
-	as.mu.Lock()
-	mode := as.access.State().Limit
-	as.mu.Unlock()
-	if mode != protocol.PermissionPlan {
-		t.Errorf("the agent has %s", mode)
+	if !as.access.State().Stopping || !as.ctrl.StopRequested() {
+		t.Error("the undelivered plan left the session usable")
 	}
 }
 
@@ -605,8 +602,7 @@ func TestAPickedAccessThatTheAgentCannotHaveIsRefused(t *testing.T) {
 	}
 }
 
-// An agent that fails to take the answer has no more access than before, and the
-// plan says why it wasn't begun.
+// A refused switch leaves no process waiting on the answered card.
 func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	ctx := t.Context()
 	eng, st, mock := newMockEngine(t, planTurn())
@@ -623,8 +619,8 @@ func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan || now.AccessAfterPlan != protocol.PermissionSupervised {
 		t.Errorf("the thread has %q, then %q", now.PermissionMode, now.AccessAfterPlan)
 	}
-	if as := eng.liveSession(th.ID); as == nil || as.access.State().Limit != protocol.PermissionPlan {
-		t.Error("the agent's session left plan mode")
+	if eng.liveSession(th.ID) != nil {
+		t.Error("the agent is still waiting for its plan answer")
 	}
 	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: refusal.Error()}) {
 		t.Errorf("the chat keeps %+v", got)

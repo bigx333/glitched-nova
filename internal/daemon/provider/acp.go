@@ -1012,6 +1012,9 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 	if ctrl == nil {
 		ctrl = NewTurnControl(ctx)
 	}
+	if req.Access == nil && req.PermissionMode != "" {
+		req.Access = NewSessionAccess(req.PermissionMode, ctrl)
+	}
 	ctrl.SetKillGrace(a.killGrace())
 
 	args := make([]string, 0, len(a.cfg.BaseArgs)+len(a.cfg.FullAccessArgs)+len(a.cfg.ExtraArgs)+len(req.ExtraArgs))
@@ -1153,6 +1156,7 @@ type acpSession struct {
 	modesState        *acpModesState
 	currentModel      string
 	currentModeID     string
+	modeChecked       bool
 	switchingMode     bool
 	modeDuringSwitch  string
 	autoApprovalOff   bool
@@ -1233,7 +1237,7 @@ func (s *acpSession) writeFrame(v any) error {
 	defer s.writeMu.Unlock()
 
 	s.stateMu.Lock()
-	closed := s.closed
+	closed := s.closed || s.req.Access.State().Stopping
 	s.stateMu.Unlock()
 	if closed {
 		return ErrSessionClosed
@@ -1260,8 +1264,16 @@ func (s *acpSession) callChecked(ctx context.Context, method string, params any,
 
 	s.rpcMu.Lock()
 	s.pendingRPC[id] = func(reply acpRPCResponse) {
-		if reply.Err == nil && check != nil && ctx.Err() == nil {
-			reply.Err = check(reply.Result)
+		if check != nil {
+			if reply.Err == nil {
+				reply.Err = ctx.Err()
+			}
+			if reply.Err == nil {
+				reply.Err = check(reply.Result)
+			}
+			if reply.Err != nil {
+				s.req.Access.stop()
+			}
 		}
 		ch <- reply
 	}
@@ -1275,7 +1287,7 @@ func (s *acpSession) callChecked(ctx context.Context, method string, params any,
 	if params != nil {
 		frame["params"] = params
 	}
-	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeFrame(frame) }); err != nil {
+	if err := s.req.Access.write(ctx, s.stdin, func() error { return s.writeFrame(frame) }); err != nil {
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
@@ -1451,7 +1463,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	}
 	// Check last: changing another option may also change the mode.
 	if mode := s.req.PermissionMode; mode != "" {
-		if err := s.applyPermissionMode(ctx, mode, false); err != nil && mode != protocol.PermissionFullAccess {
+		if err := s.applyPermissionMode(ctx, mode, false); err != nil {
 			return fmt.Errorf("ACP did not confirm %s access: %w", mode, err)
 		}
 	}
@@ -1568,7 +1580,11 @@ func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.Permissi
 	s.stateMu.Lock()
 	s.autoApprovalOff = true
 	s.stateMu.Unlock()
-	return s.applyPermissionMode(ctx, mode, true)
+	err := s.applyPermissionMode(ctx, mode, true)
+	if err != nil {
+		s.req.Access.stop()
+	}
+	return err
 }
 
 func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.PermissionMode, live bool) (err error) {
@@ -1605,12 +1621,13 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		if !s.switchingMode || s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
 			return ErrUnsupported
 		}
+		s.modeChecked = true
 		s.switchingMode, s.currentModeID = false, want
 		if live {
 			s.cards.revision++
 		}
 		if s.req.Access == nil {
-			s.req.Access = NewSessionAccess(mode)
+			s.req.Access = NewSessionAccess(mode, s.ctrl)
 		} else if s.req.Access.Report(mode).Stopping {
 			return ErrUnsupported
 		}
@@ -1682,6 +1699,12 @@ func (s *acpSession) observeMode(id string) {
 	s.stateMu.Lock()
 	previous := s.currentModeID
 	s.currentModeID = id
+	if !s.modeChecked {
+		// The agent can announce its default during session/new. Its
+		// limit starts at the startup check, before the first prompt.
+		s.stateMu.Unlock()
+		return
+	}
 	if s.switchingMode {
 		s.modeDuringSwitch = id
 	}
@@ -1715,11 +1738,8 @@ func (s *acpSession) observeMode(id string) {
 		s.stateMu.Unlock()
 		return
 	}
-	state := s.req.Access.Report(mode)
 	s.stateMu.Unlock()
-	if state.Stopping {
-		s.ctrl.Cancel()
-	}
+	s.req.Access.Report(mode)
 	s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
 }
 

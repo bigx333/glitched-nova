@@ -90,7 +90,7 @@ func (e *Engine) lowerSessionAccess(ctx context.Context, as *activeSession, th p
 	as.lowerCancel = cancel
 	as.mu.Unlock()
 	defer cancel()
-	_ = agent.LowerPermission(ctx, mode)
+	as.access.Lower(ctx, agent, mode)
 	as.mu.Lock()
 	as.lowerCancel = nil
 	as.mu.Unlock()

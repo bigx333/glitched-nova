@@ -948,6 +948,9 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if ctrl == nil {
 		ctrl = NewTurnControl(ctx)
 	}
+	if req.Access == nil && req.PermissionMode != "" {
+		req.Access = NewSessionAccess(req.PermissionMode, ctrl)
+	}
 
 	settingsFile, started := "", false
 	if hubRules && !req.OneQuestion {
@@ -1381,7 +1384,7 @@ func (s *claudeSession) writeJSON(v any) error {
 
 func (s *claudeSession) writeJSONLocked(v any) error {
 	s.stateMu.Lock()
-	closed := s.closed
+	closed := s.closed || s.req.Access.State().Stopping
 	s.stateMu.Unlock()
 	if closed {
 		return ErrSessionClosed
@@ -1786,7 +1789,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeJSON(frame) }); err != nil {
+	if err := s.req.Access.write(ctx, s.stdin, func() error { return s.writeJSON(frame) }); err != nil {
 		if switchMode {
 			return ErrPlanAccess // Its mode has changed already.
 		}
@@ -2364,6 +2367,9 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 		if ok {
 			if waiter.check != nil {
 				envelope.Response.err = waiter.check(envelope.Response)
+				if envelope.Response.err != nil {
+					s.req.Access.stop()
+				}
 			}
 			waiter.ch <- envelope.Response
 			return
@@ -2442,7 +2448,6 @@ func (s *claudeSession) checkReportedMode(id string) {
 	}
 	state := s.req.Access.State()
 	if !state.Stopping && state.Limit.AllowsLess(mode) && s.req.Access.Report(mode).Stopping {
-		s.ctrl.Cancel()
 		s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
 	}
 }
@@ -4242,15 +4247,12 @@ func (s *claudeSession) setMode(ctx context.Context, access protocol.PermissionM
 		if ctx.Err() != nil {
 			return ErrPlanAccess
 		}
-		if reply.Subtype == "error" {
-			return ErrUnsupported // A clear refusal.
-		}
 		// The switch can't revoke already granted session rules.
 		if len(s.allowedTools) > 0 && mode != claudeFullAccess {
 			return ErrPlanAccess
 		}
 		var got struct{ Mode string }
-		if reply.Subtype != "success" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
+		if reply.Subtype != "success" || reply.Error != "" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
 			return ErrPlanAccess
 		}
 		if s.req.Access != nil && s.req.Access.Report(access).Stopping {
@@ -4259,13 +4261,11 @@ func (s *claudeSession) setMode(ctx context.Context, access protocol.PermissionM
 		s.grantedMode, s.wantsFull = "", false
 		return nil
 	})
-	if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrPlanAccess) {
-		s.stateMu.Lock()
-		s.cards.revision++ // Also close older grants if there was no reply.
-		s.stateMu.Unlock()
+	if err != nil {
+		s.req.Access.stop()
 		return ErrPlanAccess
 	}
-	return err
+	return nil
 }
 
 func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error {
@@ -4314,7 +4314,7 @@ func (s *claudeSession) controlRequest(ctx context.Context, id string, request a
 		delete(s.controlWaiters, id)
 		s.stateMu.Unlock()
 	}()
-	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeJSON(request) }); err != nil {
+	if err := s.req.Access.write(ctx, s.stdin, func() error { return s.writeJSON(request) }); err != nil {
 		return claudeControlReply{}, err
 	}
 	select {

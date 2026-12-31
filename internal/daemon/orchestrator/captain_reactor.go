@@ -663,7 +663,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		StartedBy:  starterOf(ctx, notification),
 	}
 
-	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode))
+	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,

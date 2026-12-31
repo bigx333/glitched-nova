@@ -35,7 +35,7 @@ func TestClaudeLiveAccess(t *testing.T) {
 		{"error", "default", false}, {"", "default", false},
 	} {
 		t.Run(tt.subtype+"/"+tt.mode, func(t *testing.T) {
-			s := &claudeSession{req: SessionRequest{Access: NewSessionAccess(protocol.PermissionFullAccess)}, events: make(chan AgentEvent, 2), pendingRequests: map[string]*claudePendingRequest{}}
+			s := &claudeSession{req: SessionRequest{Access: NewSessionAccess(protocol.PermissionFullAccess, nil)}, events: make(chan AgentEvent, 2), pendingRequests: map[string]*claudePendingRequest{}}
 			s.stdin = accessWire(func(b []byte) {
 				var msg struct {
 					ID      string `json:"request_id"`
@@ -209,8 +209,9 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 		{"missing", `"result":null`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &acpSession{ctrl: NewTurnControl(t.Context()), adapter: NewACPAdapter(ACPConfig{}),
-				req: SessionRequest{PermissionMode: protocol.PermissionPlan}, pendingRPC: map[int64]func(acpRPCResponse){}, events: make(chan AgentEvent, 3)}
+			ctrl := NewTurnControl(t.Context())
+			s := &acpSession{ctrl: ctrl, adapter: NewACPAdapter(ACPConfig{}),
+				req: SessionRequest{PermissionMode: protocol.PermissionPlan, Access: NewSessionAccess(protocol.PermissionPlan, ctrl)}, pendingRPC: map[int64]func(acpRPCResponse){}, events: make(chan AgentEvent, 3)}
 			s.stdin = accessWire(func(b []byte) {
 				var msg struct {
 					ID     int
@@ -225,6 +226,11 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 				case "initialize":
 					response = `"result":{}`
 				case "session/new":
+					// The default is reported before the startup mode check.
+					s.observeMode("yolo")
+					if s.ctrl.StopRequested() {
+						t.Fatal("the startup default was treated as a breach")
+					}
 					response = `"result":{"sessionId":"s","modes":{"currentModeId":"yolo","availableModes":[{"id":"safe","name":"Read-only mode"},{"id":"yolo"}]}}`
 				case "session/set_mode":
 					if msg.Params.ModeID != "safe" {
@@ -261,7 +267,8 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 }
 
 func TestACPLiveConfigModeChangesReachTheEngine(t *testing.T) {
-	s := &acpSession{ctrl: NewTurnControl(t.Context()), req: SessionRequest{Access: NewSessionAccess(protocol.PermissionSupervised)}, events: make(chan AgentEvent, 2)}
+	ctrl := NewTurnControl(t.Context())
+	s := &acpSession{ctrl: ctrl, modeChecked: true, req: SessionRequest{Access: NewSessionAccess(protocol.PermissionSupervised, ctrl)}, events: make(chan AgentEvent, 2)}
 	for _, mode := range []string{"plan", "default"} {
 		s.handleNotification("session/update", []byte(fmt.Sprintf(`{"update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","currentValue":%q}]}}`, mode)), nil)
 	}
@@ -285,7 +292,7 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 		{"granted before", map[string]any{"decision": "always"}, false, true, "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &acpSession{providerSessionID: "s", req: SessionRequest{PermissionMode: protocol.PermissionAutoEdit, Access: NewSessionAccess(protocol.PermissionAutoEdit)}, currentModeID: "edit",
+			s := &acpSession{providerSessionID: "s", req: SessionRequest{PermissionMode: protocol.PermissionAutoEdit, Access: NewSessionAccess(protocol.PermissionAutoEdit, nil)}, currentModeID: "edit",
 				events: make(chan AgentEvent, 2), pendingRPC: map[int64]func(acpRPCResponse){}, serverRequests: map[string]*acpPendingRequest{}}
 			if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"ask"}]}`), &s.modesState); err != nil {
 				t.Fatal(err)
@@ -340,7 +347,7 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 }
 
 func TestACPAutomaticApprovalRecordsSessionExemptions(t *testing.T) {
-	s := &acpSession{req: SessionRequest{PermissionMode: protocol.PermissionFullAccess, Access: NewSessionAccess(protocol.PermissionFullAccess)}, events: make(chan AgentEvent, 1)}
+	s := &acpSession{modeChecked: true, req: SessionRequest{PermissionMode: protocol.PermissionFullAccess, Access: NewSessionAccess(protocol.PermissionFullAccess, nil)}, events: make(chan AgentEvent, 1)}
 	s.stdin = accessWire(func(b []byte) {
 		var msg struct {
 			Result struct{ Outcome struct{ OptionID string } }
@@ -456,8 +463,9 @@ func TestACPAllowOnceCannotGrantTheSession(t *testing.T) {
 }
 
 func TestACPBreachBeforeEngineReadsTheConfirmation(t *testing.T) {
-	access := NewSessionAccess(protocol.PermissionFullAccess)
-	s := &acpSession{ctrl: NewTurnControl(t.Context()), req: SessionRequest{Access: access, PermissionMode: protocol.PermissionFullAccess},
+	ctrl := NewTurnControl(t.Context())
+	access := NewSessionAccess(protocol.PermissionFullAccess, ctrl)
+	s := &acpSession{ctrl: ctrl, modeChecked: true, req: SessionRequest{Access: access, PermissionMode: protocol.PermissionFullAccess},
 		currentModeID: "yolo", events: make(chan AgentEvent, 1), pendingRPC: map[int64]func(acpRPCResponse){}}
 	if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"plan"},{"id":"edit"},{"id":"yolo"}]}`), &s.modesState); err != nil {
 		t.Fatal(err)
@@ -514,7 +522,7 @@ func TestClaudePlanSwitchWithoutDelivery(t *testing.T) {
 	for _, lostReply := range []bool{true, false} {
 		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 		s, _ := planSession(protocol.PermissionPlan)
-		s.req.Access = NewSessionAccess(protocol.PermissionPlan)
+		s.req.Access = NewSessionAccess(protocol.PermissionPlan, nil)
 		s.ask(t, "p", protocol.ToolExitPlan, planInput)
 		wire := &lostPlanWire{s: s, withhold: lostReply}
 		s.stdin = wire
@@ -529,30 +537,56 @@ func TestClaudePlanSwitchWithoutDelivery(t *testing.T) {
 	}
 }
 
+// The permission change is stuck behind a different writer. Closing the
+// pipe releases that writer, so the session must be unusable by then.
+type accessPipe struct {
+	*io.PipeWriter
+	access   *SessionAccess
+	stopping chan bool
+}
+
+func (p *accessPipe) Close() error {
+	p.stopping <- p.access.State().Stopping
+	return p.PipeWriter.Close()
+}
+
 func TestAccessWriteStopsAtDeadline(t *testing.T) {
 	for _, kind := range []string{"Claude", "ACP"} {
 		t.Run(kind, func(t *testing.T) {
 			reader, writer := io.Pipe()
 			defer reader.Close()
-			var agent PermissionLowerer = &claudeSession{stdin: writer}
+			ctrl := NewTurnControl(t.Context())
+			req := SessionRequest{Access: NewSessionAccess(protocol.PermissionFullAccess, ctrl)}
+			pipe := &accessPipe{writer, req.Access, make(chan bool, 1)}
+			claude := &claudeSession{stdin: pipe, ctrl: ctrl, req: req}
+			var agent PermissionLowerer = claude
+			write := claude.writeJSON
 			if kind == "ACP" {
-				s := &acpSession{stdin: writer, pendingRPC: map[int64]func(acpRPCResponse){}}
+				s := &acpSession{stdin: pipe, ctrl: ctrl, req: req, modeChecked: true, pendingRPC: map[int64]func(acpRPCResponse){}}
 				if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"ask"}]}`), &s.modesState); err != nil {
 					t.Fatal(err)
 				}
-				agent = s
+				agent, write = s, s.writeFrame
 			}
+			other := make(chan error, 1)
+			go func() { other <- write("another request") }()
+			if _, err := reader.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			} // Still holds writeMu.
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- agent.LowerPermission(ctx, protocol.PermissionSupervised) }()
 			select {
 			case err := <-done:
-				if err == nil || ctx.Err() == nil {
-					t.Fatalf("deadline wasn't enforced: %v", err)
+				if err == nil || ctx.Err() == nil || !ctrl.StopRequested() || !<-pipe.stopping || <-other == nil {
+					t.Fatalf("interrupted write left a usable session: %v", err)
 				}
 			case <-time.After(2 * time.Second):
-				t.Fatal("blocked writing permission change after deadline")
+				t.Fatal("blocked beyond access deadline")
+			}
+			if err := write("another turn"); err != ErrSessionClosed {
+				t.Fatalf("reused pipe: %v", err)
 			}
 		})
 	}
@@ -561,7 +595,7 @@ func TestAccessWriteStopsAtDeadline(t *testing.T) {
 func TestClaudeModeReportBehindConfirmation(t *testing.T) {
 	s, _ := planSession(protocol.PermissionFullAccess)
 	s.ctrl = NewTurnControl(t.Context())
-	s.req.Access = NewSessionAccess(protocol.PermissionFullAccess)
+	s.req.Access = NewSessionAccess(protocol.PermissionFullAccess, s.ctrl)
 	s.stdin = accessWire(func(b []byte) {
 		var msg struct {
 			ID string `json:"request_id"`

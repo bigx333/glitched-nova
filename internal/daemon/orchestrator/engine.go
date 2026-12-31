@@ -1375,17 +1375,15 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer func() { unlock() }()
-	lower := func(th protocol.Thread) (protocol.MessageSendResult, error) {
+	lower := func(th protocol.Thread) error {
 		as, epoch := e.session(th.ID), e.threadStopEpoch(th.ID)
 		unlock()
 		e.lowerSessionAccess(ctx, as, th)
 		unlock = e.threadLocks.Lock(th.ID)
 		if e.threadStopEpoch(th.ID) != epoch {
-			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread stopped during access change", store.ErrConflict)
+			return fmt.Errorf("%w: thread stopped during access change", store.ErrConflict)
 		}
-		// Another send, an edit or a new turn may have won the lock.
-		// Recheck the receipt and all settings before delivery.
-		return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
+		return nil
 	}
 	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, lower)
 }
@@ -1394,7 +1392,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, nil)
 }
 
-func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message, lower func(protocol.Thread) (protocol.MessageSendResult, error)) (_ protocol.MessageSendResult, err error) {
+func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message, lower func(protocol.Thread) error) (_ protocol.MessageSendResult, err error) {
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
@@ -1468,7 +1466,24 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 	}
 
 	if lower != nil && lowers && p.FromQueue == "" && thread.AtWork() {
-		return lower(thread)
+		// The settings are saved. Replaying preparation after the wait
+		// would overwrite a newer pick. Keep this message's own limit.
+		run := thread.ActiveRunID
+		if err := lower(thread); err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+		if rec, err := e.receiptOf(ctx, commandID, thread.ID, sendReceiptTypes...); err != nil {
+			return protocol.MessageSendResult{}, err
+		} else if rec != nil {
+			return e.answerSendAgain(ctx, rec, p.Text)
+		}
+		thread, err = e.store.GetThread(ctx, thread.ID)
+		if err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+		if thread.ActiveRunID != run {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: turn changed during access change", store.ErrConflict)
+		}
 	}
 
 	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
@@ -1885,7 +1900,7 @@ func (e *Engine) startTurnLocked(
 	// chosen, and the user may have changed them since.
 	projections = append(projections, dequeue(p))
 
-	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode))
+	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,
@@ -3546,7 +3561,7 @@ func (e *Engine) dispatchTurnToSession(
 	mode := e.cappedAccess(ctx, thread.ID, has)
 	p.Permission = string(mode)
 	if mode.AllowsLess(has) {
-		e.turnModes.Store(p.RunID, provider.NewSessionAccess(mode))
+		e.turnModes.Store(p.RunID, provider.NewSessionAccess(mode, nil))
 		unlockThread()
 		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
@@ -4471,9 +4486,15 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	// tool calls, or pending runtime requests.
 	as.mu.Lock()
 	as.closed = true
-	stillActive := as.activeRunID != ""
+	runID := as.activeRunID
+	stillActive := runID != ""
 	stopEpoch := as.runStopEpoch
 	as.mu.Unlock()
+
+	if as.access.State().Stopping {
+		as.markStop(true)
+		e.insertNotice(ctx, as.threadID, runID, "", "Nova stopped the agent because it couldn't confirm the access change. Your next message will start a new agent with the thread’s current access.")
+	}
 
 	if stillActive && e.tryResumeFallback(as, nil, "") {
 		return

@@ -797,6 +797,13 @@ func (tc *TurnControl) StopTurn(ctx context.Context) error {
 // Cancel performs full runtime teardown: cancels the runtime context and kills
 // the tracked subprocess group (SIGTERM -> grace -> SIGKILL).
 func (tc *TurnControl) Cancel() {
+	tc.cancelSession()
+	_ = tc.KillProcessGroup()
+}
+
+// The session watches this context to close stdin and kill the process
+// group. Its reader must remain free to reap the child during teardown.
+func (tc *TurnControl) cancelSession() {
 	tc.mu.Lock()
 	if !tc.stopRequested {
 		tc.stopRequested = true
@@ -806,7 +813,6 @@ func (tc *TurnControl) Cancel() {
 
 	tc.limitRoom()
 	tc.cancelFn()
-	_ = tc.KillProcessGroup()
 }
 
 // ConfigureProcessGroup configures cmd to run in its own Unix process group so

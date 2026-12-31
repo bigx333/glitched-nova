@@ -188,11 +188,16 @@ func TestClaudeBeginsAPlanOnlyWithTheConfirmedAccess(t *testing.T) {
 		w := &modeWire{s: s, reply: tc.reply}
 		s.stdin = w
 		s.ask(t, "1", protocol.ToolExitPlan, planInput)
-		err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(tc.picked), "afterPlan": string(tc.picked)})
+		s.ctrl = NewTurnControl(t.Context())
+		s.req.Access = NewSessionAccess(protocol.PermissionPlan, s.ctrl)
+		err := s.req.Access.DeliverPlan(tc.picked, func(mode protocol.PermissionMode) error {
+			return s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(mode), "afterPlan": string(mode)})
+		})
+		if s.ctrl.StopRequested() == tc.begins || s.req.Access.State().Stopping == tc.begins {
+			t.Fatalf("access %s, reply %s, stopped %v", tc.picked, tc.reply, s.ctrl.StopRequested())
+		}
 		var want error
-		if strings.Contains(tc.reply, `"subtype":"error"`) {
-			want = ErrUnsupported
-		} else if !tc.begins {
+		if !tc.begins {
 			want = ErrPlanAccess
 		}
 		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || !errors.Is(err, want) {

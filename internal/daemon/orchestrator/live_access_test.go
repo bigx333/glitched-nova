@@ -50,8 +50,8 @@ func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
 		}
 		return provider.ErrRequestNotFound
 	})
-	if _, live := e.LivePermissionModes(th); live != protocol.PermissionPlan {
-		t.Fatalf("refused grant: %s", live)
+	if !as.access.State().Stopping || !as.ctrl.StopRequested() {
+		t.Fatal("the undelivered plan left the session usable")
 	}
 }
 
