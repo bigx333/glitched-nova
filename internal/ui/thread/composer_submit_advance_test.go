@@ -270,7 +270,7 @@ func TestCmdEnterBlockedSendKeepsDraftAndStays(t *testing.T) {
 	t.Run("pending upload", func(t *testing.T) {
 		st, cs, tt, sent := advanceComposerFixture(t)
 		typeDraft(t, tt, "wait for it")
-		cs.PendingUploads.Set(1)
+		cs.uploads.Peek().Pending.Set(1)
 		tt.Key(ui.Cmd, ui.KeyEnter)
 		if len(*sent) != 0 || draftValue(tt) != "wait for it" {
 			t.Fatalf("blocked send: sent %q, draft %q", *sent, draftValue(tt))

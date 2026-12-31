@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -54,6 +55,9 @@ func TestPhoneMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 			st.Connection = state.ConnConnected
 			sh.uploadNext(st)
 			tt.Frame()
+			if n := len(be.sent); tc.sent != (n == 1) || n == 1 && len(be.sent[0].AttachmentIDs) != 1 {
+				t.Errorf("before the chat opens again: sent %+v", be.sent)
+			}
 			sh.uploadNext(st) // nothing is left to send
 			sh.openThread(st, "th-1")
 			tt.Frame()
@@ -77,25 +81,60 @@ func TestPhoneMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 }
 
 func TestPhoneNewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {
-	be, st, sh, tt, _ := pickPhone(t, "", "notes.txt")
-	typeDraft(tt, sh, "Start here")
+	for name, leave := range map[string]func(st *state.AppState, sh *Shell){
+		"another chat": func(st *state.AppState, sh *Shell) { sh.openThread(st, "th-1") },
+		"Back":         func(st *state.AppState, sh *Shell) { sh.goBack(st) },
+		"another tab":  func(st *state.AppState, sh *Shell) { sh.ShowTab(TabInbox) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, st, sh, tt, _ := pickPhone(t, "", "notes.txt")
+			sh.ShowTab(TabInbox)
+			tt.Frame()
+			sh.startNewThread(st)
+			tt.Frame()
+			typeDraft(tt, sh, "Start here")
+			st.Connection = state.ConnReconnecting
+			pickFrom(t, tt, "Files")
+			tapByLabel(t, tt, "Send message")
+			if !sh.waits() {
+				t.Fatal("it doesn't wait")
+			}
+			leave(st, sh)
+			tt.Frame()
+			shown := sh.ActiveThreadID
+			if shown == "" && (sh.ComposingNew || sh.ActiveTab != TabInbox) {
+				t.Fatal("the new chat still shows")
+			}
+			st.Connection = state.ConnConnected
+			sh.uploadNext(st)
+			tt.Frame()
+			if len(be.uploads) != 1 {
+				t.Errorf("uploaded %+v", be.uploads)
+			}
+			if len(st.PendingLaunches) != 0 || sh.ActiveThreadID != shown {
+				t.Errorf("%d launches, thread %q shows", len(st.PendingLaunches), sh.ActiveThreadID)
+			}
+			sh.startNewThread(st)
+			wantDraft(t, tt, sh, "the new chat", "Start here", "notes.txt")
+		})
+	}
+}
+
+// What the user changes meanwhile counts, except how it was sent.
+func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+	typeDraft(tt, sh, "Look")
 	st.Connection = state.ConnReconnecting
 	pickFrom(t, tt, "Files")
-	sendMobileMessage(st, sh, "", "claude", "", "", "", "", "", "", "")
-	if !sh.waits() {
-		t.Fatal("it doesn't wait")
-	}
-	sh.openThread(st, "th-1")
-	tt.Frame()
+	sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "queue")
+	sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "")
+	th, _ := st.FindThread("th-1")
+	now := *th
+	now.ProviderID, now.ModelID, now.Status = "claude", "claude-after", protocol.ThreadStatusWorking
+	st.UpsertThread(now)
 	st.Connection = state.ConnConnected
 	sh.uploadNext(st)
-	tt.Frame()
-	if len(be.uploads) != 1 {
-		t.Errorf("uploaded %+v", be.uploads)
+	if len(be.sent) != 1 || be.sent[0].ModelID != "claude-after" || be.sent[0].Delivery != "queue" {
+		t.Errorf("sent %+v", be.sent)
 	}
-	if len(st.PendingLaunches) != 0 || sh.ActiveThreadID != "th-1" {
-		t.Errorf("%d launches, thread %q shows", len(st.PendingLaunches), sh.ActiveThreadID)
-	}
-	sh.startNewThread(st)
-	wantDraft(t, tt, sh, "the new chat", "Start here", "notes.txt")
 }

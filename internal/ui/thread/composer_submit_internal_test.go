@@ -87,7 +87,7 @@ func TestComposerEnterWithPendingUploadsWaitsForThem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cs, tt, sent := composerSubmitFixture(t)
 			typeDraft(t, tt, "hello there")
-			cs.PendingUploads.Set(1)
+			cs.uploads.Peek().Pending.Set(1)
 
 			tt.Key(tc.mods, ui.KeyEnter)
 			if len(*sent) != 0 {
@@ -101,8 +101,8 @@ func TestComposerEnterWithPendingUploadsWaitsForThem(t *testing.T) {
 				t.Fatalf("it doesn't say that it waits: %q", tt.Texts())
 			}
 
-			cs.uploadDone(st, true)
-			cs.uploadDone(st, true) // nothing is left to send
+			cs.uploadDone(st, nil, true)
+			cs.uploadDone(st, nil, true) // nothing is left to send
 			tt.Frame()
 			if len(*sent) != 1 || (*sent)[0] != "hello there" {
 				t.Fatalf("expected one send once uploads finished, sent %q", *sent)

@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -16,9 +17,8 @@ import (
 // sendWait is a message that the user sent while its files uploaded. It stays
 // the draft of its chat until they are there.
 type sendWait struct {
-	params protocol.MessageSendParams // without the files, and with the text as it was typed
-	hostID string
-	send   func() // sends the draft that shows
+	threadID, text string
+	delivery       string // "steer", "queue", or "" for what the setting says then
 }
 
 // waits reports whether the draft that shows was sent already.
@@ -27,7 +27,12 @@ func (s *Shell) waits() bool {
 	return s.sendWaits[s.DraftChat] != nil
 }
 
+// waitToSend sends the draft that shows once its files are there. Sent again as
+// it is, it goes as the user chose first.
 func (s *Shell) waitToSend(w *sendWait) {
+	if old := s.sendWaits[s.DraftChat]; old != nil && old.text == w.text {
+		return
+	}
 	if s.sendWaits == nil {
 		s.sendWaits = make(map[string]*sendWait)
 	}
@@ -62,7 +67,9 @@ func (s *Shell) sendWaited(st *state.AppState) {
 		case failed:
 			st.PushToast(state.ToastError, "Message not sent", "A file could not be uploaded. The message is still in its chat.")
 		case chat == s.DraftChat:
-			w.send()
+			th, _ := chatThread(st, w.threadID)
+			provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
+			sendMobileMessage(st, s, w.threadID, provID, modelID, effort, speed, perm, hostID, projID, w.delivery)
 		default:
 			s.sendUnseen(st, chat, w, files)
 		}
@@ -71,34 +78,38 @@ func (s *Shell) sendWaited(st *state.AppState) {
 
 // sendUnseen sends the draft of a chat that doesn't show.
 func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, files []DraftFile) {
-	params := w.params
-	if st.ThreadDeleted(params.ThreadID) {
+	if st.ThreadDeleted(w.threadID) {
 		return
 	}
-	links, ok := linksOf(st, params.ThreadID, w.hostID, files)
-	if !ok || filesBlocked(st, files, params.ProviderID, w.hostID) {
+	th, ok := chatThread(st, w.threadID)
+	if !ok {
+		st.PushToast(state.ToastWarning, "Message not sent", "Its chat isn't loaded. The message is still there.")
 		return
 	}
-	if prompt, ok := thread.CommandPrompt(params.Text, thread.SlashCommands(st, params.ThreadID)); ok {
-		params.Text = prompt
+	provID, modelID, effort, speed, perm, hostID, _ := activeComposerConfig(st, s, th)
+	links, linked := linksOf(st, w.threadID, hostID, files)
+	if !linked || filesBlocked(st, files, provID, hostID) {
+		return
 	}
-	params.Text = protocol.ComposeMessageWithLinkedThreads(params.Text, links)
+	text := w.text
+	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, w.threadID)); ok {
+		text = prompt
+	}
 	atts := uploadedFiles(files)
-	params.AttachmentIDs = attachmentIDs(atts)
-	if params.Delivery == "" {
-		params.Delivery = st.BusyDelivery(st.CanSteer(params.ThreadID, params.ProviderID, w.hostID))
-	}
 	delete(s.Drafts, chat)
 	s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != chat })
-	th, ok := chatThread(st, params.ThreadID)
-	st.PostMessage(params, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
+	st.PostMessage(protocol.MessageSendParams{
+		ThreadID: w.threadID, Text: protocol.ComposeMessageWithLinkedThreads(text, links), AttachmentIDs: attachmentIDs(atts),
+		Delivery:   cmp.Or(w.delivery, st.BusyDelivery(st.CanSteer(w.threadID, provID, hostID))),
+		ProviderID: provID, ModelID: modelID, Effort: effort, Speed: speed, PermissionMode: perm,
+	}, atts, th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "", true)
 	s.touch()
 }
 
 // watchSendWait takes a message back once the user edits it.
 func (s *Shell) watchSendWait() {
 	ui.Watch(s.draftTextSig.Get, func(text, _ string) {
-		if w := s.sendWaits[s.DraftChat]; w != nil && strings.TrimSpace(text) != w.params.Text {
+		if w := s.sendWaits[s.DraftChat]; w != nil && strings.TrimSpace(text) != w.text {
 			s.cancelSendWait(s.DraftChat)
 		}
 	})

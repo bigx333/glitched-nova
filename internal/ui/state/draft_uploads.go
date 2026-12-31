@@ -16,7 +16,7 @@ type DraftUploads struct {
 	// Delivery is "steer", "queue", or "" for what the setting says then.
 	Delivery string
 
-	send  func()
+	send  func() // while it waits
 	owner any
 }
 
@@ -26,6 +26,7 @@ func NewDraftUploads() *DraftUploads {
 
 // DraftUploads are those of the draft of chat, for every composer that shows it.
 func (s *AppState) DraftUploads(hubID, chat string) *DraftUploads {
+	s.moveDrafts()
 	key := s.DraftKeyNow(DraftKey(cmp.Or(hubID, s.ActiveHub.Key()), chat), s.ActiveHub.Key())
 	u := s.draftUploads[key]
 	if u == nil {
@@ -38,20 +39,23 @@ func (s *AppState) DraftUploads(hubID, chat string) *DraftUploads {
 	return u
 }
 
-// SendBy has owner, the composer that shows the draft or did last, send it.
-func (u *DraftUploads) SendBy(owner any, send func()) { u.owner, u.send = owner, send }
-
-// SentBy reports whether owner is the one to send the draft.
-func (u *DraftUploads) SentBy(owner any) bool { return u.owner == owner }
-
 // Wait sends the draft, whose text is text, once its uploads have ended.
 func (u *DraftUploads) Wait(text, delivery string) {
 	u.Text, u.Delivery = text, delivery
 	u.Waits.Set(true)
 }
 
+// SendBy has owner, the composer that shows the draft or did last, send it.
+func (u *DraftUploads) SendBy(owner any, send func()) { u.owner, u.send = owner, send }
+
+// SentBy reports whether the draft waits for owner to send it.
+func (u *DraftUploads) SentBy(owner any) bool { return u.Waits.Peek() && u.owner == owner }
+
 // Cancel leaves the draft unsent.
-func (u *DraftUploads) Cancel() { u.Waits.Set(false) }
+func (u *DraftUploads) Cancel() {
+	u.owner, u.send = nil, nil
+	u.Waits.Set(false)
+}
 
 // Done ends one upload, and sends what waits for the last. If the draft didn't
 // get the file, it isn't sent, and Done says so.
@@ -60,10 +64,11 @@ func (u *DraftUploads) Done(ok bool) (notSent bool) {
 	if !u.Waits.Peek() || ok && u.Pending.Peek() > 0 {
 		return false
 	}
+	send := u.send
 	u.Cancel()
-	if !ok || u.send == nil {
+	if !ok || send == nil {
 		return true
 	}
-	u.send()
+	send()
 	return false
 }

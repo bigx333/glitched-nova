@@ -44,7 +44,7 @@ var attachmentThumbMaxPixels int64 = protocol.MaxPreviewImagePixels
 // rest of a multi-file drop or picker batch) are still in flight. Sending
 // waits for them so a message never goes out with part of a batch.
 func composerUploadsPending(cs *composerState) bool {
-	return cs != nil && cs.PendingUploads.Get() > 0
+	return cs != nil && cs.uploads.Get().Pending.Get() > 0
 }
 
 func isImageMIME(mimeType string) bool {
@@ -97,7 +97,11 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 	}
 	up.hubEpoch, up.place = st.HubEpoch(), cs.place
 	cs.uploadQueue = append(cs.uploadQueue, up)
-	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
+	if up.place != nil {
+		up.place.uploads++
+	}
+	pending := cs.uploads.Peek().Pending
+	pending.Set(pending.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
 	}
@@ -106,9 +110,10 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 func startNextUpload(st *state.AppState, cs *composerState) {
 	// Files queued before a hub switch are dropped, not sent to the new hub.
 	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
-		cs.uploadQueue[0].paste(st, cs)
+		dropped := cs.uploadQueue[0]
+		dropped.paste(st, cs)
 		cs.uploadQueue = cs.uploadQueue[1:]
-		cs.uploadDone(st, false)
+		cs.uploadDone(st, dropped.place, false)
 	}
 	if len(cs.uploadQueue) == 0 {
 		cs.uploadRunning = false
@@ -121,7 +126,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 		if !attached {
 			next.paste(st, cs)
 		}
-		cs.uploadDone(st, attached && next.hubEpoch == st.HubEpoch() && (next.place == nil || next.place.hub == st.ActiveHub.Key()))
+		cs.uploadDone(st, next.place, attached && next.hubEpoch == st.HubEpoch() && (next.place == nil || next.place.hub == st.ActiveHub.Key()))
 		startNextUpload(st, cs)
 	})
 }

@@ -1246,7 +1246,7 @@ func attachmentScenes() []mobileScene {
 			g.sh.cancelUpload = func() {} // harbor.png stays on its way
 			files(photo("beach.png"), uploading)(g)
 			g.settle()
-			g.sh.waitToSend(&sendWait{params: protocol.MessageSendParams{ThreadID: galWorking, Text: "What do you see here?"}})
+			g.sh.waitToSend(&sendWait{threadID: galWorking, text: "What do you see here?"})
 		})
 		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
 		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {

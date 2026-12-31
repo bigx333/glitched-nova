@@ -121,6 +121,7 @@ func (s *AppState) Draft(chat string) ComposerDraft {
 func (s *AppState) moveDrafts() {
 	hub := s.ActiveHub.Key()
 	moved := MoveDrafts(s, s.drafts.byKey, hub, JoinComposerDrafts)
+	MoveDrafts(s, s.draftUploads, hub, func(there, u *DraftUploads) *DraftUploads { return cmp.Or(there, u) })
 	for key, d := range s.drafts.byKey {
 		if of, id, _ := strings.Cut(key, " "); of == hub && IsPendingLaunchID(id) && s.LaunchedThread(id) == "" {
 			// The hub no longer knows which thread that was.

@@ -126,8 +126,8 @@ type composerState struct {
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
 	AttachPathText    *ui.Signal[string]
-	uploads           *state.DraftUploads
-	PendingUploads    *ui.Signal[int] // that of uploads
+	uploads           *ui.Signal[*state.DraftUploads] // those of the draft at place
+	sendWaiting       func()                          // sends the draft that waited for them
 	uploadQueue       []queuedUpload
 	uploadRunning     bool
 	ShowEnvPanel      *ui.Signal[bool]
@@ -266,8 +266,7 @@ func (cs *composerState) initSignals() {
 		cs.AttachPathText = ui.NewSignal("")
 	}
 	if cs.uploads == nil {
-		cs.uploads = state.NewDraftUploads()
-		cs.PendingUploads = cs.uploads.Pending
+		cs.uploads = ui.NewSignal(state.NewDraftUploads())
 	}
 	if cs.ShowEnvPanel == nil {
 		cs.ShowEnvPanel = ui.NewSignal(false)
@@ -1367,7 +1366,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return false
 		}
 		if composerUploadsPending(cs) {
-			cs.uploads.Wait(trimmed, delivery)
+			cs.waitToSend(trimmed, delivery)
 			return opts.ThreadID != "" && cs.place != nil // It goes without this view.
 		}
 		if submitBlocked() {
@@ -1477,7 +1476,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		draftedFn := func() bool {
 			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
-		hasContentFn := func() bool { return !opts.disabled() && !cs.uploads.Waits.Get() && draftedFn() }
+		hasContentFn := func() bool { return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() }
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -2665,12 +2664,12 @@ func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions
 
 			addBtn := theme.Button(keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Attach"}).
 				Label(func() string {
-					if cs.PendingUploads.Get() > 0 {
+					if composerUploadsPending(cs) {
 						return "Uploading..."
 					}
 					return "Attach"
 				}).
-				Disabled(func() bool { return cs.PendingUploads.Get() > 0 })
+				Disabled(func() bool { return composerUploadsPending(cs) })
 			addBtn.OnClick(submitAttach)
 			theme.IconButton("xmark", "Close", false).
 				Key(keyPrefix + "-attach-close").

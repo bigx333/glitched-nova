@@ -20,10 +20,14 @@ func (s *Shell) syncDraft(st *state.AppState) {
 	state.MoveDrafts(st, s.Drafts, hub, state.JoinDrafts)
 	state.MoveDrafts(st, s.sendWaits, hub, func(_, w *sendWait) *sendWait { return w })
 	shows := now(s.DraftChat)
-	if s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat {
+	open := s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat
+	if open {
 		shows = now(state.DraftKey(hub, s.currentChatThreadID(st)))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
+	if w := s.sendWaits[from]; w != nil && w.threadID == "" && (!open || shows != from) {
+		s.cancelSendWait(from) // It would take the user to its new chat.
+	}
 	files, same := slices.Clone(s.files().Peek()), shows == s.DraftChat && s.Drafts[shows] == ""
 	for i, f := range files {
 		files[i].Chat = cmp.Or(now(f.Chat), from)
@@ -33,9 +37,6 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		return
 	}
 	if shows != from {
-		if s.sendWaits[from] != nil && s.sendWaits[from].params.ThreadID == "" {
-			s.cancelSendWait(from) // It would take the user to its new chat.
-		}
 		if s.Drafts == nil {
 			s.Drafts = make(map[string]string)
 		}

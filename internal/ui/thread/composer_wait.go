@@ -12,39 +12,71 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// uploadDone ends one of the draft's uploads.
-func (cs *composerState) uploadDone(st *state.AppState, attached bool) {
-	if cs.uploads.Done(attached) {
+// uploadDone ends one of the uploads for the draft at place.
+func (cs *composerState) uploadDone(st *state.AppState, place *draftPlace, attached bool) {
+	u := cs.uploads.Peek()
+	if place != nil {
+		place.uploads--
+		u = st.DraftUploads(place.hub, place.chat)
+	}
+	if u.Done(attached) {
 		st.PushToast(state.ToastError, "Message not sent", "A file could not be uploaded. The message is still in its chat.")
 	}
 }
 
-// watchSendWait has send send the draft once its uploads have ended, also those
-// that an earlier composer began. Without the view a thread's draft still goes.
-// A new thread's doesn't, as it would take the user along.
+// waitToSend sends the draft once its uploads have ended. Sent again as it is,
+// it goes as the user chose first.
+func (cs *composerState) waitToSend(text, delivery string) {
+	u := cs.uploads.Peek()
+	if u.Waits.Peek() && u.Text == text {
+		return
+	}
+	u.SendBy(cs, cs.sendWaiting)
+	u.Wait(text, delivery)
+}
+
+// watchSendWait has send send the draft that waits, also one that an earlier
+// composer left waiting. Without the view a thread's draft still goes. A new
+// thread's doesn't, as it would take the user along.
 func (cs *composerState) watchSendWait(st *state.AppState, threadID string, send func(text, delivery string)) {
-	u := cs.uploads
-	u.SendBy(cs, func() {
+	cs.sendWaiting = func() {
 		if cs.place != nil {
 			cs.takeArrived(st)
 		}
+		u := cs.uploads.Peek()
 		send(u.Text, u.Delivery)
-	})
+	}
+	if u := cs.uploads.Peek(); u.Waits.Peek() {
+		u.SendBy(cs, cs.sendWaiting)
+	}
 	ui.Watch(cs.Draft.Get, func(text, _ string) {
-		if u.Waits.Peek() && strings.TrimSpace(text) != u.Text {
+		if u := cs.uploads.Peek(); u.Waits.Peek() && strings.TrimSpace(text) != u.Text {
 			u.Cancel()
 		}
 	})
+	// The user sent it with what it had.
+	type attached struct {
+		files []composerAttachment
+		links []protocol.LinkedThreadRef
+	}
+	ui.WatchFunc(func() attached {
+		return attached{cs.Attachments.Get(), cs.LinkedThreads.Get()}
+	}, func(now, was attached) {
+		if slices.ContainsFunc(was.files, func(f composerAttachment) bool {
+			return !slices.ContainsFunc(now.files, func(n composerAttachment) bool { return n.ID == f.ID })
+		}) || slices.ContainsFunc(was.links, func(l protocol.LinkedThreadRef) bool { return !slices.Contains(now.links, l) }) {
+			cs.uploads.Peek().Cancel()
+		}
+	}, nil)
 	ui.OnCleanup(func() {
-		if !u.SentBy(cs) {
-			return
-		}
-		if threadID == "" || cs.place == nil {
+		u := cs.uploads.Peek()
+		switch {
+		case !u.SentBy(cs):
+		case threadID == "" || cs.place == nil:
 			u.Cancel()
-			u.SendBy(nil, nil)
-			return
+		default:
+			u.SendBy(cs, func() { cs.sendUnseen(st, threadID, u.Text, u.Delivery) })
 		}
-		u.SendBy(cs, func() { cs.sendUnseen(st, threadID, u.Text, u.Delivery) })
 	})
 }
 
@@ -79,7 +111,7 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 
 // renderSendWait says that the message goes by itself, and takes that back.
 func renderSendWait(cs *composerState, keyPrefix string) {
-	ui.Show(cs.uploads.Waits.Get, func() {
+	ui.Show(func() bool { return cs.uploads.Get().Waits.Get() }, func() {
 		p := ui.Untrack(theme.Current)
 		ui.Row().Key(keyPrefix+"-send-wait").
 			Style(style.Width(style.Fill), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
@@ -87,7 +119,7 @@ func renderSendWait(cs *composerState, keyPrefix string) {
 				theme.Icon("clock", theme.IconControl, p.TextMuted)
 				theme.Label(theme.Small, "Sends when the upload is done", p.TextSecondary).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				theme.Button(keyPrefix+"-send-wait-cancel", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Don't send yet"}).
-					OnClick(cs.uploads.Cancel)
+					OnClick(func() { cs.uploads.Peek().Cancel() })
 			})
 	})
 }

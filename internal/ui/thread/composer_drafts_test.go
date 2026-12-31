@@ -410,6 +410,9 @@ func TestAMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 			}
 			a.upload("notes.txt")
 			a.Frame()
+			if n := len(a.backend.sentMessages); tc.sent != (n == 1) || n == 1 && len(a.backend.sentMessages[0].AttachmentIDs) != 1 {
+				t.Errorf("before the chat opens again: sent %+v", a.backend.sentMessages)
+			}
 			a.st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "One"}
 			a.open("th-2")
 			a.open("th-1")
@@ -447,6 +450,85 @@ func TestAnEditTakesAWaitingMessageBack(t *testing.T) {
 	if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || d.Text != "Look at this" || len(d.Files) != 1 {
 		t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
 	}
+}
+
+func TestAFileRemovedTakesAWaitingMessageBack(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.attach("first.txt")
+	a.write("Look")
+	a.backend.during = func() {
+		for _, name := range []string{"Send", "Remove first.txt"} {
+			if err := a.Click(name); err != nil {
+				t.Error(err)
+			}
+			a.Frame()
+		}
+	}
+	a.upload("notes.txt")
+	if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || d.Text != "Look" || len(d.Files) != 1 {
+		t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+	}
+}
+
+// The upload stays with the draft it is for, and so does the wait for it.
+func TestANewThreadThatWaitsStaysADraftInAnotherProject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		beta   string // its draft
+		during func(a *draftApp)
+		file   string // the project whose draft has the file, or that it started in
+		starts bool
+	}{
+		"the project has the same text":    {beta: "Look", file: "p-a"},
+		"the draft goes along":             {file: "p-b"},
+		"the draft goes along and is sent": {during: func(a *draftApp) { a.start() }, file: "p-b", starts: true},
+		"back, and sent before the file":   {beta: "Other", during: func(a *draftApp) { a.pickProject("Beta", "Alpha"); a.start() }, file: "p-a", starts: true},
+		"opened again, and sent before it": {beta: "Other", during: func(a *draftApp) {
+			a.open("th-1")
+			a.open("")
+			a.pickProject("Beta", "Alpha")
+			a.start()
+		}, file: "p-a", starts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.pickProject("Alpha", "Alpha")
+			if tc.beta != "" {
+				a.st.SetDraft("hub-1", state.NewThreadChat("p-b"), state.ComposerDraft{Text: tc.beta})
+			}
+			a.write("Look")
+			a.backend.during = func() {
+				a.start()
+				a.pickProject("Alpha", "Beta")
+				if a.HasText("Sends when the upload is done") {
+					t.Error("it waits in the other project")
+				}
+				if tc.during != nil {
+					tc.during(a)
+				}
+			}
+			a.upload("notes.txt")
+			a.Frame()
+			p := a.backend.launched.Thread
+			if tc.starts {
+				if p == nil || p.ProjectID != tc.file || p.InitialPrompt != "Look" || len(p.AttachmentIDs) != 1 {
+					t.Errorf("started %+v", p)
+				}
+				return
+			}
+			if d := a.st.Draft(state.NewThreadChat(tc.file)); p != nil || d.Text != "Look" || len(d.Files) != 1 {
+				t.Errorf("started %+v, draft %+v", p, d)
+			}
+		})
+	}
+}
+
+func (a *draftApp) start() {
+	a.t.Helper()
+	if err := a.Click("Start"); err != nil {
+		a.t.Errorf("%v; texts %q", err, a.Texts())
+	}
+	a.Frame()
 }
 
 func TestANewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {

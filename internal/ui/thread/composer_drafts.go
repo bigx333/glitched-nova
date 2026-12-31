@@ -16,6 +16,7 @@ type draftPlace struct {
 	hub, chat string
 	host      string // that New thread was to run on, as last looked at
 	scratch   bool   // The user chose to work without a project.
+	uploads   int    // for it, by this composer
 }
 
 // draftMove says what becomes of the draft as New thread goes to another project.
@@ -65,8 +66,7 @@ func (cs *composerState) takeDraft(st *state.AppState, chat string) state.Compos
 	cs.Draft = ui.NewSignal(d.Text)
 	cs.LinkedThreads = ui.NewSignalFunc(d.Links, slices.Equal)
 	cs.Attachments = ui.NewSignalFunc(composerFiles(d.Files), nil)
-	cs.uploads = st.DraftUploads(cs.place.hub, chat)
-	cs.PendingUploads = cs.uploads.Pending
+	cs.uploads = ui.NewSignal(st.DraftUploads(cs.place.hub, chat))
 	cs.PendingCaretEnd = d.Text != ""
 	return d
 }
@@ -167,6 +167,14 @@ func (cs *composerState) attach(st *state.AppState, place *draftPlace, a compose
 	cs.ShowAttachBar.Set(false)
 }
 
+// goTo shows the uploads of the draft at place, which is New thread's. What
+// waited to be sent was for where it was.
+func (cs *composerState) goTo(st *state.AppState, place *draftPlace) {
+	cs.uploads.Peek().Cancel()
+	cs.place = place
+	cs.uploads.Set(st.DraftUploads(place.hub, place.chat))
+}
+
 // moveDraft shows the draft of the chosen project's next new thread.
 func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	defer func() { cs.place.host, cs.place.scratch = cs.HostID.Peek(), cs.SkipProjectSetup.Peek() }()
@@ -180,7 +188,7 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	there := st.Draft(to)
 	if how == draftStays || how == draftPicked && !there.Empty() {
 		// What is left is kept already, as it was before the choice.
-		cs.place = &draftPlace{hub: from.hub, chat: to}
+		cs.goTo(st, &draftPlace{hub: from.hub, chat: to})
 		cs.loadDraft(there)
 		if there.Start != nil && (how == draftStays || cs.HostID.Peek() == from.host) {
 			cs.startWith(st, there.Start)
@@ -191,7 +199,13 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	}
 	d := ui.Untrack(cs.unsent)
 	st.SetDraft(from.hub, from.chat, state.ComposerDraft{})
+	// The files on their way go along.
+	left := cs.uploads.Peek().Pending
+	left.Set(left.Peek() - from.uploads)
 	from.chat = to
+	cs.goTo(st, from)
+	pending := cs.uploads.Peek().Pending
+	pending.Set(pending.Peek() + from.uploads)
 	if !there.Empty() {
 		d = state.JoinComposerDrafts(there, d)
 		cs.loadDraft(d)
