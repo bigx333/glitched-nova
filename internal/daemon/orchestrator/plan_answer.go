@@ -11,9 +11,22 @@ import (
 
 // staysInPlan reports whether the thread may only read, whatever the user says
 // to its plan: it works in the folder of the thread that started it.
-func (e *Engine) staysInPlan(ctx context.Context, threadID string) bool {
+func (e *Engine) staysInPlan(ctx context.Context, threadID string) (bool, error) {
 	th, err := e.store.GetThread(ctx, threadID)
-	return err != nil || th.Subagent != nil && th.Subagent.Placement == protocol.SubagentPlacementShared
+	return th.Subagent != nil && th.Subagent.Placement == protocol.SubagentPlacementShared, err
+}
+
+// waitsForPlan reports whether the agent itself waits for the answer to req,
+// its plan. One that was stopped doesn't, and a card that an agent made up with
+// the name of the tool never did.
+func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
+	as := e.liveSession(req.ThreadID)
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.stop == stopNothing && as.openRequests[req.ID].EndsPlan()
 }
 
 // goOnAfterPlan gives the agent of as, whose plan was allowed, the access that
@@ -21,7 +34,7 @@ func (e *Engine) staysInPlan(ctx context.Context, threadID string) bool {
 // mode, but the user may have changed the access since.
 func (e *Engine) goOnAfterPlan(ctx context.Context, as *activeSession) protocol.PermissionMode {
 	mode := protocol.PermissionPlan
-	if !e.staysInPlan(ctx, as.threadID) {
+	if stays, err := e.staysInPlan(ctx, as.threadID); err == nil && !stays {
 		mode = e.cappedAccess(ctx, as.threadID, "")
 	}
 	as.mu.Lock()

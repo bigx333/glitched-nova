@@ -947,7 +947,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 			}
 			ceiling = lowerPermissionMode(ceiling, most)
 		}
-		create.Params.PermissionMode = ceiling
+		create.Params.PermissionMode, create.Params.AccessBeforePlan = ceiling, ""
 		if !isUnsetMode(t.PermissionMode) {
 			create.Params.PermissionMode = lowerPermissionMode(ceiling, t.PermissionMode)
 		}

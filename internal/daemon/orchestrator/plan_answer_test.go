@@ -164,6 +164,45 @@ func TestAPlanOfAnAgentThatIsGoneGivesNoAccess(t *testing.T) {
 	}
 }
 
+// Neither the plan of a stopped turn nor a card that an agent names like a plan
+// ends plan mode.
+func TestOnlyAWaitingPlanEndsPlanMode(t *testing.T) {
+	for name, card := range map[string]func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest{
+		"stopped": func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest {
+			req := openPlan(t, eng, st, threadID)
+			eng.session(threadID).markStop(false) // The turn hasn't ended yet.
+			return req
+		},
+		"made up": func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest {
+			openPlan(t, eng, st, threadID)
+			req, err := eng.CreateRuntimeRequest(t.Context(), protocol.RequestCreateParams{ThreadID: threadID, Kind: protocol.RequestKindPermission, Title: "Look", Description: "Fine?", ToolName: protocol.ToolExitPlan})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return req
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, st, mock := newMockEngine(t, planTurn())
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := card(t, eng, st, th.ID)
+			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+				t.Fatal(err)
+			}
+			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
+				t.Errorf("the thread has %s", now.PermissionMode)
+			}
+			if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 0 {
+				t.Errorf("the agent got %+v", got)
+			}
+		})
+	}
+}
+
 func TestPlanToChangeStaysInPlanMode(t *testing.T) {
 	ctx := t.Context()
 	eng, st, mock := newMockEngine(t, planTurn())

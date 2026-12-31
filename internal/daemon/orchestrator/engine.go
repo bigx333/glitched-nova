@@ -2150,13 +2150,12 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	leavePlan := joins("", "") // changes nothing
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
-		if late {
-			return existing, false, nil // The agent that would carry it out is gone.
-		}
-		if !e.staysInPlan(ctx, existing.ThreadID) {
+		if !late && e.waitsForPlan(existing) {
 			if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID); err != nil {
 				return protocol.RuntimeRequest{}, false, err
 			}
+		} else if existing.Plan() != "" {
+			return existing, false, nil // Nobody would carry it out.
 		}
 	}
 	if late {

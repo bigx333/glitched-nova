@@ -34,7 +34,7 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	if name == "" {
 		name = uuid.NewString()
 	}
-	if req.EndsPlan() && e.staysInPlan(ctx, as.threadID) {
+	if stays, err := e.staysInPlan(ctx, as.threadID); req.EndsPlan() && err == nil && stays {
 		as.mu.Lock()
 		as.openRequests[name] = req
 		as.requestNames[name] = name
