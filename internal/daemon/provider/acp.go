@@ -2953,39 +2953,28 @@ func collectACPTouchedPaths(locations []acpToolLocation, input map[string]any) [
 
 func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 	var p struct {
-		Entries []struct {
-			Content  string `json:"content"`
-			Priority string `json:"priority"`
-			Status   string `json:"status"`
-		} `json:"entries"`
-	}
-	var list struct {
 		Entries json.RawMessage `json:"entries"`
 	}
-	if json.Unmarshal(rawUpdate, &list) == nil {
-		if ev, ok := planEvent(list.Entries, rawLine); ok {
-			s.emit(ev)
-		}
-	}
-	if err := json.Unmarshal(rawUpdate, &p); err != nil || len(p.Entries) == 0 {
+	if err := json.Unmarshal(rawUpdate, &p); err != nil {
 		return
 	}
+	ev, ok := planEvent(p.Entries, rawLine)
+	if !ok {
+		return
+	}
+	s.emit(ev)
 
 	var b strings.Builder
 	b.WriteString("Plan:\n")
-	for _, entry := range p.Entries {
-		content := strings.TrimSpace(entry.Content)
-		if content == "" {
-			continue
-		}
+	for _, step := range ev.PlanUpdated.Steps {
 		box := "[ ]"
-		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
-		case "completed", "done":
+		switch step.Status {
+		case "completed":
 			box = "[x]"
 		case "in_progress":
 			box = "[-]"
 		}
-		fmt.Fprintf(&b, "- %s %s\n", box, content)
+		fmt.Fprintf(&b, "- %s %s\n", box, step.Title)
 	}
 	summary := b.String()
 	if summary == "Plan:\n" {
