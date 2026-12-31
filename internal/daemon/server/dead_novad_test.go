@@ -28,7 +28,7 @@ type deadBox struct {
 func newDeadBox(t *testing.T, captain bool) *deadBox {
 	d := &deadBox{tokenHub: newTokenHub(t), now: time.Now()}
 	if captain {
-		if err := d.hub.Store().SaveRemoteCaptain(t.Context(), store.RemoteCaptain{CaptainCard: store.CaptainCard{ID: "cap", Name: "Cap"}, HostID: d.hostID}); err != nil {
+		if err := d.hub.Store().SaveRemoteCaptain(t.Context(), store.RemoteCaptain{CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: "cap", Title: "Cap", Kind: protocol.ThreadKindCaptain}}, HostID: d.hostID}); err != nil {
 			t.Fatal(err)
 		}
 	}
