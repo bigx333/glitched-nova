@@ -43,6 +43,25 @@ type Place struct {
 	linked  bool                // a link is about to scroll the list
 	moved   bool                // the rows were placed since the last frame
 	kept    bool                // the app's state has where this list is
+	away    *readerPlace        // where a search took the reader from
+	want    string              // the row that is to come into view
+	tries   int                 // to get it or back there, as rows come meanwhile
+	list    placeList
+}
+
+// readerPlace is where a chat was before a search went through it.
+type readerPlace struct {
+	rows []state.ChatPlaceRow // none at the end
+	left bool
+}
+
+// placeList is what a Place asks of its list, which has no list before it is made.
+type placeList struct {
+	visible  func() (first, last int)
+	atEnd    func() bool
+	hold     func()
+	scrollTo func(row int, align style.Alignment)
+	toEnd    func()
 }
 
 // HasRoom reports whether the thread's list ends with the row of RoomKey.
@@ -73,17 +92,16 @@ func (p *Place) Row(key string, fn func()) {
 func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
 	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
 	p.room, p.back, p.shown, p.left, p.kept = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false, false
+	p.away, p.want, p.list = nil, "", placeList{list.Visible, list.AtEnd, list.HoldPlace, func(row int, align style.Alignment) {
+		list.HoldPlace()
+		list.ScrollTo(row, align)
+	}, list.ScrollToEnd}
+	ui.OnCleanup(func() { p.away, p.list = nil, placeList{} })
 	if place := st.ChatPlaceOf(p.Thread); st.PendingMessageJumpFor(p.Thread) == "" {
 		keys := ui.Untrack(p.Keys)
-		for _, row := range place {
-			if i := slices.Index(keys, row.Key); i >= 0 {
-				p.back, p.left, p.kept = &row, true, true
-				list.HoldPlace()
-				list.ScrollTo(i, style.Start)
-				break
-			}
-		}
-		if p.back == nil && place != nil {
+		if p.goBack(keys, place) {
+			p.left, p.kept = true, true
+		} else if place != nil {
 			st.KeepChatPlace(p.Thread, nil) // Its rows are gone.
 		}
 	}
@@ -93,7 +111,7 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 		return st.NewestAsked(p.Thread)
 	}, func(asked, _ int) {
 		if asked != seen { // It also runs as the list is made.
-			seen, p.back = asked, nil
+			seen, p.back, p.away, p.want = asked, nil, nil, ""
 			list.ScrollToEnd()
 		}
 	})
@@ -141,8 +159,9 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 		return i, max(-top.At(box), 0), true
 	})
 	ui.AfterFrame(func() {
+		p.seek()
 		switch {
-		case p.back != nil || len(p.shown) == 0:
+		case p.back != nil || p.away != nil || len(p.shown) == 0:
 			return
 		case ui.Untrack(list.AtEnd):
 			p.left = false
@@ -163,7 +182,80 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 
 // Linked is called as a link to a message scrolls the list, which isn't the user
 // scrolling away from the end.
-func (p *Place) Linked() { p.linked = true }
+func (p *Place) Linked() { p.linked, p.away, p.want = true, nil, "" }
+
+// goBack scrolls to the first of rows that is still there, and reports whether
+// one is.
+func (p *Place) goBack(keys []string, rows []state.ChatPlaceRow) bool {
+	for _, row := range rows {
+		if i := slices.Index(keys, row.Key); i >= 0 {
+			p.back, p.want, p.tries = &row, "", 0
+			p.list.scrollTo(i, style.Start)
+			return true
+		}
+	}
+	return false
+}
+
+// Leave notes where the reader is, before a search scrolls to its first match.
+// Until Return the chat's place stays that one, also for the next time it opens.
+// What the search opens at the end of the chat doesn't scroll it.
+func (p *Place) Leave() {
+	if p.list.atEnd == nil {
+		return
+	}
+	if p.list.hold(); p.away != nil {
+		return
+	}
+	p.away = &readerPlace{left: p.left}
+	if !ui.Untrack(p.list.atEnd) {
+		p.away.rows = p.shown
+	}
+}
+
+// Show scrolls to the row of key, unless it is in view. It isn't the user
+// scrolling.
+func (p *Place) Show(key string) {
+	if p.list.hold != nil {
+		p.back, p.want, p.tries = nil, key, 0
+		p.list.hold() // for another frame, after which seek scrolls
+	}
+}
+
+// seek scrolls to the row that is to come into view. The rows of the last frame
+// may have moved since it was asked for, as earlier messages load.
+func (p *Place) seek() {
+	key, align := p.want, style.Center
+	if p.back != nil {
+		key, align = p.back.Key, style.Start
+	}
+	if key == "" {
+		return
+	}
+	i := slices.Index(ui.Untrack(p.Keys), key)
+	first, last := p.list.visible()
+	if there := p.back == nil && first <= i && i < last; there || i < 0 || p.tries == 10 {
+		p.back, p.want = nil, ""
+		return
+	}
+	p.tries++
+	p.list.scrollTo(i, align)
+}
+
+// Return goes back to where Leave was called.
+func (p *Place) Return() {
+	was := p.away
+	if was == nil {
+		return
+	}
+	p.away, p.left = nil, was.left
+	if !p.goBack(ui.Untrack(p.Keys), was.rows) {
+		p.list.toEnd()
+	}
+}
+
+// Stay makes what is in view the reader's place, as they went there themselves.
+func (p *Place) Stay() { p.away, p.want = nil, "" }
 
 // view returns the part of the list's box that shows rows.
 func (p *Place) view(box ui.Rect) ui.Rect {

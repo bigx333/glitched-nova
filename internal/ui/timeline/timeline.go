@@ -28,6 +28,19 @@ func SummaryTitle(m protocol.Message) string {
 	return protocol.Compacted
 }
 
+// BootstrapText is what the KindCaptainBootstrap of m has to open, or "".
+func BootstrapText(m protocol.Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	for _, pt := range m.Parts {
+		if text := strings.TrimSpace(pt.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
 // SummaryDetail is what the KindSummaryCard of m has to open, or "".
 func SummaryDetail(m protocol.Message) string {
 	if protocol.IsCompactionNote(m) {

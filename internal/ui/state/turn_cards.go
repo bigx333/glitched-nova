@@ -213,6 +213,30 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 	}
 }
 
+// MarkdownText returns the text that the chat shows of Markdown src, a line for
+// each paragraph, heading, cell, line of code and name of an alert.
+func MarkdownText(src string) string {
+	d := parser.Parse(src)
+	var b strings.Builder
+	for i := 1; i < d.Len(); i++ {
+		switch d.Block(i).Kind {
+		case parser.Paragraph, parser.Heading, parser.TableCell:
+			b.WriteString(parser.PlainText(d.Inlines(i)))
+		case parser.CodeBlock, parser.MathBlock, parser.HTMLBlock:
+			b.WriteString(d.Lines(i))
+		case parser.Quote:
+			if d.Block(i).Alert == parser.NoAlert {
+				continue
+			}
+			b.WriteString(d.Block(i).Alert.String())
+		default:
+			continue
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // MarkdownPlainText returns the text of Markdown src without its markup,
 // whitespace collapsed onto one line: code spans and blocks as their
 // code, emphasis and links as their text, headings and list items
