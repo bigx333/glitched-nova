@@ -143,21 +143,53 @@ func TestMobileRollbackFromTheListAsksFirst(t *testing.T) {
 	}
 }
 
-func TestMobileMentions(t *testing.T) {
-	be, st, sh, write, offers, tap := commandsPhone(t, "th-1")
-	write("Look at @ma")
+// COMP-21. Picking a file gives it a visible background and makes it
+// one piece to Backspace. Typing the same path leaves it as plain text.
+func TestPhoneFileMentionIsAChip(t *testing.T) {
+	be := &mockMobileBackend{files: []string{"cmd/main.go", "README.md"}}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	tt := newPhoneTester(t, st, sh)
+	tt.SetReduceMotion(true)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+
+	// Use the caret to measure the file in the current font.
+	typeDraft(tt, sh, "Look at ")
+	start := tt.TextInputState().Caret
+	tt.Type("@cmd/main.go ")
+	wantPhoneMessage(t, tt, "Look at @cmd/main.go ")
+	end := tt.TextInputState().Caret
+	file := ui.Rect{X: float32(start.X), Y: float32(start.Y), W: float32(end.X - start.X), H: float32(start.H)}
+	plain := colorsIn(tt.Image(), file)
+
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("Look at @ma")
+	tt.Frame()
 	if p := be.asked(protocol.MethodSearchFiles); len(p) == 0 || p[len(p)-1].(protocol.SearchFilesParams).RootPath != "/srv/repos/capy-swarm" || p[len(p)-1].(protocol.SearchFilesParams).Query != "ma" {
 		t.Fatalf("searched %+v", p)
 	}
-	tap("Mention cmd/main.go")
-	if sh.DraftText != "Look at @cmd/main.go " {
-		t.Errorf("the draft is %q", sh.DraftText)
+	tapByLabel(t, tt, "Mention cmd/main.go")
+	wantPhoneMessage(t, tt, "Look at @cmd/main.go ")
+	// The chip fills the space behind the letters. Its translucent
+	// background can have several shades across the field.
+	changed := 0
+	for c, n := range colorsIn(tt.Image(), file) {
+		changed += max(0, n-plain[c])
 	}
-	sh.draftTextSig.Set("Look at @cmd/main.g") // as Backspace over a selection
-	ui.Flush()
-	if sh.DraftText != "Look at " {
-		t.Errorf("a chip is deleted in parts: %q", sh.DraftText)
+	if changed == 0 || changed < int(file.W*file.H/2) {
+		t.Errorf("no chip behind the file at %v, only %d pixels changed color", file, changed)
 	}
+	tt.Key(0, ui.KeyEnd)
+	tt.Key(0, ui.KeyBackspace)
+	wantPhoneMessage(t, tt, "Look at @cmd/main.go")
+	tt.Key(0, ui.KeyBackspace)
+	wantPhoneMessage(t, tt, "Look at ")
+}
+
+func TestMobileMentions(t *testing.T) {
+	be, st, sh, write, offers, tap := commandsPhone(t, "th-1")
 	write("Like in @work")
 	if offers("Mention Work elsewhere") {
 		t.Error("a thread on another machine is offered")
