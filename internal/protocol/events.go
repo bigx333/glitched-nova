@@ -199,6 +199,9 @@ type RunEndDelta struct {
 	Status RunStatus   `json:"status"`
 	Error  string      `json:"error,omitempty"`
 	Usage  *TokenUsage `json:"usage,omitempty"`
+	// As in Run.
+	StartedBy RunStarter `json:"startedBy,omitempty"`
+	Answer    string     `json:"answer,omitempty"`
 }
 
 // TurnStartDelta is emitted at the start of an assistant turn inside a run.

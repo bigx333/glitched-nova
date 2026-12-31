@@ -2317,6 +2317,15 @@ func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
 	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
 }
 
+// startedBy is for the runs that a call starts. If it comes from an app, a
+// thread's first run is left open: the thread may be crew.
+func startedBy(ctx context.Context) protocol.RunStarter {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		return protocol.RunByItself
+	}
+	return ""
+}
+
 func rpcScopeFromContext(ctx context.Context) protocol.Scope {
 	if v, ok := ctx.Value(rpcScopeContextKey{}).(protocol.Scope); ok && v != "" {
 		return v

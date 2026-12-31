@@ -587,6 +587,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 				SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
+			joins(redispatchedBy(notification), thread.ActiveRunID),
 		}, projections...),
 		Effects: []store.EffectInput{
 			{
@@ -603,6 +604,15 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		e.steeredNews.Delete(steerID)
 	}
 	return err
+}
+
+// redispatchedBy tells whose words go to an agent without a user message of
+// their own: a notification, or else a steer that is delivered again.
+func redispatchedBy(notification bool) protocol.RunStarter {
+	if notification {
+		return protocol.RunByItself
+	}
+	return protocol.RunByUser
 }
 
 func (e *Engine) startNotificationTurnLocked(
@@ -645,6 +655,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  redispatchedBy(notification),
 	}
 
 	e.turnModes.Store(run.ID, permMode)
@@ -693,11 +704,11 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+					status, error, usage_json, started_at, completed_at, started_by
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(),
+					string(run.Status), now.UnixNano(), string(run.StartedBy),
 				},
 			},
 			{

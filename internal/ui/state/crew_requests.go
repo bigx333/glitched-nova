@@ -41,6 +41,27 @@ func (s *AppState) ShowCards(card func() string) {
 	})
 }
 
+// shownChat is a chat that is made now.
+type shownChat struct {
+	threadID string
+	seen     func() bool
+}
+
+// ShowChat has ThreadOnScreen know of threadID's chat while that is there.
+func (s *AppState) ShowChat(threadID string) {
+	c := ui.Current()
+	chat := &shownChat{threadID, func() bool { return c.WindowActive().Peek() && !theme.Covered(c) }}
+	s.chats = append(s.chats, chat)
+	ui.OnCleanup(func() {
+		s.chats = slices.DeleteFunc(s.chats, func(o *shownChat) bool { return o == chat })
+	})
+}
+
+// ThreadOnScreen reports whether the user can see a thread's chat.
+func (s *AppState) ThreadOnScreen(threadID string) bool {
+	return slices.ContainsFunc(s.chats, func(c *shownChat) bool { return c.threadID == threadID && c.seen() })
+}
+
 // CardOnScreen returns the key of the request whose card the user can see, or "".
 func (s *AppState) CardOnScreen() string {
 	if s.cards == nil {

@@ -174,15 +174,16 @@ func (s *Server) pushOpenRequests(hostID string) {
 	})
 }
 
-// pushText returns what a notification says. If the user hides the
-// thread's title, it is the same for all threads: it goes through Google and
-// may show on a locked phone.
+// pushText returns what a notification says: the thread's title and what
+// happened, in fixed words. It goes through Google or Apple and may show on a
+// locked phone, so nothing else of the thread may be in it. If the user hides
+// the title too, it is the same for all threads.
 func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error) {
 	prefs, err := s.store.GetPreferences(ctx)
 	if err != nil {
 		return "", "", false, err
 	}
-	crew := false
+	name, crew := "", false
 	if !prefs.PushHideTitles || ev.RunStatus == protocol.RunStatusCompleted {
 		var th protocol.Thread
 		th, err = s.threadForPush(ctx, ev)
@@ -190,15 +191,17 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 			return "", "", false, nil // deleted
 		}
 		if !prefs.PushHideTitles {
-			body = th.Title
+			name = th.Title
 		}
 		_, noLink := s.store.CrewLink(ctx, ev.ThreadID)
 		crew = notice.IsCrew(th, noLink == nil)
 	}
 	if ev.RequestID != "" {
-		return notice.NeedsInput, body, s.stillAsks(ctx, ev), nil
+		title, body = notice.Text(name, notice.NeedsAnswer, "")
+		return title, body, s.stillAsks(ctx, ev), nil
 	}
-	title, tell = notice.RunEnd(ev.RunStatus, crew)
+	what, tell := notice.RunEnd(ev.RunStatus, ev.StartedBy, crew)
+	title, body = notice.Text(name, what, "")
 	if ev.RunStatus != protocol.RunStatusCompleted {
 		err = nil // It is told of whoever's thread it is.
 	}

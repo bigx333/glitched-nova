@@ -395,6 +395,7 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.lastFlush = now
 	as.mu.Unlock()
@@ -532,6 +533,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.interleavedAt = time.Time{}
 	as.reopenBaseUsage = baseUsage
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
 	as.reasonRedactHeld = ""

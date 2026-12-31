@@ -26,10 +26,10 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 		event   int
 		want    []string
 	}{
-		{"the event comes after the thread is idle", "complete", protocol.RunStatusCompleted, early, []string{"Turn completed"}},
-		{"the event never comes", "complete", protocol.RunStatusCompleted, never, []string{"Turn completed"}},
-		{"the event comes after all", "complete", protocol.RunStatusCompleted, late, []string{"Turn completed"}},
-		{"a failed run, no event", "error", protocol.RunStatusFailed, never, []string{"Run failed"}},
+		{"the event comes after the thread is idle", "complete", protocol.RunStatusCompleted, early, []string{"T: Finished"}},
+		{"the event never comes", "complete", protocol.RunStatusCompleted, never, []string{"T: Finished"}},
+		{"the event comes after all", "complete", protocol.RunStatusCompleted, late, []string{"T: Finished"}},
+		{"a failed run, no event", "error", protocol.RunStatusFailed, never, []string{"T: Failed"}},
 		{"a stopped run, no event", "aborted", protocol.RunStatusInterrupted, never, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,7 +61,7 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 				b.runEndGrace = 300 * time.Millisecond
 			}
 			var told []string
-			b.SetNotifyFunc(func(title, _, _, _ string) { told = append(told, title) })
+			b.SetNotifyFunc(func(_, title, body, _ string) { told = append(told, title+": "+body) })
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { defer close(done); _ = b.RunEventStream(ctx, st, nil) }()
@@ -100,7 +100,7 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 			ui.eventually(t, "the end of the run", heard)
 			if tc.event == late {
 				send("th")
-				tc.want = append(tc.want, tc.want[0]) // For the next one, which shows that this one was handled.
+				tc.want = append(tc.want, "Finished: ") // For the next one, which has no name and shows that this one was handled.
 				send("other")
 				ui.eventually(t, "the late event", func() bool { return b.heardOf("other", ended) })
 			}
@@ -158,8 +158,8 @@ func TestHowARunOnAnotherHostEnded(t *testing.T) {
 		i := slices.IndexFunc(list.Threads, func(x protocol.Thread) bool { return x.ID == th.ID })
 		if i >= 0 && list.Threads[i].LastTurnEndedAt != nil && list.Threads[i].Status == protocol.ThreadStatusIdle {
 			end := *list.Threads[i].LastTurnEndedAt
-			if status, _, err := howRunEnded(ctx, cli, th.ID, end); err != nil || status != protocol.RunStatusCompleted {
-				t.Errorf("the run ended as %q, %v", status, err)
+			if run, err := howRunEnded(ctx, cli, th.ID, end); err != nil || run.Status != protocol.RunStatusCompleted || run.StartedBy != protocol.RunByUser || run.Answer == "" {
+				t.Errorf("the run ended as %+v, %v", run, err)
 			}
 			return
 		}

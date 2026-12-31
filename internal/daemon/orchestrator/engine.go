@@ -385,6 +385,8 @@ type activeSession struct {
 	// streamingBlock is the provider's name for the block of text or reasoning
 	// that came last, until the output after it: a split waits for its end.
 	splitBeforeOutput   bool
+	answerAt            int  // Where in assistantText the text after the last tool call begins.
+	toolSinceText       bool // A tool was called after the text so far.
 	streamingBlock      string
 	interleavedAt       time.Time
 	splitSteers         map[string]bool
@@ -1479,9 +1481,9 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 				SQL: `UPDATE threads SET subagent_report_turns=0 WHERE id=?`, Args: []any{thread.ID},
 			},
 			{
-				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json)
-				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON)},
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by)
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON), string(p.StartedBy)},
 			},
 		},
 		Events: []store.EventInput{
@@ -1573,6 +1575,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
 			dequeue(p),
+			joins(p.StartedBy, thread.ActiveRunID),
 		},
 		Events: []store.EventInput{
 			{
@@ -1675,6 +1678,7 @@ func (e *Engine) startTurnLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  p.StartedBy,
 	}
 
 	// The thread's settings aren't among them: they were stored if they were
@@ -1763,11 +1767,11 @@ func (e *Engine) startTurnLocked(
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+					status, error, usage_json, started_at, completed_at, started_by
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(),
+					string(run.Status), now.UnixNano(), string(run.StartedBy),
 				},
 			},
 			msgStmt,
@@ -2136,6 +2140,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	resolved.Status = newStatus
 	resolved.Resolution = &resCopy
 	resolved.ResolvedAt = &now
+	var answeredBy protocol.RunStarter // An answer is the user's words. A permission isn't.
+	if resolved.Kind == protocol.RequestKindClarify && newStatus == protocol.RequestStatusResolved {
+		answeredBy = protocol.RunByUser
+	}
 
 	hint := protocol.HintEvent{
 		Table:     protocol.TableRuntimeRequests,
@@ -2173,6 +2181,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
+			joins(answeredBy, resolved.RunID),
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE
@@ -2592,6 +2601,15 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
 }
 
+// joins has the run that a message goes into count as the user's, if the
+// message is.
+func joins(by protocol.RunStarter, runID string) sqlite.Statement {
+	if by != protocol.RunByUser {
+		runID = ""
+	}
+	return store.RunIsByUser(runID)
+}
+
 // dequeue takes p out of the queue, if it is there, along with its sending.
 func dequeue(p protocol.MessageSendParams) sqlite.Statement {
 	return sqlite.Statement{SQL: `DELETE FROM queued_messages WHERE id = ?`, Args: []any{p.FromQueue}}
@@ -2599,7 +2617,7 @@ func dequeue(p protocol.MessageSendParams) sqlite.Statement {
 
 // queuedSendParams sends qm, which is still in its queue, with its own settings.
 func queuedSendParams(qm protocol.QueuedMessage, attachmentIDs []string, delivery string) protocol.MessageSendParams {
-	p := protocol.MessageSendParams{ThreadID: qm.ThreadID, Text: qm.Text, AttachmentIDs: attachmentIDs, Delivery: delivery, FromQueue: qm.ID}
+	p := protocol.MessageSendParams{ThreadID: qm.ThreadID, Text: qm.Text, AttachmentIDs: attachmentIDs, Delivery: delivery, FromQueue: qm.ID, StartedBy: qm.StartedBy}
 	if own := qm.Settings; own != nil {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = own.ProviderID, own.ModelID, own.Effort, own.Speed
 		p.PermissionMode = own.PermissionMode
@@ -2641,6 +2659,7 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 			Text:          p.Text,
 			AttachmentIDs: attachmentIDs(edited.Attachments),
 			Delivery:      "interrupt",
+			StartedBy:     protocol.RunByUser,
 		}, &edited)
 		if err != nil {
 			return protocol.MessageSendResult{Message: &edited}, err
@@ -2702,6 +2721,7 @@ func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.
 		AttachmentIDs: attachmentIDs(msg.Attachments),
 		ModelID:       p.ModelID,
 		Delivery:      "interrupt",
+		StartedBy:     protocol.RunByUser,
 	})
 }
 
@@ -2951,6 +2971,7 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 			ThreadID:      child.ID,
 			Text:          p.InitialPrompt,
 			AttachmentIDs: p.AttachmentIDs,
+			StartedBy:     protocol.RunByItself,
 		})
 	}
 	return child, nil
@@ -3270,6 +3291,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
 	as.reasonRedactHeld = ""
@@ -4507,6 +4529,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
+		heldText := len(as.textRedactHeld)
 		deltaText := as.textBlocks.next(ev.TextDelta.BlockID, ev.TextDelta.Delta, as.assistantText.String(), as.textRedactHeld)
 		if len(redactVals) > 0 {
 			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
@@ -4515,6 +4538,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.textRedactHeld = ""
 		}
 		textAt := as.assistantText.Len()
+		if as.toolSinceText && strings.TrimSpace(ev.TextDelta.Delta) != "" {
+			as.answerAt, as.toolSinceText = textAt+heldText, false
+		}
 		if deltaText != "" {
 			as.assistantText.WriteString(deltaText)
 		}
@@ -4645,6 +4671,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				as.streamingBlock = ""
 			}
 			as.activeMsgItems++
+			as.toolSinceText = true
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -5084,6 +5111,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
+	answerAt := as.answerAt
 	if len(redactVals) > 0 {
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
@@ -5345,6 +5373,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			}
 		}
 	}
+	if said := answerFrom(textSnap, answerAt); said != "" {
+		_ = e.store.SetRunAnswer(ctx, runID, said)
+	}
 	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
@@ -5398,12 +5429,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		ThreadID:  as.threadID,
 		RunID:     runID,
 		Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{
-			RunID:  runID,
-			Status: runStatus,
-			Error:  errMsg,
-			Usage:  runUsage,
-		},
+		RunEnd:    e.runEnd(ctx, runID, runStatus, errMsg, runUsage),
 	}
 	threadHint := protocol.HintEvent{
 		Table:     protocol.TableThreads,
@@ -5851,12 +5877,15 @@ func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (prot
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
 	}
+	if len(existing) > 0 { // What it answers went into that one.
+		run.StartedBy = existing[len(existing)-1].StartedBy
+	}
 	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO runs (
 			id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-			status, error, usage_json, started_at, completed_at
-		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
-		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano()},
+			status, error, usage_json, started_at, completed_at, started_by
+		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
+		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano(), string(run.StartedBy)},
 	}})
 	return run, err
 }
@@ -6400,11 +6429,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 		ThreadID:  thread.ID,
 		RunID:     runID,
 		Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{
-			RunID:  runID,
-			Status: protocol.RunStatusFailed,
-			Error:  errMsg,
-		},
+		RunEnd:    e.runEnd(ctx, runID, protocol.RunStatusFailed, errMsg, nil),
 	})
 
 	scopes := protocol.HintScopes{
