@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,6 +18,23 @@ const (
 	Compacted    = "Context compacted"
 	NotCompacted = "Couldn't compact the context"
 )
+
+// What it begins with if Nova did so before the cache of an idle thread expired.
+// It has to fit on a phone with the sizes, so IdleCompactionReason says the rest.
+const (
+	IdleCompacted        = "Compacted while idle"
+	NotIdleCompacted     = "Couldn't compact while idle"
+	IdleCompactionReason = "The thread was idle, and its prompt cache was about to expire. A large context that is no longer cached makes the next message slow and expensive. The setting is \"Compact before cache expires\"."
+)
+
+// IdleCompactionText is CompactionText for such a compaction. problem says why it
+// failed, if it did.
+func IdleCompactionText(before, after int64, problem string) string {
+	if problem != "" {
+		return NotIdleCompacted + "\n\n" + problem
+	}
+	return IdleCompacted + strings.TrimPrefix(CompactionText(before, after, false, IdleCompactionReason), Compacted)
+}
 
 // CompactionText is the text of a message about a compaction that took the context
 // from before to after tokens, as far as the agent says. more is what the user
@@ -41,7 +59,7 @@ func CompactionText(before, after int64, failed bool, more string) string {
 // conversation, unlike one with a summary of what came before.
 func IsCompactionNote(m Message) bool {
 	return m.Role == RoleSystem && len(m.Parts) == 1 && m.Parts[0].Type == PartCompact &&
-		(m.Status != "complete" || strings.HasPrefix(m.Text, Compacted) || strings.HasPrefix(m.Text, NotCompacted))
+		(m.Status != "complete" || slices.ContainsFunc([]string{Compacted, NotCompacted, IdleCompacted, NotIdleCompacted}, func(start string) bool { return strings.HasPrefix(m.Text, start) }))
 }
 
 // FormatTokens formats a token count as 516, 6.7K, 301.8K or 1.3M, dropping a

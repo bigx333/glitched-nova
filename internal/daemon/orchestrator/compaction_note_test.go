@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +151,66 @@ func TestSecretsStayOutOfWhyACompactionFailed(t *testing.T) {
 	ev := redactAgentEvent(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Error: why}}, map[string]string{"LOGIN": "someone@example.com:hunter2-hunter2"})
 	if got := ev.Compacted.Error; strings.Contains(got, "hunter2") || strings.Contains(got, "@") || !strings.HasPrefix(got, "refused ") {
 		t.Errorf("it says %q", got)
+	}
+}
+
+// A compaction before the cache expires leaves a line that says why. The thread
+// isn't unread or higher in the lists for it.
+func TestIdleCompactionLeavesALineAndNothingElse(t *testing.T) {
+	ctx := context.Background()
+	turnEnded := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		how  *provider.CompactedEvent
+		used int64 // in the context before; 45K are after
+		want string
+	}{
+		"with its size":            {&provider.CompactedEvent{Before: 367_000, After: 21_400}, 0, protocol.IdleCompactionText(367_000, 21_400, "")},
+		"failed":                   {&provider.CompactedEvent{Error: "too short"}, 0, protocol.IdleCompactionText(0, 0, "too short")},
+		"only the context shrinks": {nil, 210_000, protocol.IdleCompactionText(210_000, 45_000, "")},
+		"nothing told":             {nil, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			if _, err := st.UpdatePreferences(ctx, []byte(`{"compactBeforeExpire":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(&idleCompactMockAdapter{driverID: provider.ClaudeDriverID, compactHow: tc.how}),
+				EffectPollInterval: 15 * time.Millisecond, Now: func() time.Time { return turnEnded.Add(54*time.Minute + 10*time.Second) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			th := seedCompletedClaudeThread(t, st, turnEnded, turnEnded.Add(time.Hour))
+			if tc.used > 0 {
+				if err := st.UpdateThreadContextUsage(ctx, th.ID, &protocol.ContextUsage{UsedTokens: tc.used, LimitTokens: 1_000_000}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eng.SetIdleCompaction(true)
+			eng.StartEffectWorkers(ctx)
+			defer func() { _ = eng.Shutdown(context.Background()) }()
+			var after protocol.Thread
+			waitUntil(t, 5*time.Second, func() bool {
+				after, _ = st.GetThread(ctx, th.ID)
+				return after.CacheExpires == nil && !eng.compacting(th.ID)
+			}, "it doesn't compact")
+			got, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"build feature"}
+			if tc.want != "" {
+				want = append(want, tc.want)
+			}
+			var texts []string
+			for _, m := range got.Messages {
+				texts = append(texts, m.Text)
+			}
+			if !slices.Equal(texts, want) {
+				t.Errorf("the chat is %q, want %q", texts, want)
+			}
+			if after.UnreadCount != 0 || after.NeedsAttention || !after.LastMessageAt.Equal(*th.LastMessageAt) {
+				t.Errorf("the thread asks for attention: %+v", after)
+			}
+		})
 	}
 }

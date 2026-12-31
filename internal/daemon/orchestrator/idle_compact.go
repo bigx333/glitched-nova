@@ -527,6 +527,8 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
 	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)
+	// A message that calls this off waits until it has ended, so the line goes above it.
+	e.noteIdleCompaction(fresh, out, err, compactCtx.Err() != nil)
 	if err != nil {
 		if errors.Is(err, provider.ErrCompactDeclined) || compactCtx.Err() == nil {
 			e.markSilentCompacted(fresh.ID, freshLast.RunID)

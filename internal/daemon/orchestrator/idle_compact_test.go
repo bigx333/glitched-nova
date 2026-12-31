@@ -169,8 +169,9 @@ type idleCompactMockAdapter struct {
 	mu            sync.Mutex
 	compactCalls  []provider.SessionRequest
 	compactInputs []provider.TurnInput
-	compactBlock  chan struct{} // optional block while inside silent /compact
-	compactEnter  chan struct{} // optional signal when silent /compact begins
+	compactBlock  chan struct{}            // optional block while inside silent /compact
+	compactEnter  chan struct{}            // optional signal when silent /compact begins
+	compactHow    *provider.CompactedEvent // optional answer to a silent /compact
 	preempted     atomic.Bool
 }
 
@@ -273,6 +274,12 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 					s.adapter.preempted.Store(true)
 					return
 				}
+			}
+			s.adapter.mu.Lock()
+			how := s.adapter.compactHow
+			s.adapter.mu.Unlock()
+			if how != nil {
+				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: how})
 			}
 			if input.Compact {
 				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{}})
