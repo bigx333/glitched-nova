@@ -422,26 +422,47 @@ func (s *Server) runsOnBoat(ctx context.Context, hostID string) *protocol.Host {
 // novadNotReached starts the repair that a message gets, if the user opens a chat or
 // does something else on a machine whose novad doesn't answer. The caller doesn't wait
 // for it. What the apps read by themselves for every machine is no use of one.
-func (s *Server) novadNotReached(hostID, method string, err error) error {
-	if hosts.IsPassiveRemoteMethod(method) && method != protocol.MethodMessageList || errors.Is(err, errMachineAsleep) {
+func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err error) error {
+	if hosts.IsPassiveRemoteMethod(method) && method != protocol.MethodMessageList || errors.Is(err, errMachineAsleep) ||
+		errors.Is(ctx.Err(), context.Canceled) { // The user left.
 		return err
 	}
 	h := s.runsOnBoat(s.bgCtx, hostID)
 	if reason, _ := whyNotReached(err); h == nil || reason != notReached {
 		return err
 	}
-	now := time.Now()
-	last, before := s.repairsByUse.Swap(hostID, now)
-	if before && now.Sub(last.(time.Time)) < deadNovadPauses[0] { // An open chat asks again and again.
-		s.repairsByUse.Store(hostID, last)
-	} else {
+	// One at a time, with a pause after it: an open chat asks again and again.
+	if _, busy := s.repairsByUse.LoadOrStore(hostID, true); !busy {
 		s.goCleanup(func() {
+			defer s.repairsByUse.Delete(hostID)
 			ctx, cancel := context.WithTimeout(s.bgCtx, waitingDeliverTimeout)
 			defer cancel()
 			if _, err := s.connectAwake(hosts.WithoutWaking(ctx, hostID), hostID, true); err != nil && ctx.Err() == nil {
 				slog.Warn("repair a sandbox for its use", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
 			}
+			select {
+			case <-time.After(deadNovadPauses[0]):
+			case <-s.bgCtx.Done():
+			}
 		})
 	}
 	return &notAnsweringError{err, cmp.Or(h.Name, "this machine")}
+}
+
+// connectByUser is Connect for the user. On a Boat machine that runs it starts novad
+// if that has ended, and it wakes one that Boat stopped without the hub noticing.
+func (s *Server) connectByUser(ctx context.Context, hostID string) (protocol.Host, error) {
+	was := s.runsOnBoat(ctx, hostID)
+	if was == nil {
+		return s.hosts.Connect(ctx, hostID)
+	}
+	h, err := s.connectAwake(ctx, hostID, true)
+	if errors.Is(err, errMachineAsleep) {
+		s.reconcileBoatState(ctx, *was, nil)
+		return s.hosts.Connect(ctx, hostID)
+	}
+	if reason, _ := whyNotReached(err); err != nil && reason == notReached && ctx.Err() == nil {
+		err = &notAnsweringError{err, cmp.Or(was.Name, "this machine")}
+	}
+	return h, err
 }

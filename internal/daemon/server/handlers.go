@@ -28,6 +28,9 @@ func mapRPCError(err error) *protocol.RPCError {
 	if err == nil {
 		return nil
 	}
+	if silent, ok := errors.AsType[*notAnsweringError](err); ok { // It may wrap an RPCError.
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, silent.Error(), true)
+	}
 	var rpcErr *protocol.RPCError
 	if errors.As(err, &rpcErr) {
 		return rpcErr

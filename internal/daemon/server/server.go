@@ -430,7 +430,7 @@ type Server struct {
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
-	repairsByUse          sync.Map // host ID to when, see novadNotReached
+	repairsByUse          sync.Map // host IDs, see novadNotReached
 	novadWatches          sync.Map // *novadWatch by host ID
 	novadRepair           chan struct{} // holds a value during repairNovad
 	atStepForTest         func(step string)

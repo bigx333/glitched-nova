@@ -1,9 +1,12 @@
 package server_test
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
 
@@ -18,6 +21,93 @@ func TestConnectRepairsADeadNovad(t *testing.T) {
 	}
 	if h := d.row(); h.Status != protocol.HostStatusOnline || h.LastError != "" || d.box.startCalls.Load() != d.starts {
 		t.Errorf("%s, %q, woken %d times", h.Status, h.LastError, d.box.startCalls.Load()-d.starts)
+	}
+}
+
+// The hub itself is no sandbox, and connecting to it works as ever.
+func TestConnectToTheHubItself(t *testing.T) {
+	d := &deadBox{tokenHub: newTokenHub(t)}
+	for _, id := range []string{"", "local"} {
+		if _, err := d.cli.HostConnect(t.Context(), id); err != nil {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+}
+
+// Boat stopped the machine, and the hub hasn't noticed. Connect wakes it at once.
+func TestConnectWakesAMachineThatBoatStopped(t *testing.T) {
+	d := newDeadBox(t, false)
+	d.disconnect()
+	d.revive()
+	id := d.row().Sandbox.SandboxID
+	d.box.mockSandboxAdapter.mu.Lock()
+	inst := d.box.sandboxes[id]
+	inst.State = sandbox.StateStopped
+	d.box.sandboxes[id] = inst
+	d.box.mockSandboxAdapter.mu.Unlock()
+	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.startCalls.Load() != d.starts+1 {
+		t.Errorf("%v, woken %d times", err, d.box.startCalls.Load()-d.starts)
+	}
+}
+
+// A novad that runs and doesn't answer stays, and Connect says so in words.
+func TestConnectSaysThatNovadIsNotAnswering(t *testing.T) {
+	d := &deadBox{tokenHub: newTokenHub(t)}
+	d.disconnect()
+	d.box.hangs.Store(true)
+	before := d.box.bootstraps()
+	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err == nil || strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "answer") {
+		t.Errorf("it says %v", err)
+	}
+	if n := d.box.bootstraps() - before; n != 0 {
+		t.Errorf("set up %d times", n)
+	}
+}
+
+// The watcher has found it dead and left it to the next use. A chat that the hub has
+// no copy of says what happens, and not that the user should wake the machine.
+func TestReadingAMarkedMachineSaysWhatHappens(t *testing.T) {
+	d := &deadBox{tokenHub: newTokenHub(t)}
+	th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.disconnect()
+	d.die()
+	d.passes(4)
+	if !d.row().Sandbox.NeedsBootstrap {
+		t.Fatal("the watcher didn't mark it")
+	}
+	d.revive()
+	before := d.box.bootstraps()
+	if _, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50}); err != nil && !strings.Contains(err.Error(), "isn't answering") {
+		t.Errorf("it says %v", err)
+	}
+	waitUntil(t, "the repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
+	if n := d.box.bootstraps() - before; n != 1 {
+		t.Errorf("set up %d times", n)
+	}
+}
+
+// A read that its caller gave up starts nothing.
+func TestALeftReadRepairsNothing(t *testing.T) {
+	d := &deadBox{tokenHub: newTokenHub(t)}
+	th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.disconnect()
+	d.die()
+	d.revive()
+	before := d.box.bootstraps()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := d.hub.Hosts().ProxyRPC(ctx, d.hostID, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: th.ID}); err == nil {
+		t.Error("it was answered")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := d.box.bootstraps() - before; n != 0 {
+		t.Errorf("set up %d times", n)
 	}
 }
 
