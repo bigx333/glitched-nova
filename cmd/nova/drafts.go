@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -34,7 +34,7 @@ func writeDrafts(path string, drafts map[string]state.ComposerDraft) error {
 	if err != nil {
 		return err
 	}
-	return lifecycle.WriteFileAtomic(path, data, 0o600)
+	return atomicfile.Write(path, data, 0o600)
 }
 
 // removeDraftsForHub drops what was kept for a hub that was removed.

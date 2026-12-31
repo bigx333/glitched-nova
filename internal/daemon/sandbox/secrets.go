@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/protocol"
 )
 
@@ -473,7 +473,7 @@ func (s *SecretStore) persistFileLocked(path string, data map[string]map[string]
 		return fmt.Errorf("marshal sandbox secrets file: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := lifecycle.WriteFileAtomic(path, raw, 0o600); err != nil {
+	if err := atomicfile.Write(path, raw, 0o600); err != nil {
 		return fmt.Errorf("write sandbox secrets file: %w", err)
 	}
 	return nil

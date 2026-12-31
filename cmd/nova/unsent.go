@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -65,7 +65,7 @@ func writeUnsent(path string, all map[string][]state.UnsentMessage) error {
 	if err != nil {
 		return err
 	}
-	err = lifecycle.WriteFileAtomic(path, data, 0o600)
+	err = atomicfile.Write(path, data, 0o600)
 	if err != nil {
 		// Its last step comes after the new file is in place. That one counts then:
 		// the message would be in the list and still in its message box.

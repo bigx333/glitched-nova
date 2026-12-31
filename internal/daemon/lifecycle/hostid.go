@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"glitched-nova/internal/atomicfile"
 )
 
 // errInvalidHostID is a host-id file that can be read but holds no ID.
@@ -52,7 +54,7 @@ func EnsureHostID(dataDir string) (string, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Corrupted/invalid host-id file: replace atomically.
 		id := uuid.NewString()
-		if writeErr := WriteFileAtomic(filepath.Join(dataDir, HostIDFileName), []byte(id+"\n"), 0o600); writeErr != nil {
+		if writeErr := atomicfile.Write(filepath.Join(dataDir, HostIDFileName), []byte(id+"\n"), 0o600); writeErr != nil {
 			return "", fmt.Errorf("repair host-id: %w", writeErr)
 		}
 		return id, nil
@@ -113,7 +115,7 @@ func EnsureHostID(dataDir string) (string, error) {
 	}
 
 	// Fallback for filesystems that disallow hard links.
-	if err := WriteFileAtomic(target, data, 0o600); err != nil {
+	if err := atomicfile.Write(target, data, 0o600); err != nil {
 		return "", fmt.Errorf("write host-id: %w", err)
 	}
 	return id, nil

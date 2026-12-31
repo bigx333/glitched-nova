@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
@@ -107,7 +108,7 @@ func (hs *hostSecretStore) writeLocked(data map[string]hostSecretEntry) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return lifecycle.WriteFileAtomic(path, raw, 0o600)
+	return atomicfile.Write(path, raw, 0o600)
 }
 
 func (hs *hostSecretStore) Lookup(hostID string) (string, map[string]string, string, error) {
