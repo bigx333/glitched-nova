@@ -66,10 +66,13 @@ func (s *Server) agentSettings(ctx context.Context) provider.AgentSettings {
 	return s.fromHub.last
 }
 
-// compactsBeforeExpire goes by the hub on a sandbox, and else by prefs.
-func (s *Server) compactsBeforeExpire(prefs protocol.AppPreferences) bool {
-	if n := s.fromHub.current().Nova; n != nil && n.CompactBeforeExpire != nil {
-		return *n.CompactBeforeExpire
+// setIdleCompaction goes by the hub on a sandbox, and else by prefs.
+func (s *Server) setIdleCompaction(prefs protocol.AppPreferences) {
+	s.fromHub.mu.Lock()
+	defer s.fromHub.mu.Unlock()
+	on := prefs.CompactBeforeExpireEnabled()
+	if n := s.fromHub.last.Nova; n != nil && n.CompactBeforeExpire != nil {
+		on = *n.CompactBeforeExpire
 	}
-	return prefs.CompactBeforeExpireEnabled()
+	s.engine.SetIdleCompaction(on)
 }

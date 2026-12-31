@@ -48,7 +48,7 @@ func readChoices(t *testing.T, env map[string]string, claude, codex string) (Age
 func TestOnlyTheListedSettingsAreReadFromTheHub(t *testing.T) {
 	_, got := readChoices(t, map[string]string{"ANTHROPIC_API_KEY": "SECRET"}, `{
 		"autoCompactWindow": 400000, "idleCompaction": false, "precomputeCompactionEnabled": true, "alwaysThinkingEnabled": false, "outputStyle": "Concise",
-		"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000, "effortLevel": "SECRET"}, "opus": {"autoCompactWindow": "auto"}, "SECRET /bin/x": {"autoCompactWindow": 200000}},
+		"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000, "effortLevel": "SECRET"}, "opus": {"autoCompactWindow": "auto"}, "SECRET /bin/x": {"autoCompactWindow": 200000}, "claude-secret": {"autoCompactWindow": 200000}, "claude-opus-5-secret": {"autoCompactWindow": 200000}},
 		"apiKeyHelper": "/bin/SECRET", "env": {"TOKEN": "SECRET", "PORT": 1}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "SECRET"}]}]},
 		"permissions": {"allow": ["Bash(SECRET)"]}, "mcpServers": {"x": {"command": "SECRET"}}, "statusLine": {"command": "SECRET"}, "language": "SECRET"
 	}`, `
@@ -97,7 +97,7 @@ func TestSettingsOfTheHubAreCheckedAgain(t *testing.T) {
 	off := false
 	had := AgentSettings{Claude: &ClaudeChoices{IdleCompaction: &off}, Codex: &CodexChoices{"web_search": "disabled"}}
 	var news AgentSettings
-	if err := json.Unmarshal([]byte(`{"claude":{"autoCompactWindow":5,"modelWindows":{"claude-x":7,"a b":200000,"opus":200000},"outputStyle":"Mine"},"later":1}`), &news); err != nil {
+	if err := json.Unmarshal([]byte(`{"claude":{"autoCompactWindow":5,"modelWindows":{"claude-opus-5-5":7,"a b":200000,"opus":200000},"outputStyle":"Mine"},"later":1}`), &news); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(had.Updated(news))
@@ -118,6 +118,8 @@ func TestAProjectsClaudeSettingsBeatTheHubs(t *testing.T) {
 		"all":     {`{"autoCompactWindow":200000,"idleCompaction":false}`, `{"outputStyle":"Mine"}`, `{}`},
 		"one model": {`{"modelSettings":{"claude-opus-5-5-20261101":{"autoCompactWindow":200000}}}`, ``,
 			`{"autoCompactWindow":400000,"idleCompaction":true,"modelSettings":{"claude-opus-5-5-20261101":{"autoCompactWindow":200000},"sonnet":{"autoCompactWindow":"auto"}},"outputStyle":"Concise"}`},
+		"a family": {`{"modelSettings":{"opus":{"autoCompactWindow":200000}}}`, ``,
+			`{"autoCompactWindow":400000,"idleCompaction":true,"modelSettings":{"opus":{"autoCompactWindow":200000},"sonnet":{"autoCompactWindow":"auto"}},"outputStyle":"Concise"}`},
 		"broken": {`{`, `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}},"idleCompaction":true}`,
 			`{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"},"sonnet":{"autoCompactWindow":"auto"}},"outputStyle":"Concise"}`},
 	} {
@@ -164,7 +166,7 @@ func TestCodexGetsTheHubsSettings(t *testing.T) {
 	}{
 		"project first":     {&hub, `"result":` + layers, "", false, []any{map[string]any{"web_search": "disabled"}}},
 		"resumed":           {&hub, `"result":` + layers, "old", false, []any{map[string]any{"web_search": "disabled"}}},
-		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{map[string]any{"web_search": "disabled", "model_verbosity": "high"}}},
+		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{nil}},
 		"refuses the value": {&hub, `"result":` + layers, "", true, []any{map[string]any{"web_search": "disabled"}, nil}},
 		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", false, []any{nil}},
 		"no hub":            {nil, `"result":{}`, "", false, []any{nil}},

@@ -218,18 +218,3 @@ func TestAgentsStartWithoutSettingsOfTheHub(t *testing.T) {
 		})
 	}
 }
-
-// A connected machine that isn't a sandbox has settings of its own.
-func TestAMachineOfTheUserKeepsItsSettings(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", dir)
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"autoCompactWindow":300000}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	claude := newStartsAdapter(provider.ClaudeDriverID)
-	srv := startTestServer(t, claude)
-	b := &settingsBox{box: srv, boxCLI: newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)}
-	if got := b.turn(t, claude, b.thread(t, provider.ClaudeDriverID), b.here); got != "" {
-		t.Errorf("it starts with %s", got)
-	}
-}

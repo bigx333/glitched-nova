@@ -54,8 +54,8 @@ type CodexChoices map[string]any
 var claudeOutputStyles = []string{"default", "Proactive", "Concise", "Explanatory", "Learning"}
 
 // claudeModelName keeps other text out of the one place where a name that the
-// user wrote is passed on.
-var claudeModelName = regexp.MustCompile(`^(claude-[a-z0-9.-]{1,48}|opus|sonnet|haiku|fable)$`)
+// user wrote is passed on: a family, with nothing but version numbers.
+var claudeModelName = regexp.MustCompile(`^(claude-)?(opus|sonnet|haiku|fable)(-\d{1,2}){0,2}(-\d{8})?$`)
 
 var modelDate = regexp.MustCompile(`-\d{8}$`)
 
@@ -347,7 +347,12 @@ func claudeHubSettings(c *ClaudeChoices, workspace string) map[string]any {
 			window, models = 0, nil
 		}
 		for model, w := range projectModels {
+			project := map[string]bool{model: true}
 			maps.DeleteFunc(models, func(m string, _ int64) bool {
+				// "opus" may be any of them.
+				if _, same := lookupClaudeModel(project, m); same {
+					return true
+				}
 				return modelDate.ReplaceAllString(m, "") == modelDate.ReplaceAllString(model, "")
 			})
 			if window > 0 || len(models) > 0 { // Those would beat the project's.

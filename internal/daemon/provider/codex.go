@@ -1194,7 +1194,8 @@ func (s *codexSession) notify(method string, params any) error {
 
 // hubConfig are the user's settings on the hub that hold in this session. They
 // would beat the project's own .codex/config.toml, so what that sets is left out,
-// also in a project that Codex only comes to trust as the conversation begins.
+// also in a project that Codex only comes to trust as the conversation begins. If
+// Codex can't say what the project sets, none are passed on.
 func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 	if s.req.Hub.Codex == nil || len(*s.req.Hub.Codex) == 0 {
 		return nil
@@ -1206,7 +1207,7 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 	}
 	res, err := s.call(ctx, "config/read", params)
 	if err != nil {
-		return config // An older Codex can't say.
+		return nil
 	}
 	var read struct {
 		Layers []struct {
@@ -1216,7 +1217,9 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 			Config map[string]any `json:"config"`
 		} `json:"layers"`
 	}
-	_ = json.Unmarshal(res, &read)
+	if json.Unmarshal(res, &read) != nil {
+		return nil
+	}
 	for _, layer := range read.Layers {
 		if layer.Name.Type != "project" {
 			continue

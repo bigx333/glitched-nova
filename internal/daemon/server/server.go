@@ -1040,7 +1040,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(s.compactsBeforeExpire(prefs))
+		s.setIdleCompaction(prefs)
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
