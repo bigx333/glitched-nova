@@ -1,17 +1,23 @@
 package hosts_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -85,5 +91,299 @@ func TestMachinesWithAnOldNovadKeepWorking(t *testing.T) {
 				t.Errorf("one that says it is old again: %v, %d logins", err, logins.Load())
 			}
 		})
+	}
+}
+
+// loginHub is a hub with one machine, whose logins a test can change at any moment.
+type loginHub struct {
+	*hosts.Manager
+	novad *server.Server
+	host  protocol.HostAddParams
+
+	mu          sync.Mutex
+	saved, next string
+	proves      bool
+	proven      func() // Called when the hub notes a proof.
+	sent        []string
+	conns       context.Context
+	end         func()
+}
+
+// drop ends the connections.
+func (h *loginHub) drop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.end()
+	h.conns, h.end = context.WithCancel(context.Background())
+}
+
+func newLoginHub(t *testing.T) *loginHub {
+	h := &loginHub{novad: startTestDaemon(t, "box")}
+	h.saved = h.novad.Tokens().Full
+	h.conns, h.end = context.WithCancel(context.Background())
+	var err error
+	h.Manager, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub",
+		Logins: func(string) (string, string, bool, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.saved, h.next, h.proves, nil
+		},
+		LoginProven: func(string, string) error {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.proven != nil {
+				h.proven()
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	h.host = protocol.HostAddParams{ID: h.novad.HostID(), Name: "Box", Transport: protocol.HostTransportDirect}
+	return h
+}
+
+// at is an address of novad. front sees each request first, and reports whether it
+// answered that.
+func (h *loginHub) at(t *testing.T, front func(http.ResponseWriter, *http.Request) bool) *httptest.Server {
+	target, _ := url.Parse(h.novad.URL())
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if login := r.Header.Get("Authorization"); login != "" {
+			h.mu.Lock()
+			h.sent = append(h.sent, strings.TrimPrefix(login, "Bearer "))
+			h.mu.Unlock()
+		}
+		if front == nil || !front(w, r) {
+			h.mu.Lock()
+			conns := h.conns
+			h.mu.Unlock()
+			proxy.ServeHTTP(w, r.WithContext(conns))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(h.drop)
+	return srv
+}
+
+func (h *loginHub) logins() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.sent)
+}
+
+func (h *loginHub) add(t *testing.T) {
+	t.Helper()
+	if _, err := h.AddHost(t.Context(), h.host); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func socketOf(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws" }
+
+// The hub sends the login that was proven, whatever is saved by then.
+func TestOnlyTheProvenLoginIsSent(t *testing.T) {
+	for _, use := range []string{"connect", "redial", "test"} {
+		t.Run(use, func(t *testing.T) {
+			h := newLoginHub(t)
+			real := h.saved
+			srv := h.at(t, nil)
+			h.host.HTTPURL = srv.URL
+			h.add(t)
+			if use == "redial" {
+				if _, err := h.Connect(t.Context(), h.host.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.mu.Lock()
+			h.sent = nil
+			// Novad has the pending one, and another is saved right after the proof.
+			h.saved, h.next = "made-up-old-login", real
+			h.proven = func() { h.saved, h.next = "made-up-newer-login", "" }
+			h.mu.Unlock()
+			switch use {
+			case "connect":
+				if _, err := h.Connect(t.Context(), h.host.ID); err != nil {
+					t.Error(err)
+				}
+			case "test":
+				if res, err := h.TestHost(t.Context(), protocol.HostTestParams{ID: h.host.ID}); err != nil || !res.OK {
+					t.Errorf("%+v, %v", res, err)
+				}
+			default:
+				h.drop()
+				for end := time.Now().Add(20 * time.Second); len(h.logins()) == 0; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("no redial")
+					}
+				}
+			}
+			sent := h.logins()
+			if len(sent) == 0 || slices.ContainsFunc(sent, func(login string) bool { return login != real }) {
+				t.Errorf("%d logins, or another one than was proven", len(sent))
+			}
+		})
+	}
+}
+
+// Each address that gets the login has to prove that it knows it, and only that one.
+func TestEveryAddressProvesTheLogin(t *testing.T) {
+	health := func(id string) []byte {
+		raw, _ := json.Marshal(protocol.HealthStatus{Ready: true, HostID: id})
+		return raw
+	}
+	for _, where := range []string{"another WebSocket address", "another path after a redirect"} {
+		t.Run(where, func(t *testing.T) {
+			h := newLoginHub(t)
+			var asked atomic.Int32
+			other := h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if where != "another WebSocket address" {
+					if path, isReal := strings.CutPrefix(r.URL.Path, "/real"); isReal {
+						r.URL.Path = path
+						return false
+					}
+					if r.URL.Path == "/healthz" {
+						asked.Add(1)
+						http.Redirect(w, r, "/real/healthz", http.StatusTemporaryRedirect)
+						return true
+					}
+				}
+				asked.Add(1)
+				if r.URL.Path == "/healthz" {
+					_, _ = w.Write(health(h.novad.HostID()))
+				} else {
+					_, _ = w.Write([]byte("{}"))
+				}
+				return true
+			})
+			h.host.HTTPURL = other.URL
+			if where == "another WebSocket address" {
+				h.host.HTTPURL, h.host.WSURL = h.at(t, nil).URL, socketOf(other)
+			}
+			h.add(t)
+			if _, err := h.Connect(t.Context(), h.host.ID); err == nil {
+				t.Error("connected")
+			}
+			if res, err := h.TestHost(t.Context(), protocol.HostTestParams{ID: h.host.ID}); err == nil && res.OK {
+				t.Error("the test passed")
+			}
+			if n := len(h.logins()); n != 0 || asked.Load() == 0 {
+				t.Errorf("%d logins, asked %d times", n, asked.Load())
+			}
+		})
+	}
+
+	t.Run("a typed login, and only one address says it is old", func(t *testing.T) {
+		for _, oldSocket := range []bool{true, false} {
+			h := newLoginHub(t)
+			tooOld := h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == lifecycle.LoginProofPath {
+					http.NotFound(w, r)
+				}
+				return r.URL.Path == lifecycle.LoginProofPath
+			})
+			web, socket := h.at(t, nil), tooOld
+			if !oldSocket {
+				web, socket = tooOld, web
+			}
+			res, err := h.TestHost(t.Context(), protocol.HostTestParams{HTTPURL: web.URL, WSURL: socketOf(socket), Token: h.novad.Tokens().Full, Transport: protocol.HostTransportDirect})
+			if err == nil && res.OK || len(h.logins()) != 0 {
+				t.Errorf("old socket %v: %+v, %v, %d logins", oldSocket, res, err, len(h.logins()))
+			}
+		}
+	})
+
+	t.Run("the WebSocket address changes hands before a redial", func(t *testing.T) {
+		h := newLoginHub(t)
+		var gone atomic.Bool
+		var asked atomic.Int32
+		socket := h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if !gone.Load() {
+				return false
+			}
+			if r.URL.Path == "/healthz" {
+				_, _ = w.Write(health(h.novad.HostID()))
+			} else {
+				asked.Add(1)
+				_, _ = w.Write([]byte("{}"))
+			}
+			return true
+		})
+		h.host.HTTPURL, h.host.WSURL = h.at(t, nil).URL, socketOf(socket)
+		h.add(t)
+		if _, err := h.Connect(t.Context(), h.host.ID); err != nil {
+			t.Fatal(err)
+		}
+		gone.Store(true)
+		h.mu.Lock()
+		h.sent = nil
+		h.mu.Unlock()
+		h.drop()
+		for end := time.Now().Add(20 * time.Second); asked.Load() < 2; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no redial")
+			}
+		}
+		if n := len(h.logins()); n != 0 {
+			t.Errorf("%d logins", n)
+		}
+	})
+}
+
+// While one dial waits for the answer of a novad that says it is old, another one
+// gets a proof. Then the first may not send a login any more.
+func TestAProofMeanwhileEndsTheOldWay(t *testing.T) {
+	h := newLoginHub(t)
+	h.host.HTTPURL = h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != lifecycle.LoginProofPath {
+			return false
+		}
+		h.mu.Lock()
+		h.proves = true
+		h.mu.Unlock()
+		http.NotFound(w, r)
+		return true
+	}).URL
+	h.add(t)
+	if _, err := h.Connect(t.Context(), h.host.ID); !errors.Is(err, hosts.ErrNotProven) || len(h.logins()) != 0 {
+		t.Errorf("%v, %d logins", err, len(h.logins()))
+	}
+}
+
+// The hub doesn't know yet who the machine is, and learns that from no impostor.
+func TestAFailedProofTeachesNoIdentity(t *testing.T) {
+	h := newLoginHub(t)
+	var who atomic.Value // Nobody answers while the machine is added.
+	who.Store("nobody")
+	h.host.ID = ""
+	h.host.HTTPURL = h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if who.Load() == "novad" {
+			return false
+		}
+		if who.Load() == "nobody" {
+			http.Error(w, "nobody", http.StatusBadGateway)
+		} else if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(`{"ready":true,"hostId":"impostor"}`))
+		} else {
+			_, _ = w.Write([]byte("{}"))
+		}
+		return true
+	}).URL
+	box, err := h.AddHost(t.Context(), h.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box.ID == h.novad.HostID() || box.ID == "impostor" {
+		t.Fatalf("the machine was added as %s", box.ID)
+	}
+	who.Store("impostor")
+	if _, err := h.Connect(t.Context(), box.ID); err == nil {
+		t.Fatal("connected to an impostor")
+	}
+	who.Store("novad")
+	if _, err := h.Connect(t.Context(), box.ID); err != nil {
+		t.Errorf("the real one: %v", err)
 	}
 }

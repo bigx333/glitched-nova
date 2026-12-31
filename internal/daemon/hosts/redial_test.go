@@ -36,6 +36,7 @@ type route struct {
 	asked   atomic.Int32 // for the novad's identity
 	logins  atomic.Int32
 	legacy  atomic.Bool // Its novad doesn't say who it is, and can't prove it.
+	old     atomic.Bool // Its novad can't prove who it is.
 	// front sees each request first, and reports whether it answered that.
 	front atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
@@ -86,7 +87,7 @@ func newRoute(t *testing.T, novad *server.Server, cookie, refuses string) *route
 		if req.URL.Path == "/healthz" {
 			r.asked.Add(1)
 		}
-		if req.URL.Path == lifecycle.LoginProofPath && r.legacy.Load() {
+		if req.URL.Path == lifecycle.LoginProofPath && (r.legacy.Load() || r.old.Load()) {
 			http.NotFound(w, req)
 			return
 		}
@@ -119,7 +120,7 @@ type movingBox struct {
 	secretErr   error
 	headers     map[string]string
 	tokenHeader string
-	settle      func() // called while the token is settled
+	settle      func() // called once the next token has been proven
 	settledAt   string
 	plain       atomic.Int32 // requests at http://box.test with a login, or for more than the identity
 }
@@ -144,16 +145,21 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 		Logins: func(string) (string, string, bool, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			return b.token, b.next, false, nil
+			return b.token, b.next, false, b.secretErr
 		},
-		SettleToken: func(_ context.Context, _, at string, _ map[string]string, _ string) (string, error) {
+		LoginProven: func(_, token string) error {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			b.settledAt = at
-			if b.settle != nil {
+			if b.settle != nil && token == b.next {
 				b.settle()
 			}
-			return "", b.secretErr
+			return nil
+		},
+		SettleToken: func(_ context.Context, _ string, at protocol.BootstrapConfig) (string, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.settledAt = at.HTTPURL
+			return b.next, nil
 		},
 	})
 	if err != nil {
@@ -200,7 +206,11 @@ func TestPeerFollowsItsProxyToHTTPS(t *testing.T) {
 	for _, ws := range []string{"", "ws://box.test:80/ws"} {
 		t.Run("WebSocket address "+ws, func(t *testing.T) {
 			b := newMovingBox(t, false)
-			b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
+			b.now.old.Store(true) // Only an old one is asked with its token.
+			b.set(func() {
+				b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token"
+				b.token, b.next = "made-up-old-token", b.token
+			})
 			at := "http://box.test"
 			if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", HTTPURL: &at, WSURL: &ws}); err != nil {
 				t.Fatal(err)
@@ -444,7 +454,7 @@ func TestPeerOfAMachineWithoutIdentityKeepsItsHeaders(t *testing.T) {
 	}
 	b.old.drop()
 	b.refused(noIdentity)
-	if _, _, _, err := b.mgr.VerifiedEndpoint(t.Context(), "box"); err == nil {
+	if err := b.mgr.CheckLogin(t.Context(), "box"); err == nil {
 		t.Error("another machine passes for the one that was connected")
 	}
 	if _, err := b.mgr.ProbeHostHealth(t.Context(), "box"); err == nil {
@@ -499,7 +509,7 @@ func TestPeerReadsATokenAgainThatWasJustSettled(t *testing.T) {
 	var settled atomic.Int32
 	b.set(func() {
 		b.token, b.next = "made-up-old-token", b.novad.Tokens().Full
-		b.settle = func() { settled.Add(1); b.token = b.novad.Tokens().Full }
+		b.settle = func() { settled.Add(1); b.token, b.next = b.next, "" }
 	})
 	b.old.drop()
 	b.wait("the connection", func() bool { return settled.Load() > 0 && b.connected() })

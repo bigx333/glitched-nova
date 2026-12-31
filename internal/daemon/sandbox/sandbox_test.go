@@ -3521,3 +3521,24 @@ func (a *unclearProbeAdapter) Exec(ctx context.Context, creds map[string]string,
 	}
 	return a.mockBootstrapAdapter.Exec(ctx, creds, id, p)
 }
+
+// A binary that somebody chose can be older than the hub. Waiting doesn't help then.
+func TestBootstrapNamesABinaryThatIsTooOld(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the hub sent its login")
+		}
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}))
+	defer srv.Close()
+	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL}}
+	inst := protocol.SandboxInstance{ID: "bx_old_binary", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	_, err := BootstrapNovad(t.Context(), mock, nil, inst, writeFakeNovad(t), "tok", DefaultNovadPort)
+	if err == nil || !strings.Contains(err.Error(), "NOVA_LINUX_NOVAD_BIN") || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+}

@@ -97,7 +97,7 @@ func TestAskLoginProof(t *testing.T) {
 			if tc.serve == nil {
 				srv.Close()
 			}
-			id, err := AskLoginProof(t.Context(), srv.Client(), srv.URL+"/", map[string]string{"Cookie": "made-up"}, madeUpLogin)
+			id, err := AskLoginProof(t.Context(), srv.Client(), srv.URL, map[string]string{"Cookie": "made-up"}, madeUpLogin)
 			known := errors.Is(err, ErrNoLoginProof) || errors.Is(err, ErrLoginUnknown) || errors.Is(err, ErrNotProven)
 			if tc.other && (err == nil || known) || !tc.other && (!errors.Is(err, tc.want) || (id == "novad") != (tc.want == nil)) {
 				t.Errorf("%q, %v", id, err)

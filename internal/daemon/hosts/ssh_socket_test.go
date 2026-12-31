@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
@@ -221,22 +223,33 @@ func TestCloseEndsAnOpen(t *testing.T) {
 // The token of a sandbox is settled over the tunnel too.
 func TestHTTPClientReachesATunnel(t *testing.T) {
 	novad := startTestDaemon(t, "box")
+	target, _ := url.Parse(novad.URL())
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == lifecycle.LoginProofPath { // Only an old one is asked with its token.
+			http.NotFound(w, r)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(old.Close)
 	var mgr *hosts.Manager
 	settled := errors.New("nobody asked")
 	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: fakeSSH(t),
-		SettleToken: func(ctx context.Context, _, at string, _ map[string]string, _ string) (string, error) {
-			accepted, err := sandbox.AcceptsToken(ctx, mgr.HTTPClient(), sandbox.EndpointInfo{HTTPURL: at}, novad.Tokens().Full, false)
+		Logins: func(string) (string, string, bool, error) { return "", novad.Tokens().Full, false, nil },
+		SettleToken: func(ctx context.Context, _ string, at protocol.BootstrapConfig) (string, error) {
+			accepted, err := sandbox.AcceptsToken(ctx, mgr.HTTPClient(), sandbox.EndpointInfo{HTTPURL: at.HTTPURL}, novad.Tokens().Full)
 			if settled = err; err == nil && !accepted {
 				settled = errors.New("refused")
 			}
-			return "", nil
+			return novad.Tokens().Full, nil
 		}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	if _, err := mgr.AddHost(t.Context(), protocol.HostAddParams{ID: novad.HostID(), Name: "Box", Transport: protocol.HostTransportSSH, Token: novad.Tokens().Full,
-		SSH: &protocol.HostSSHConfig{Target: "me@box.test", RemotePort: portOf(t, novad.URL())}}); err != nil {
+		SSH: &protocol.HostSSHConfig{Target: "me@box.test", RemotePort: portOf(t, old.URL)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.Connect(t.Context(), novad.HostID()); err != nil || settled != nil {

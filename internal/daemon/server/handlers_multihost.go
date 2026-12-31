@@ -208,7 +208,9 @@ func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, e
 			return false, err
 		}
 		entry := data[hostID]
-		entry.Token, entry.Renewed, entry.Proves = old.Token, old.Renewed, old.Proves
+		if entry.Token != old.Token { // Else a proof can have come since.
+			entry.Token, entry.Renewed, entry.Proves = old.Token, old.Renewed, old.Proves
+		}
 		data[hostID] = entry
 		if entry.Token == "" && entry.Next == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
 			delete(data, hostID)
@@ -241,17 +243,40 @@ func (hs *hostSecretStore) saveSetup(hostID string, ep sandbox.EndpointInfo) err
 	})
 }
 
-// loginProven notes that a host knows token, if that is one of its logins.
+// loginProven notes that a host knows token.
 func (hs *hostSecretStore) loginProven(hostID, token string) error {
+	return hs.accepted(hostID, token, true)
+}
+
+// accepted notes that a host takes token, if that is one of its logins: then the old
+// one goes. Without a proof, this fails for a host that has given one before, and if
+// token isn't one of its logins any more.
+func (hs *hostSecretStore) accepted(hostID, token string, proven bool) error {
 	hostID = strings.TrimSpace(hostID)
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	data, err := hs.readLocked()
 	entry := data[hostID]
-	if err != nil || entry.Proves || token == "" || token != entry.Token && token != entry.Next {
+	known := token != "" && (token == entry.Token || token == entry.Next)
+	switch {
+	case err != nil:
 		return err
+	case !proven && entry.Proves:
+		return hosts.ErrNotProven
+	case !proven && !known:
+		return errors.New("the login of the machine has just changed")
+	case !known || token == entry.Token && (entry.Proves || !proven):
+		return nil
 	}
-	return hs.updateLocked(hostID, func(e *hostSecretEntry) { e.Proves = true })
+	err = hs.updateLocked(hostID, func(e *hostSecretEntry) {
+		if e.Proves = proven; token != e.Token {
+			e.Token, e.Next, e.Renewed = token, "", true
+		}
+	})
+	if err == nil && token != entry.Token {
+		hs.tokenSaved(hostID)
+	}
+	return err
 }
 
 // bootstrapToken is the token that a bootstrap gives to a sandbox: a new one, on
@@ -282,41 +307,29 @@ func (hs *hostSecretStore) logins(hostID string) (saved, next string, proves boo
 	return entry.Token, entry.Next, entry.Proves, err
 }
 
-// promote drops the old token, as the sandbox has accepted next.
-func (hs *hostSecretStore) promote(hostID, next string) error {
-	hs.mu.Lock()
-	defer hs.mu.Unlock()
-	promoted := false
-	err := hs.updateLocked(strings.TrimSpace(hostID), func(e *hostSecretEntry) {
-		if promoted = e.Next == next; promoted {
-			e.Token, e.Next, e.Renewed = next, "", true
+// settleSandboxToken finds out which token an old novad takes, and returns that. The
+// old one first: a late start can replace it with the next one, but not back.
+func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig) (string, error) {
+	ep := sandbox.EndpointInfo{HTTPURL: at.HTTPURL, Headers: at.ExtraHeaders, TokenHeader: at.TokenHeader}
+	for i := range 2 {
+		saved, next, proves, err := s.hostSecrets.logins(hostID)
+		if err == nil && proves {
+			err = hosts.ErrNotProven
 		}
-	})
-	if promoted && err == nil {
-		hs.tokenSaved(strings.TrimSpace(hostID))
+		if err != nil {
+			return "", err
+		}
+		token := []string{saved, next}[i]
+		if token == "" {
+			continue // Asking without a login says nothing about the other token.
+		}
+		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil {
+			return "", err
+		} else if accepted {
+			return token, s.hostSecrets.accepted(hostID, token, false)
+		}
 	}
-	return err
-}
-
-// settleSandboxToken finds out which token a sandbox has while its new one is
-// pending, and returns that. It returns "" if none is pending.
-func (s *Server) settleSandboxToken(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error) {
-	saved, next, proves, err := s.hostSecrets.logins(hostID)
-	if err != nil || next == "" {
-		return "", err
-	}
-	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
-	accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, next, proves)
-	if err != nil {
-		return "", err
-	}
-	if accepted {
-		return next, s.hostSecrets.promote(hostID, next)
-	}
-	if accepted, err = sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, saved, proves); err == nil && !accepted {
-		err = hosts.ErrTokenRefused
-	}
-	return saved, err
+	return "", hosts.ErrTokenRefused
 }
 
 func (hs *hostSecretStore) Delete(hostID string) error {
@@ -1612,32 +1625,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 // lockedOut reports whether a sandbox's novad refuses every token that the hub
 // has for it. An error says that it isn't clear.
 func (s *Server) lockedOut(ctx context.Context, hostID string) (bool, error) {
-	saved, next, _, err := s.hostSecrets.logins(hostID)
-	if err != nil {
+	if _, _, _, err := s.hostSecrets.logins(hostID); err != nil {
 		return true, nil // The bootstrap reports it before it changes anything.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
+	err := s.hosts.CheckLogin(ctx, hostID)
 	if errors.Is(err, hosts.ErrTokenRefused) {
 		return true, nil
-	} else if err != nil {
-		return false, err
 	}
-	if _, _, proves, err := s.hostSecrets.logins(hostID); err != nil || proves {
-		return false, err // It has just proven that it knows one.
-	}
-	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
-	// The saved one first: a late start can replace it with next, but not back.
-	for _, token := range []string{saved, next} {
-		if token == "" {
-			continue // Asking without a login says nothing about the other token.
-		}
-		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token, false); err != nil || accepted {
-			return false, err
-		}
-	}
-	return true, nil
+	return false, err
 }
 
 // newSandboxToken is bootstrapToken for a sandbox that has no host record yet.

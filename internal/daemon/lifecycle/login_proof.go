@@ -80,14 +80,17 @@ func AnswerLoginProof(w http.ResponseWriter, r *http.Request, hostID string, has
 }
 
 // AskLoginProof has whoever answers at base prove that it knows token, and returns its
-// host ID. It doesn't send the token, so headers must have no login for novad. Any
-// error but the ones above says that it isn't clear.
+// host ID. base has no slash at its end. It doesn't send the token, so headers must
+// have no login for novad. Any error but the ones above says that it isn't clear.
 func AskLoginProof(ctx context.Context, client *http.Client, base string, headers map[string]string, token string) (hostID string, err error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return "", errors.New("the machine's address can't be used") // The parser's error has all of it.
 	}
-	u.Path, u.RawPath, u.Fragment = strings.TrimRight(u.Path, "/")+LoginProofPath, "", ""
+	if u.Path += LoginProofPath; u.RawPath != "" {
+		u.RawPath += LoginProofPath
+	}
+	u.Fragment = ""
 	hash, nonce := HashToken(token), make([]byte, loginNonceSize)
 	_, _ = rand.Read(nonce) // It never fails.
 	body, _ := json.Marshal(loginQuestion{LoginID(hash), nonce})

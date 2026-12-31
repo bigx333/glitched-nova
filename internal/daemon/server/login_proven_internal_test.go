@@ -1,6 +1,11 @@
 package server
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"glitched-nova/internal/daemon/hosts"
+)
 
 // What is known of a machine's proof goes only with its login.
 func TestAProofIsNotedForTheLoginOfAMachine(t *testing.T) {
@@ -33,4 +38,20 @@ func TestAProofIsNotedForTheLoginOfAMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	is("that was undone", true)
+
+	// The same token is saved again, and taken back after a proof came.
+	do(hs.Save("box", "three", nil, ""))
+	undo, err = hs.saveToken("box", "three")
+	do(err)
+	do(hs.loginProven("box", "three"))
+	if _, err := undo(); err != nil {
+		t.Fatal(err)
+	}
+	is("a proof during an update that failed", true)
+
+	// An old novad's answer that comes after a proof counts no more.
+	if err := hs.accepted("box", "three", false); !errors.Is(err, hosts.ErrNotProven) {
+		t.Errorf("the old way after a proof: %v", err)
+	}
+	is("the old way after a proof", true)
 }

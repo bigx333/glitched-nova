@@ -487,6 +487,7 @@ func TestConnectWhileANewSandboxTokenIsPending(t *testing.T) {
 		t.Fatalf("a sandbox with the old token: %v, or the saved tokens changed", err)
 	}
 
+	h.box.setToken(next)
 	h.box.fail.Store("Bearer " + next)
 	if h.reconnect() == nil || h.saved() != pending {
 		t.Fatal("an answer that says nothing about the token has to fail the connect and change nothing")
@@ -631,7 +632,8 @@ func (h *tokenHub) connected() bool {
 func TestExtraLoginDoesNotConfirmANewSandboxToken(t *testing.T) {
 	h := newTokenHub(t)
 	h.box.old.Store(true) // One that proves its login gets no other one with the question.
-	raw := fmt.Sprintf(`{%q: {"token": %q, "next": "made-up-next", "extraHeaders": {"X-Nova-Token": %q}}}`, h.hostID, h.old, h.old)
+	h.box.setToken("made-up-extra") // Novad takes neither of the hub's own.
+	raw := fmt.Sprintf(`{%q: {"token": %q, "next": "made-up-next", "extraHeaders": {"X-Nova-Token": "made-up-extra"}}}`, h.hostID, h.old)
 	h.write([]byte(raw))
 	if h.reconnect() == nil {
 		t.Error("an unclear answer did not fail the connect")

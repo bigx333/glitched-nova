@@ -1147,8 +1147,8 @@ func waitForNovadHealth(
 				// The hub has just set it up, so it can prove that it knows the token.
 				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken, true)
 			}
-			if err == nil {
-				return nil
+			if err == nil || errors.Is(err, errOldBinary) {
+				return err // It won't get newer.
 			}
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
@@ -1256,7 +1256,7 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 	if errors.Is(err, lifecycle.ErrLoginUnknown) {
 		return errTokenRefused
 	} else if mustProve && errors.Is(err, lifecycle.ErrNoLoginProof) {
-		return lifecycle.ErrNotProven
+		return errOldBinary
 	} else if _, failed := errors.AsType[*url.Error](err); failed {
 		return unreached{err}
 	} else if !errors.Is(err, lifecycle.ErrNoLoginProof) {
@@ -1283,13 +1283,16 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 
 var errTokenRefused = errors.New("novad refused the token")
 
+// errOldBinary is a novad that the hub has just set up. Only a binary that somebody
+// chose can be older than the hub.
+var errOldBinary = errors.New("the novad binary for sandboxes is older than this hub and can't prove that it knows its login. Set NOVA_LINUX_NOVAD_BIN to one of the hub's version, or unset it")
+
 // AcceptsToken asks the novad at ep whether it takes the token. It is false only
-// if novad refused it; any other failure is an error. client has to reach ep. With
-// mustProve, it never gets the token.
-func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string, mustProve bool) (bool, error) {
+// if novad refused it; any other failure is an error. client has to reach ep.
+func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := probeRemoteToken(ctx, client, ep, remoteToken, mustProve)
+	err := probeRemoteToken(ctx, client, ep, remoteToken, false)
 	if errors.Is(err, errTokenRefused) {
 		return false, nil
 	}
@@ -1322,6 +1325,7 @@ func (ep EndpointInfo) base() (*url.URL, error) {
 		}
 	}
 	u.RawQuery = q.Encode()
+	u.Path, u.RawPath = strings.TrimRight(u.Path, "/"), ""
 	return u, nil
 }
 
@@ -1330,7 +1334,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 	if err != nil {
 		return 0, nil, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + path
+	u.Path += path
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
