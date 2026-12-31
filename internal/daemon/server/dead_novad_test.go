@@ -49,6 +49,7 @@ func newDeadBox(t *testing.T, captain bool) *deadBox {
 		}
 	}
 	d.die()
+	waitUntil(t, "the hub to notice", func() bool { return d.hub.Hosts().ConnectedPeerClient(d.hostID) == nil })
 	d.starts = d.box.startCalls.Load()
 	return d
 }
