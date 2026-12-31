@@ -1776,7 +1776,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 }
 
 const (
-	deniedText      = protocol.DeniedByUser + ". The user's own words:\n\n"
+	deniedText      = protocol.DeniedWithReason + "\n\n"
 	planChangesText = "The user has read the plan and wants it changed before it is carried out. Change the plan and hand it in again. The user's own words:\n\n"
 	// planReadOnlyText answers an agent that has to stay in plan mode.
 	planReadOnlyText = "You may only read here, so this plan isn't carried out by you. Give the whole plan as your final report."

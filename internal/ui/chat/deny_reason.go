@@ -12,7 +12,7 @@ import (
 // The words of the field on a permission card for what the agent hears with a denial.
 const (
 	DenyReasonName = "Reason for denying"
-	DenyReasonHint = "If you deny: why, or what to do instead"
+	DenyReasonHint = "If you deny: the reason"
 )
 
 // DenyReason is what the user writes in that field for req. It stays while the chat is

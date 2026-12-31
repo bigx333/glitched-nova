@@ -663,6 +663,10 @@ const (
 // DeniedByUser is the Error of a tool call that the user refused without a word.
 const DeniedByUser = "Denied by user"
 
+// DeniedWithReason starts the Error of one that the user refused with a reason;
+// the user's words follow.
+const DeniedWithReason = DeniedByUser + ". The user's own words:"
+
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
 // JSONL journal at JournalOffset.
