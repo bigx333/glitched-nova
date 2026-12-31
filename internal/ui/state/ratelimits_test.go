@@ -456,3 +456,48 @@ func TestRateLimitRetryInOnlyWhenFetchable(t *testing.T) {
 		}
 	}
 }
+
+func TestHubAnswerReplacesAccounts(t *testing.T) {
+	pool := func(id string) protocol.ProviderRateLimits {
+		return protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", PoolAccountID: id, AccountName: id}
+	}
+	remote := protocol.ProviderRateLimits{ProviderID: "codex", HostID: "vps-1"}
+	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{pool("p1"), pool("p2")}}
+	s := NewAppState(b)
+	s.UpsertRateLimits(remote)
+	s.ReloadRateLimits(time.Now())
+	if len(s.RateLimits) != 3 {
+		t.Fatalf("limits = %+v", s.RateLimits)
+	}
+	// An event without usage says that the pool's accounts changed.
+	b.result = []protocol.ProviderRateLimits{pool("p2")}
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits}})
+	if _, gone := s.RateLimits[UsageKey(pool("p1"))]; gone || len(s.RateLimits) != 2 {
+		t.Errorf("limits = %+v, want p2 and those of the host that didn't answer", s.RateLimits)
+	}
+}
+
+func TestReloadWhileLoadingLoadsAgain(t *testing.T) {
+	b := &rateLimitBackend{}
+	s := NewAppState(b)
+	s.rateLimitsLoading = true
+	s.ReloadRateLimits(time.Now())
+	if len(b.calls) != 0 {
+		t.Fatal("asked while an answer was on its way")
+	}
+	s.rateLimitsLoading = false
+	s.ReloadRateLimits(time.Now())
+	if len(b.calls) != 2 || s.rateLimitsAgain {
+		t.Errorf("asked %d times, want once more after the answer", len(b.calls))
+	}
+}
+
+func TestRateLimitsForPrefersTheLatestSessions(t *testing.T) {
+	s := NewAppState(nil)
+	older, newer := time.Now().Add(-time.Hour), time.Now()
+	s.UpsertRateLimits(protocol.ProviderRateLimits{ProviderID: "codex", AccountKey: "own", UpdatedAt: &older})
+	s.UpsertRateLimits(protocol.ProviderRateLimits{ProviderID: "codex", AccountKey: "pool", Pooled: true, UpdatedAt: &newer})
+	if rl, ok := s.RateLimitsFor("", "codex"); !ok || rl.AccountKey != "pool" {
+		t.Errorf("got %+v", rl)
+	}
+}

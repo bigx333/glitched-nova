@@ -728,3 +728,107 @@ func TestRateLimitStoreAccountSwitchDropsOldWindows(t *testing.T) {
 		t.Fatalf("after an unknown account: %+v", rl)
 	}
 }
+
+// With a login token, get_usage says that there are no limits, but each turn
+// reports them.
+func TestClaudeEventReportsAllWindows(t *testing.T) {
+	line := `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798695990,"rateLimitType":"five_hour","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1798695990,"status":"allowed"},"seven_day":{"utilization":0.2,"resetsAt":1798695990,"status":"allowed"}}}}`
+	u, _, ok := parseClaudeRateLimitEvent([]byte(line))
+	if !ok || len(u.Windows) != 2 || u.Windows[0].ID != "five_hour" || pct(t, u.Windows[0]) != 42 || pct(t, u.Windows[1]) != 20 || u.Windows[1].ResetsAt == nil {
+		t.Fatalf("windows = %+v", u.Windows)
+	}
+}
+
+func TestClaudeSessionsThatCannotTellTheUsage(t *testing.T) {
+	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		t.Setenv(key, "")
+	}
+	a := NewClaudeAdapter(ClaudeConfig{})
+	a.SetRateLimitStore(NewRateLimitStore())
+	session := func(env map[string]string) *claudeSession {
+		return &claudeSession{adapter: a, req: SessionRequest{Env: env}, done: make(chan struct{})}
+	}
+	pooled := session(map[string]string{accountpool.ParentURLEnv: "http://127.0.0.1:1/api/pool", "ANTHROPIC_AUTH_TOKEN": "t"})
+	token := session(map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "t"})
+	own := session(nil)
+	a.rateLimits.addSession(pooled, pooled.done)
+	a.rateLimits.addSession(token, token.done)
+	if s, ok := a.rateLimits.pick(); ok {
+		t.Errorf("asks %+v", s.req.Env)
+	}
+	a.rateLimits.addSession(own, own.done)
+	if s, _ := a.rateLimits.pick(); s != own {
+		t.Error("doesn't ask the session with a login of its own")
+	}
+}
+
+// The CLI's own login and the sessions of the account pool are two accounts.
+func TestStoreKeepsPooledUsageApart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rl.json")
+	st := NewRateLimitStore()
+	st.SetPath(path)
+	window := func(used float64) []protocol.RateLimitWindow {
+		return []protocol.RateLimitWindow{{ID: "primary", UsedPercent: &used}}
+	}
+	st.Apply(RateLimitUpdate{ProviderID: "codex", AccountKey: "own", Windows: window(10)})
+	st.Apply(RateLimitUpdate{ProviderID: "codex", AccountKey: "pool", Pooled: true, Windows: window(70)})
+	check := func(st *RateLimitStore) {
+		t.Helper()
+		if all := st.Snapshot(); len(all) != 2 || all[0].AccountKey != "own" || all[1].AccountKey != "pool" || !all[1].Pooled {
+			t.Errorf("snapshot = %+v", all)
+		}
+		if rl, _ := st.Get("codex"); rl.AccountKey != "pool" {
+			t.Errorf("latest = %+v", rl)
+		}
+	}
+	check(st)
+	loaded := NewRateLimitStore()
+	loaded.SetPath(path)
+	loaded.Load()
+	check(loaded)
+}
+
+func TestSnapshotLeavesOutASignedOutLogin(t *testing.T) {
+	r := NewRegistry()
+	used := 10.0
+	for _, pooled := range []bool{false, true} {
+		r.rateLimits.Apply(RateLimitUpdate{ProviderID: "codex", Pooled: pooled, Windows: []protocol.RateLimitWindow{{ID: "primary", UsedPercent: &used}}})
+	}
+	for _, tc := range []struct {
+		out  string
+		want int
+	}{{"Not logged in", 1}, {"", 2}, {"network error", 2}, {"Logged in using ChatGPT", 2}} {
+		info := protocol.ProviderInfo{ID: "codex"}
+		parseCodexLoginStatus([]byte(tc.out), &info)
+		r.probes["codex"] = info
+		if got := r.RateLimitSnapshot(""); len(got) != tc.want {
+			t.Errorf("%q: %+v, want %d", tc.out, got, tc.want)
+		}
+	}
+	info := protocol.ProviderInfo{}
+	parseClaudeAuthStatus([]byte(`{"loggedIn": false, "authMethod": "none"}`), &info)
+	if !info.SignedOut || info.Authenticated {
+		t.Errorf("claude: %+v", info)
+	}
+}
+
+type failingProber struct {
+	*MockAdapter
+	err error
+}
+
+func (p failingProber) ProbeRateLimits(context.Context, bool) error { return p.err }
+
+func TestRefreshRecordsAFailedProbe(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{{context.DeadlineExceeded, true}, {context.Canceled, false}, {ErrSessionClosed, false}} {
+		r := NewRegistry()
+		r.Register(failingProber{NewMockAdapter(), tc.err})
+		r.RefreshRateLimits(context.Background(), "", true)
+		if rl, _ := r.RateLimits().Get(MockDriverID); (rl.Unavailable != "") != tc.want {
+			t.Errorf("%v: %+v", tc.err, rl)
+		}
+	}
+}

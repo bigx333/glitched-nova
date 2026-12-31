@@ -812,7 +812,7 @@ func parseCodexLoginStatus(raw []byte, info *protocol.ProviderInfo) {
 		if err := json.Unmarshal(trimmed, &payload); err == nil {
 			for _, key := range []string{"loggedIn", "authenticated", "logged_in"} {
 				if b, ok := payload[key].(bool); ok {
-					info.Authenticated = b
+					info.Authenticated, info.SignedOut = b, !b
 					break
 				}
 			}
@@ -836,7 +836,7 @@ func parseCodexLoginStatus(raw []byte, info *protocol.ProviderInfo) {
 	lower := strings.ToLower(text)
 	switch {
 	case strings.Contains(lower, "not logged in") || strings.Contains(lower, "unauthenticated"):
-		info.Authenticated = false
+		info.Authenticated, info.SignedOut = false, true
 	case strings.Contains(lower, "logged in"):
 		info.Authenticated = true
 		if strings.Contains(lower, "chatgpt") {
@@ -2447,7 +2447,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 
 	case "account/rateLimits/updated":
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
-			u.AccountKey = s.accountKey()
+			u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 			s.adapter.rateLimits.apply(u)
 		}
 
@@ -3068,6 +3068,10 @@ func (s *codexSession) idleForProbe() bool {
 	return s.activeTurnID == ""
 }
 
+func (s *codexSession) pooled() bool { return s.req.Env[accountpool.ParentURLEnv] != "" }
+
+func (s *codexSession) answersUsage() bool { return true }
+
 func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	raw, err := s.call(ctx, "account/rateLimits/read", nil)
 	if err != nil {
@@ -3094,7 +3098,7 @@ func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
 
 // accountKey identifies the account that answers this session's turns.
 func (s *codexSession) accountKey() string {
-	if s.req.Env[accountpool.ParentURLEnv] == "" {
+	if !s.pooled() {
 		return s.adapter.loginAccountKey(s.req.Env)
 	}
 	s.stateMu.Lock()

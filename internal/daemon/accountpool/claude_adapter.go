@@ -86,10 +86,11 @@ func (a *claudeAdapter) refreshSecret(ctx context.Context, secret AccountSecret,
 	}, true, nil
 }
 
-func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error) {
+func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret, wantOrg bool) (usageUpdate, error) {
 	h := http.Header{"Authorization": {"Bearer " + secret.AccessToken}, "Anthropic-Beta": {claudeOAuthBeta}, "Accept": {"application/json"}}
 	var out usageUpdate
-	usageRaw, _, err := getJSON(ctx, a.client, a.usageURL, h.Clone(), claudeUsageTimeout)
+	usageRaw, status, err := getJSON(ctx, a.client, a.usageURL, h.Clone(), claudeUsageTimeout)
+	out.status = status
 	if err != nil {
 		return out, err
 	}
@@ -98,7 +99,7 @@ func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAcc
 			return QuotaFromClaudeUsage(prev, usageRaw, nowMS)
 		}
 	}
-	if account.AccountUUID != "" {
+	if account.AccountUUID != "" && !wantOrg {
 		return out, nil
 	}
 	profileRaw, _, profileErr := getJSON(ctx, a.client, a.profileURL, h.Clone(), claudeUsageTimeout)
@@ -109,9 +110,18 @@ func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAcc
 		Account *struct {
 			UUID string `json:"uuid"`
 		} `json:"account"`
+		Organization *struct {
+			UUID string `json:"uuid"`
+		} `json:"organization"`
 	}
-	if json.Unmarshal(profileRaw, &profile) == nil && profile.Account != nil && uuidRE.MatchString(profile.Account.UUID) {
+	if json.Unmarshal(profileRaw, &profile) != nil {
+		return out, nil
+	}
+	if account.AccountUUID == "" && profile.Account != nil && uuidRE.MatchString(profile.Account.UUID) {
 		out.accountUUID = profile.Account.UUID
+	}
+	if profile.Organization != nil && uuidRE.MatchString(profile.Organization.UUID) {
+		out.organizationUUID = profile.Organization.UUID
 	}
 	return out, nil
 }

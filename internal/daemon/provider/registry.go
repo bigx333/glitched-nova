@@ -2,8 +2,10 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -677,7 +679,8 @@ func (r *Registry) RateLimits() *RateLimitStore {
 }
 
 // RateLimitSnapshot returns the latest usage per provider, filling a missing
-// plan from the provider's auth probe.
+// plan from the provider's auth probe. An account that the CLI was signed out of
+// is left out.
 func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateLimits {
 	all := r.rateLimits.Snapshot()
 	out := all[:0]
@@ -687,7 +690,10 @@ func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateL
 		if providerID != "" && rl.ProviderID != providerID {
 			continue
 		}
-		if rl.PlanLabel == "" {
+		if !rl.Pooled && r.probes[rl.ProviderID].SignedOut {
+			continue
+		}
+		if rl.PlanLabel == "" && !rl.Pooled {
 			rl.PlanLabel = r.probes[rl.ProviderID].PlanLabel
 		}
 		out = append(out, rl)
@@ -703,6 +709,7 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 	r.mu.RLock()
 	type target struct {
 		id     string
+		name   string
 		prober RateLimitProber
 		ready  bool
 	}
@@ -717,7 +724,7 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 		}
 		info, probed := r.probes[id]
 		// Only spawn for a CLI we know is installed and signed in.
-		targets = append(targets, target{id: id, prober: p, ready: probed && info.Available && info.Authenticated})
+		targets = append(targets, target{id: id, name: cmp.Or(info.Name, id), prober: p, ready: probed && info.Available && info.Authenticated})
 	}
 	r.mu.RUnlock()
 
@@ -746,7 +753,9 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 				delete(r.rlInFlight, t.id)
 				r.rlMu.Unlock()
 			}()
-			_ = t.prober.ProbeRateLimits(ctx, spawn)
+			if err := t.prober.ProbeRateLimits(ctx, spawn); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionClosed) {
+				r.rateLimits.Apply(RateLimitUpdate{ProviderID: t.id, Probe: true, Unavailable: t.name + " didn't answer when Nova asked for the usage. Refresh asks again."})
+			}
 		}(t, spawn)
 	}
 	wg.Wait()

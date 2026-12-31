@@ -505,6 +505,7 @@ type AppState struct {
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
 	rateLimitClock     func() time.Time
 	rateLimitsLoading  bool
+	rateLimitsAgain    bool // something changed while it was loading
 	threadUsage        map[string]protocol.UsageThreadResult
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
@@ -4187,6 +4188,8 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				rl.HostID = h
 			}
 			s.UpsertRateLimits(*rl)
+		} else {
+			s.ReloadRateLimits(time.Now()) // Accounts of an account pool changed.
 		}
 
 	case protocol.DeltaPromptSuggestion:

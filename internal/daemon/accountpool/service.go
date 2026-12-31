@@ -59,6 +59,9 @@ type ServiceOptions struct {
 	DisableUsagePolling bool
 	// OnChange runs after any change a UI should re-read.
 	OnChange func()
+	// OnUsage runs when what UsageLimits returns may have changed, which can
+	// be many times a second.
+	OnUsage func()
 }
 
 // Service is the account pool's public surface: HTTP hub, operations for
@@ -149,6 +152,9 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		s.hub.maxAffinity = opts.MaxAffinityBindings
 	}
 	s.hub.onChange = onChange
+	if opts.OnUsage != nil {
+		s.hub.onUsage = opts.OnUsage
+	}
 	s.relay = newRelayParent(now)
 	if s.parent = ReadParentPool(getenv); s.parent != nil {
 		s.parentAvail = NewParentAvailability(*s.parent, client, now)

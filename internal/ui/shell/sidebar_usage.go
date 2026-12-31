@@ -2,6 +2,7 @@ package shell
 
 import (
 	"slices"
+	"strconv"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -68,7 +69,7 @@ func renderSidebarUsage(st *state.AppState, wrap func(icons func())) {
 		accounts := usage.Reporting(st)
 		keys := make([]string, len(accounts))
 		for i, rl := range accounts {
-			keys[i] = state.RateLimitKey(rl.HostID, rl.ProviderID)
+			keys[i] = state.UsageKey(rl)
 		}
 		return keys
 	}, slices.Equal)
@@ -96,7 +97,7 @@ func syncPopoverOpen(openKey *ui.Signal[string], accKey string) *ui.Signal[bool]
 
 func sidebarUsageAccount(accounts []protocol.ProviderRateLimits, key string) (protocol.ProviderRateLimits, bool) {
 	for _, rl := range accounts {
-		if state.RateLimitKey(rl.HostID, rl.ProviderID) == key {
+		if state.UsageKey(rl) == key {
 			return rl, true
 		}
 	}
@@ -137,11 +138,15 @@ func renderSidebarUsageIcon(st *state.AppState, accKey string, openKey *ui.Signa
 		btn.Repaint()
 	})
 	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
-		rl, ok := account()
+		accounts := usage.Reporting(st)
+		rl, ok := sidebarUsageAccount(accounts, accKey)
 		if !ok {
 			return
 		}
 		usage.PaintProviderRingIcon(pt, r, rl.ProviderID, usage.ProviderRings(rl, usageNow()), pal.Peek(), open.Peek() || hovered.Peek())
+		if n := usage.AccountNumber(accounts, rl); n > 0 {
+			usage.PaintBadge(pt, r, strconv.Itoa(n), pal.Peek())
+		}
 	})
 	btn.Label(func() string {
 		st.Track(state.DomainData)

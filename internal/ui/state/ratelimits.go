@@ -43,6 +43,19 @@ func RateLimitKey(hostID, providerID string) string {
 	return rateLimitHostKey(hostID) + "|" + strings.TrimSpace(providerID)
 }
 
+// UsageKey keys AppState.RateLimits by account: a host can have several of one
+// provider in its account pool, besides the login of its own CLI.
+func UsageKey(rl protocol.ProviderRateLimits) string {
+	key := RateLimitKey(rl.HostID, rl.ProviderID)
+	switch {
+	case rl.PoolAccountID != "":
+		return key + "|" + rl.PoolAccountID
+	case rl.Pooled:
+		return key + "|pooled"
+	}
+	return key
+}
+
 // UpsertRateLimits stores the latest usage of one provider account.
 func (s *AppState) UpsertRateLimits(rl protocol.ProviderRateLimits) {
 	if s == nil || strings.TrimSpace(rl.ProviderID) == "" {
@@ -52,11 +65,26 @@ func (s *AppState) UpsertRateLimits(rl protocol.ProviderRateLimits) {
 		s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	}
 	rl.HostID = rateLimitHostKey(rl.HostID)
-	s.RateLimits[RateLimitKey(rl.HostID, rl.ProviderID)] = rl
+	s.RateLimits[UsageKey(rl)] = rl
 	s.Touch(DomainData)
 }
 
-// SetRateLimits replaces the usage of every host listed in list.
+// replaceRateLimits stores the hub's answer. Accounts of an account pool that it
+// doesn't list any more, of the hub or of another host in it, are gone.
+func (s *AppState) replaceRateLimits(list []protocol.ProviderRateLimits) {
+	answered := map[string]bool{"local": true}
+	for _, rl := range list {
+		answered[rateLimitHostKey(rl.HostID)] = true
+	}
+	for key, rl := range s.RateLimits {
+		if answered[rl.HostID] && (rl.PoolAccountID != "" || rl.Pooled) {
+			delete(s.RateLimits, key)
+		}
+	}
+	s.SetRateLimits(list)
+}
+
+// SetRateLimits stores the usage of each account in list.
 func (s *AppState) SetRateLimits(list []protocol.ProviderRateLimits) {
 	if s == nil {
 		return
@@ -67,12 +95,18 @@ func (s *AppState) SetRateLimits(list []protocol.ProviderRateLimits) {
 	s.Touch(DomainData)
 }
 
-// RateLimitsFor returns the latest usage for providerID on hostID.
+// RateLimitsFor returns the latest usage that the sessions of providerID on
+// hostID reported.
 func (s *AppState) RateLimitsFor(hostID, providerID string) (protocol.ProviderRateLimits, bool) {
 	if s == nil || s.RateLimits == nil {
 		return protocol.ProviderRateLimits{}, false
 	}
-	rl, ok := s.RateLimits[RateLimitKey(hostID, providerID)]
+	own := protocol.ProviderRateLimits{HostID: hostID, ProviderID: providerID}
+	rl, ok := s.RateLimits[UsageKey(own)]
+	own.Pooled = true
+	if pooled, has := s.RateLimits[UsageKey(own)]; has && (rl.UpdatedAt == nil || pooled.UpdatedAt != nil && pooled.UpdatedAt.After(*rl.UpdatedAt)) {
+		return pooled, true
+	}
 	return rl, ok
 }
 
@@ -140,7 +174,9 @@ func (s *AppState) RateLimitRetryIn(now time.Time) (time.Duration, bool) {
 // fetched: hydration calls it on every connect, so a reconnect picks up the
 // deltas missed while offline and a failed load is retried.
 func (s *AppState) ReloadRateLimits(now time.Time) {
-	if s.canFetchRateLimits() {
+	if s.RateLimitsLoading() {
+		s.rateLimitsAgain = true // The answer may be from before.
+	} else if s.canFetchRateLimits() {
 		s.fetchRateLimits(now, false)
 	}
 }
@@ -183,9 +219,15 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		default:
 			s.rateLimitsFetchedAt = applied
 			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false
-			s.SetRateLimits(res.Providers)
+			s.replaceRateLimits(res.Providers)
 		}
 		s.Touch(DomainData)
+		if again := s.rateLimitsAgain; again {
+			s.rateLimitsAgain = false
+			if err == nil { // Else a retry follows anyway.
+				s.ReloadRateLimits(applied)
+			}
+		}
 	})
 }
 
@@ -260,7 +302,7 @@ func (s *AppState) resetRateLimits() {
 	s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	s.rateLimitsFetchedAt = time.Time{}
 	s.rateLimitsFailedAt = time.Time{}
-	s.rateLimitsLoading, s.rateLimitsRefused = false, false
+	s.rateLimitsLoading, s.rateLimitsRefused, s.rateLimitsAgain = false, false, false
 	s.resetThreadUsage()
 }
 

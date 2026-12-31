@@ -100,8 +100,43 @@ func (w RateLimitWindow) ShortLabel() string {
 	return w.Label
 }
 
+// RateLimitWindowLabel names a window of kind, for one model if scope is set.
+func RateLimitWindowLabel(kind RateLimitWindowKind, scope string) string {
+	base := "Other"
+	switch kind {
+	case RateLimitSession:
+		base = "Session (5h)"
+	case RateLimitWeekly:
+		base = "Weekly"
+	case RateLimitMonthly:
+		base = "Monthly"
+	}
+	if scope != "" {
+		return base + " · " + scope
+	}
+	return base
+}
+
+// CodexRateLimitWindow is a Codex window, which only its length describes.
+func CodexRateLimitWindow(id string, mins int) RateLimitWindow {
+	const day = 24 * 60
+	w := RateLimitWindow{ID: id, Kind: RateLimitSession, Label: "Session", WindowDurationMins: mins}
+	switch {
+	case mins >= 30*day:
+		w.Kind, w.Label = RateLimitMonthly, "Monthly"
+	case mins >= 7*day:
+		w.Kind, w.Label = RateLimitWeekly, "Weekly"
+	case mins > 0 && mins%60 == 0:
+		w.Label = "Session (" + w.ShortLabel() + ")"
+	}
+	return w
+}
+
 // ProviderRateLimits is the latest known subscription usage for one provider
-// account on one host. UpdatedAt is when the hub last received data; nil
+// account on one host. A provider has several entries on a host with several
+// accounts: those of its account pool have a PoolAccountID.
+//
+// UpdatedAt is when the hub last received data; nil
 // means none has been seen. Stale marks values restored from disk that no
 // turn or probe has confirmed since the hub started.
 type ProviderRateLimits struct {
@@ -109,11 +144,20 @@ type ProviderRateLimits struct {
 	HostID     string `json:"hostId,omitempty"`
 	// AccountKey is the same for the same provider account on every host. It
 	// is a hash, and empty when the account is unknown.
-	AccountKey string            `json:"accountKey,omitempty"`
-	PlanLabel  string            `json:"planLabel,omitempty"`
-	Windows    []RateLimitWindow `json:"windows,omitempty"`
-	UpdatedAt  *time.Time        `json:"updatedAt,omitempty"`
-	Stale      bool              `json:"stale,omitempty"`
+	AccountKey string `json:"accountKey,omitempty"`
+	// PoolAccountID is set for an account of the host's account pool.
+	// AccountNumber is its place there among the provider's, from 1, and
+	// AccountName what the user knows it by, often an email address.
+	PoolAccountID string `json:"poolAccountId,omitempty"`
+	AccountNumber int    `json:"accountNumber,omitempty"`
+	AccountName   string `json:"accountName,omitempty"`
+	// Pooled marks usage that a session reported while the account pool
+	// served it, so it isn't about the login of the host's own CLI.
+	Pooled    bool              `json:"pooled,omitempty"`
+	PlanLabel string            `json:"planLabel,omitempty"`
+	Windows   []RateLimitWindow `json:"windows,omitempty"`
+	UpdatedAt *time.Time        `json:"updatedAt,omitempty"`
+	Stale     bool              `json:"stale,omitempty"`
 	// Unavailable explains why the last probe returned no usage (for example
 	// an API-key account without subscription limits). Empty when the last
 	// probe succeeded or none ran.
