@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -181,9 +182,10 @@ func TestThreadWithoutAModeGetsAWorktree(t *testing.T) {
 // NEW-05. Both clients archive and delete through the same hub. A clean
 // shared checkout and a dirty checkout with no other user must both survive.
 func TestClosingAThreadKeepsItsWorktree(t *testing.T) {
-	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Paint", RootPath: initTempGitRepo(t)})
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +193,8 @@ func TestClosingAThreadKeepsItsWorktree(t *testing.T) {
 	for _, action := range []string{"archive", "delete"} {
 		for _, kind := range []string{"shared", "dirty"} {
 			t.Run(action+"/"+kind, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
 				th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: action + " " + kind, WorktreeMode: "worktree"})
 				if err != nil {
 					t.Fatal(err)
@@ -220,6 +224,14 @@ func TestClosingAThreadKeepsItsWorktree(t *testing.T) {
 				}
 				if err != nil {
 					t.Fatal(err)
+				}
+				got, err := cli.ThreadGet(ctx, th.ID)
+				if action == "archive" {
+					if err != nil || got.ArchivedAt == nil {
+						t.Fatalf("expected archived thread %s, got %+v, err = %v", th.ID, got, err)
+					}
+				} else {
+					wantRefusal(t, "get deleted thread", err, protocol.ErrCodeNotFound)
 				}
 				if other != nil {
 					got, err := cli.ThreadGet(ctx, other.ID)
