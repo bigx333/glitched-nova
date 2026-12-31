@@ -607,7 +607,7 @@ func (e *Engine) SetHubSettings(ask func(context.Context, []string) provider.Age
 
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
 	if ask := e.hubSettings.Load(); ask != nil {
-		return (*ask)(ctx, provider.ModelsToAskFor(adapter, model))
+		return (*ask)(ctx, e.registry.ModelsToAskFor(ctx, adapter.DriverID(), model))
 	}
 	return provider.AgentSettings{}
 }

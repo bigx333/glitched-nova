@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"glitched-nova/internal/protocol"
 )
 
 // AgentSettings are the user's choices on the hub that also hold for agents on
@@ -133,21 +137,51 @@ func (a AgentSettings) checked() AgentSettings {
 	return a
 }
 
+// aliasWait is how long a start with an alias waits for Claude Code to say which
+// models it has, if it never did on this machine.
+const aliasWait = 2 * time.Second
+
 // ModelsToAskFor are the names under which the hub may have settings for an agent
-// of a that runs model: those of model, and of all models that Claude Code offers
-// here, as subagents and aliases use them.
-func ModelsToAskFor(a ProviderAdapter, model string) []string {
-	if a.DriverID() != ClaudeDriverID {
+// that runs model: those of model, and of all models that Claude Code offers here,
+// as subagents and aliases use them.
+func (r *Registry) ModelsToAskFor(ctx context.Context, driverID, model string) []string {
+	if driverID != ClaudeDriverID {
 		return nil
 	}
-	names := claudeModelKeys(normalizeWireModel(model))
-	if c, ok := a.(cachedModelProvider); ok {
-		models, _ := c.CachedModels()
-		for _, m := range models {
-			names = append(names, claudeModelKeys(m.ID)...)
+	model = canonicalClaudeModel(normalizeWireModel(model))
+	known := r.knownModels(driverID)
+	if isClaudeAlias(model) && !slices.ContainsFunc(known, func(m protocol.ModelInfo) bool { return claudeModelFamily(m.ID) == model }) {
+		found := make(chan []protocol.ModelInfo, 1)
+		go func() { // It goes on for the next turn.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			defer cancel()
+			models, _ := r.Models(ctx, driverID)
+			found <- models
+		}()
+		select {
+		case known = <-found:
+		case <-time.After(aliasWait):
+		case <-ctx.Done():
 		}
 	}
+	names := claudeModelKeys(model)
+	for _, m := range known {
+		names = append(names, claudeModelKeys(m.ID)...)
+	}
 	return names
+}
+
+// knownModels are the models of driverID as far as known, also from before a
+// restart. It never asks the CLI.
+func (r *Registry) knownModels(driverID string) []protocol.ModelInfo {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	models := r.probes[driverID].Models
+	if c, ok := r.adapters[driverID].(cachedModelProvider); ok {
+		live, _ := c.CachedModels()
+		models = mergeModelsByID(live, models)
+	}
+	return slices.Clone(models)
 }
 
 // Answer is what the hub tells a sandbox that asks for models.

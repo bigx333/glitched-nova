@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
@@ -116,12 +117,56 @@ func TestSettingsOfTheHubAreCheckedAgain(t *testing.T) {
 func TestTheHubIsAskedForAllModelsOfASession(t *testing.T) {
 	a := NewClaudeAdapter(ClaudeConfig{})
 	a.setCachedModels([]protocol.ModelInfo{{ID: "claude-opus-6"}, {ID: "claude-haiku-5-5-20261001"}}, "claude-opus-6")
+	r := NewRegistry(a)
 	want := []string{"claude-next-7", "claude-opus-6", "opus", "claude-haiku-5-5-20261001", "claude-haiku-5-5", "haiku"}
-	if got := ModelsToAskFor(a, "claude-next-7[1m]"); !reflect.DeepEqual(got, want) {
+	if got := r.ModelsToAskFor(t.Context(), ClaudeDriverID, "claude-next-7[1m]"); !reflect.DeepEqual(got, want) {
 		t.Errorf("asks for %q, want %q", got, want)
 	}
-	if got := ModelsToAskFor(NewCodexAdapter(CodexConfig{}), "gpt-6"); got != nil {
+	if got := r.ModelsToAskFor(t.Context(), CodexDriverID, "gpt-6"); got != nil {
 		t.Errorf("asks for %q for Codex", got)
+	}
+}
+
+// On the first turn after a start of novad, the model behind an alias is known
+// from before, or else from Claude Code itself.
+func TestTheHubIsAskedForTheModelBehindAnAliasAtOnce(t *testing.T) {
+	hub := AgentSettings{Claude: &ClaudeChoices{ModelWindows: map[string]int64{"claude-opus-6": 400_000}}}
+	window := func(r *Registry) string {
+		names := r.ModelsToAskFor(t.Context(), ClaudeDriverID, "opus")
+		return AgentSettings{}.Updated(hub.Answer(names), names).Signature(ClaudeDriverID)
+	}
+	const want = `{"modelSettings":{"claude-opus-6":{"autoCompactWindow":400000}}}`
+
+	cache := filepath.Join(t.TempDir(), "cache.json")
+	if err := writeProviderCacheAtomic(cache, []protocol.ProviderInfo{{ID: ClaudeDriverID, Models: []protocol.ModelInfo{{ID: "claude-opus-6"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	woken := NewRegistry(NewClaudeAdapter(ClaudeConfig{BinaryPath: "/nonexistent/claude"}))
+	woken.SetCachePath(cache)
+	if !woken.LoadCache() {
+		t.Fatal("the cache wasn't read")
+	}
+	if got := window(woken); got != want {
+		t.Errorf("after waking up: %s", got)
+	}
+
+	fake := func(first string) *Registry {
+		bin := filepath.Join(t.TempDir(), "claude")
+		testscript.Write(t, bin, `#!/bin/sh
+read -r line
+`+first+`
+id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"models":[{"value":"opus","resolvedModel":"claude-opus-6"}]}}}\n' "$id"
+cat > /dev/null
+`)
+		return NewRegistry(NewClaudeAdapter(ClaudeConfig{BinaryPath: bin}))
+	}
+	if got := window(fake("")); got != want {
+		t.Errorf("on a new machine: %s", got)
+	}
+	started := time.Now()
+	if got := window(fake("sleep 5")); got != "{}" || time.Since(started) > aliasWait+2*time.Second {
+		t.Errorf("with a slow Claude Code: %s after %s", got, time.Since(started))
 	}
 }
 
