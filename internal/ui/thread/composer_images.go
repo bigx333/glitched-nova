@@ -96,7 +96,7 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 		return
 	}
 	up.hubEpoch, up.draft = st.HubEpoch(), cs.uploads.Peek()
-	if up.text != "" && st.EditedQueued(up.threadID) != "" {
+	if up.text != "" && st.EditedMessage(up.threadID) != "" {
 		up.paste(st, cs)
 		return
 	}

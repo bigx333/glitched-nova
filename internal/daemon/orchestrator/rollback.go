@@ -75,6 +75,9 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 			return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint isn't saved yet", true)
 		}
 		cps, err := e.store.ListCheckpoints(ctx, thread.ID)
+		if err == nil && p.BeforeMessageID != "" {
+			cps, err = e.checkpointsBefore(ctx, cps, p)
+		}
 		if err != nil || len(cps) == 0 {
 			return none, err
 		}
@@ -90,8 +93,30 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 			return none, err
 		}
 	}
+	if p.BeforeMessageID != "" {
+		preview.CheckpointAt = &target.Checkpoint.CreatedAt
+	}
 	preview.Running = thread.ActiveRunID != ""
 	return preview, nil
+}
+
+// checkpointsBefore returns those of cps from before the turn of a message.
+func (e *Engine) checkpointsBefore(ctx context.Context, cps []protocol.Checkpoint, p protocol.ThreadRollbackParams) ([]protocol.Checkpoint, error) {
+	msg, err := e.store.GetMessage(ctx, p.BeforeMessageID)
+	if err != nil {
+		return nil, err
+	}
+	if msg.ThreadID != p.ThreadID {
+		return nil, fmt.Errorf("%w: message does not belong to thread", store.ErrInvalidInput)
+	}
+	if msg.RunID == "" {
+		return nil, nil
+	}
+	run, err := e.store.GetRun(ctx, msg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(cps, func(c protocol.Checkpoint) bool { return c.TurnIndex >= run.Ordinal }), nil
 }
 
 // RollbackThread restores a thread's folder to a captured checkpoint, and
@@ -103,7 +128,10 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+	return e.rollbackLocked(ctx, commandID, p)
+}
 
+func (e *Engine) rollbackLocked(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) (*protocol.RollbackUndo, error) {
 	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
