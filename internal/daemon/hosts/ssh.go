@@ -148,14 +148,15 @@ type SSHTunnelManager struct {
 	readyTimeout time.Duration
 	skipTCPWait  bool
 
-	mu      sync.Mutex
-	closed  bool
-	ctx     context.Context // until Close
-	cancel  context.CancelFunc
-	busy    sync.WaitGroup // Close waits for these
-	tunnels map[string]*activeTunnel
-	failed  map[protocol.HostSSHConfig]sshFailure // since ssh last got there
-	now     func() time.Time
+	mu           sync.Mutex
+	closed       bool
+	ctx          context.Context // until Close
+	cancel       context.CancelFunc
+	busy         sync.WaitGroup // Close waits for these
+	tunnels      map[string]*activeTunnel
+	failed       map[protocol.HostSSHConfig]sshFailure // ssh itself, shared with probes
+	peerFailures map[string]sshPeerFailure             // novad, one address per host
+	now          func() time.Time
 }
 
 // NewSSHTunnelManager creates an SSHTunnelManager with sensible defaults.
@@ -165,6 +166,7 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		readyTimeout: DefaultSSHTunnelReadyTimeout,
 		tunnels:      make(map[string]*activeTunnel),
 		failed:       make(map[protocol.HostSSHConfig]sshFailure),
+		peerFailures: make(map[string]sshPeerFailure),
 		now:          time.Now,
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
@@ -174,6 +176,11 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		}
 	}
 	return m
+}
+
+type sshPeerFailure struct {
+	cfg protocol.HostSSHConfig
+	sshFailure
 }
 
 // sshFailure has Unasked callers wait, as each ssh can ask the user for a key:
@@ -192,17 +199,58 @@ func Unasked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unaskedKey{}, true)
 }
 
-// pausing returns the last failure with cfg if the caller has to wait after it.
+// connectPause checks both pauses before the hub announces a new attempt.
+// Neither keeps it from using a tunnel that is already open.
+func (m *SSHTunnelManager) connectPause(ctx context.Context, host protocol.Host) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at := m.tunnels[host.ID]; at != nil && at.isAlive() {
+		return nil
+	}
+	if err := m.pausing(ctx, m.failed[*host.SSH]); err != nil {
+		return unreached(host, err)
+	}
+	return m.pausing(ctx, m.peerFailure(host.ID, host.SSH))
+}
+
+// A connection can finish after an edit. Check the address both on the edit
+// and when using the pause. A removed host has no address. Needs mu.
+func (m *SSHTunnelManager) peerFailure(id string, cfg *protocol.HostSSHConfig) sshFailure {
+	f := m.peerFailures[id]
+	if cfg == nil || f.cfg != *cfg {
+		delete(m.peerFailures, id)
+		return sshFailure{}
+	}
+	return f.sshFailure
+}
+
+func (m *SSHTunnelManager) peerChanged(id string, cfg *protocol.HostSSHConfig) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.peerFailure(id, cfg)
+}
+
+func (m *SSHTunnelManager) triedPeer(ctx context.Context, id string, cfg *protocol.HostSSHConfig, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.peerFailures, id)
+		return
+	}
+	prev := m.peerFailure(id, cfg)
+	m.peerFailures[id] = sshPeerFailure{*cfg, m.failure(ctx, prev, err)}
+}
+
+// pausing returns the last failure if the caller has to wait after it.
 // It needs mu.
-func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
-	f := m.failed[cfg]
+func (m *SSHTunnelManager) pausing(ctx context.Context, f sshFailure) error {
 	if ctx.Value(unaskedKey{}) != nil && (f.refused || m.now().Before(f.until)) {
 		return f.err
 	}
 	return nil
 }
 
-// tried notes how a try with cfg went, and what ssh said.
+// tried notes how the attempt went, and what ssh said.
 func (m *SSHTunnelManager) tried(ctx context.Context, cfg protocol.HostSSHConfig, err error, said string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,12 +258,17 @@ func (m *SSHTunnelManager) tried(ctx context.Context, cfg protocol.HostSSHConfig
 		delete(m.failed, cfg)
 		return
 	}
+	f := m.failure(ctx, m.failed[cfg], err)
+	f.refused = strings.Contains(said, "Permission denied (") || strings.Contains(said, "Too many authentication failures")
+	m.failed[cfg] = f
+}
+
+func (m *SSHTunnelManager) failure(ctx context.Context, prev sshFailure, err error) sshFailure {
 	pause := 10 * time.Second
 	if ctx.Value(unaskedKey{}) != nil {
-		pause = min(max(pause, 2*m.failed[cfg].pause), 5*time.Minute)
+		pause = min(max(pause, 2*prev.pause), 5*time.Minute)
 	}
-	refused := strings.Contains(said, "Permission denied (") || strings.Contains(said, "Too many authentication failures")
-	m.failed[cfg] = sshFailure{err, refused, pause, m.now().Add(pause)}
+	return sshFailure{err: err, pause: pause, until: m.now().Add(pause)}
 }
 
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
@@ -346,7 +399,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 			return info, nil
 		}
 	}
-	if err := m.pausing(ctx, asGiven); err != nil {
+	if err := m.pausing(ctx, m.failed[asGiven]); err != nil {
 		m.mu.Unlock()
 		return TunnelInfo{}, err
 	}
