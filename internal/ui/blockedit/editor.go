@@ -62,7 +62,7 @@ func Editor(d *Doc, o Options) ui.Element {
 			d.cleared = start
 		}
 	})
-	return richtext.EditorBase(d.rt, richtext.EditorOptions{
+	ed := richtext.EditorBase(d.rt, richtext.EditorOptions{
 		Label:       o.Label,
 		Placeholder: o.Placeholder,
 		Font:        o.Font,
@@ -128,6 +128,23 @@ func Editor(d *Doc, o Options) ui.Element {
 			return false
 		},
 		OnCommand: func(name string) bool { return d.command(c, name, o) },
+	})
+	// Canceling the only text in a paragraph leaves no spans to report
+	// the end of composition. The client also announces the end before
+	// committing a replacement. Let it finish before changing the editor.
+	ended := false
+	return ed.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind != ui.InputCompose {
+			return
+		}
+		ended = ev.Text == ""
+		if ended && d.composing.Peek() {
+			c.Post(func() {
+				if ended && ed.Valid() {
+					d.composing.Set(false)
+				}
+			})
+		}
 	})
 }
 
@@ -204,14 +221,12 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 	return false
 }
 
-// Composing reports whether an input method composes in the editor, as
-// it last laid out the caret's paragraph.
+// Composing reports whether an input method composes in the editor.
 func (d *Doc) Composing() bool { return d.composing.Get() }
 
 // noteSpans notes from the spans of paragraph p, as the editor lays it
 // out, whether an input method composes there: richtext draws what is
-// composed in the caret's paragraph, not yet in the text, and tells no
-// one else of it.
+// composed in the caret's paragraph, not yet in the text.
 func (d *Doc) noteSpans(p int, spans []ui.Span) {
 	ui.Untrack(func() struct{} {
 		t := d.rt.Text()

@@ -27,7 +27,7 @@ func TestComposerCmdEnterWaitsForComposition(t *testing.T) {
 // the editor, and the composition with it.
 func TestComposerPlaceholderChangeKeepsComposition(t *testing.T) {
 	ph := ui.NewSignal(submitTestPlaceholder)
-	_, _, tt, _ := composerOptsFixture(t, func(o *composerOptions) { o.PlaceholderFn = ph.Get })
+	_, cs, tt, _ := composerOptsFixture(t, func(o *composerOptions) { o.PlaceholderFn = ph.Get })
 	typeDraft(t, tt, "")
 	tt.Compose("に", 1)
 	ph.Set("Updated placeholder")
@@ -38,6 +38,11 @@ func TestComposerPlaceholderChangeKeepsComposition(t *testing.T) {
 	}
 	if _, ok := in.Client.MarkedRange(); !ok {
 		t.Fatal("placeholder update dropped the composition")
+	}
+	in.Client.ReplaceText(nil, "日")
+	tt.Frame()
+	if got := cs.Draft.Peek(); got != "日" {
+		t.Fatalf("committed %q after the placeholder changed", got)
 	}
 }
 

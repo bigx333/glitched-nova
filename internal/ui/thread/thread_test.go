@@ -5535,6 +5535,19 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		return ok
 	}
 
+	t.Run("canceling_the_only_composition_restores_stop", func(t *testing.T) {
+		_, _, tt, _ := newSetup(false)
+		focusComposer(t, tt)
+		tt.Compose("に", 1)
+		if !button(tt, "Send") || button(tt, "Stop") {
+			t.Fatal("expected Send while composing")
+		}
+		tt.Compose("", 0)
+		if !button(tt, "Stop") || button(tt, "Send") {
+			t.Fatal("canceling the composition left Send in place of Stop")
+		}
+	})
+
 	t.Run("enter_steers_and_the_button_queues", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(true)
 		const steerPlaceholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
