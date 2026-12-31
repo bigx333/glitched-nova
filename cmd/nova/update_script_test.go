@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -42,7 +42,6 @@ func TestUpdateScript(t *testing.T) {
 	}
 	t.Run("updates", func(t *testing.T) { testUpdates(t, novad) })
 	t.Run("goes back", func(t *testing.T) { testGoesBack(t, novad) })
-	t.Run("database in use", func(t *testing.T) { testDatabaseInUse(t, novad) })
 	t.Run("changes nothing", func(t *testing.T) { testChangesNothing(t, novad) })
 }
 
@@ -66,6 +65,7 @@ else
 if [[ "\$1" == daemon ]]; then
   sqlite3 "$TEST_DATA/nova.sqlite" 'CREATE TABLE half_migrated (x)'
   [[ $kind == exits ]] && exit 1
+  [[ $kind == loses ]] && { "$TEST_NOVAD" "\$@" >/dev/null 2>&1 & }
   exec sleep 300
 fi
 exec "$TEST_NOVAD" "\$@"
@@ -124,6 +124,7 @@ func newUpdateTest(t *testing.T, novad string) *updateTest {
 	_ = ln.Close()
 	t.Cleanup(func() {
 		_, _ = u.run("start.sh", "--data-dir", u.data, "--stop")
+		_ = exec.Command(novad, "stop", "--data-dir", u.data).Run()
 		// The app that the script opens is a novad here, which waits for its turn.
 		for range 50 {
 			if exec.Command("pkill", "-KILL", "-f", u.bin).Run() != nil {
@@ -251,28 +252,40 @@ func testUpdates(t *testing.T, novad string) {
 	go func() { appEnded <- app.Wait() }()
 
 	u.release("good 2")
-	// Ctrl-C while the hub is stopped comes too late.
+	// Ctrl-C and a terminal that closes while the hub is stopped come too late.
 	cmd := u.command("update.sh", "--data-dir", u.data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var buf bytes.Buffer
-	cmd.Stdout = writerFunc(func(p []byte) (int, error) {
-		buf.Write(p)
-		if bytes.Contains(p, []byte("Copying the database")) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
-		}
-		return len(p), nil
-	})
+	term, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd.Stderr = cmd.Stdout
-	err = cmd.Run()
-	out := buf.String()
-	if err != nil || !strings.Contains(lastLine(out), "Nova now runs "+u.git(u.origin, "rev-parse", "--short", "stable")) {
-		t.Fatalf("update: %v\n%s", err, out)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var out string
+	for lines := bufio.NewScanner(term); !strings.Contains(out, "Stopping the hub") && lines.Scan(); {
+		out += lines.Text() + "\n"
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
+	_ = term.Close()
+	_ = cmd.Wait()
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(u.clone, "build", "update.lock")); err != nil {
+			break
+		}
+	}
+	raw, _ := os.ReadFile(filepath.Join(u.clone, "build", "update.log"))
+	out += string(raw)
+	if !strings.Contains(lastLine(out), "Nova now runs "+u.git(u.origin, "rev-parse", "--short", "stable")) {
+		t.Fatalf("update:\n%s", out)
 	}
 	after := u.hub()
 	if after.PID == before.PID || after.BuildID == before.BuildID {
 		t.Errorf("the hub is still %+v", after)
 	}
-	if now, _ := os.ReadFile(filepath.Join(u.data, "start-options")); string(now) != string(options) || !strings.Contains(string(now), "--remote\n--listen\n") {
+	if now, _ := os.ReadFile(filepath.Join(u.data, "start-options")); string(now) != strings.Replace(string(options), fmt.Sprint(before.PID), fmt.Sprint(after.PID), 1) || !strings.Contains(string(now), "--remote\n--listen\n") {
 		t.Errorf("start options were %q and are %q", options, now)
 	}
 	if got := u.sql("SELECT x FROM marker"); got != "mine" {
@@ -313,13 +326,9 @@ func testUpdates(t *testing.T, novad string) {
 	}
 }
 
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
 func testGoesBack(t *testing.T, novad string) {
 	t.Parallel()
-	for _, kind := range []string{"exits", "hangs"} {
+	for _, kind := range []string{"exits", "hangs", "loses"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			u := newUpdateTest(t, novad)
@@ -327,6 +336,15 @@ func testGoesBack(t *testing.T, novad string) {
 			u.release(kind)
 			u.env = append(u.env, "NOVA_UPDATE_WAIT=5")
 			out, err := u.update()
+			if kind == "loses" { // Another hub got the folder, so its work stays.
+				if err == nil || !strings.Contains(lastLine(out), "Another hub has started") {
+					t.Fatalf("update: %v\n%s", err, out)
+				}
+				if got := u.sql("SELECT count(*) FROM sqlite_master WHERE name = 'half_migrated'"); u.hub().PID == before.PID || got != "1" {
+					t.Errorf("hub %+v, database %s", u.hub(), got)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(lastLine(out), "Nova still runs "+u.git(u.origin, "rev-parse", "--short", "stable~1")) {
 				t.Fatalf("update: %v\n%s", err, out)
 			}
@@ -343,25 +361,6 @@ func testGoesBack(t *testing.T, novad string) {
 				t.Errorf("hubs that run: %q %v", out, err)
 			}
 		})
-	}
-}
-
-func testDatabaseInUse(t *testing.T, novad string) {
-	t.Parallel()
-	u := newUpdateTest(t, novad)
-	before := u.hub()
-	u.release("good 2")
-	f, err := os.Open(filepath.Join(u.data, "nova.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	out, err := u.update()
-	if err == nil || !strings.Contains(lastLine(out), "another program uses") || !strings.Contains(lastLine(out), "Nova still runs") {
-		t.Fatalf("update: %v\n%s", err, out)
-	}
-	if after := u.hub(); after.BuildID != before.BuildID || len(u.backups()) != 0 {
-		t.Errorf("hub %+v, backups %v", after, u.backups())
 	}
 }
 
@@ -382,7 +381,7 @@ func testChangesNothing(t *testing.T, novad string) {
 			u.write(filepath.Join(u.origin, "my.local"), "theirs")
 			u.git(u.origin, "add", "-f", "my.local")
 			u.release("good 2")
-		}, nil, "would overwrite your file my.local"},
+		}, nil, "the clone couldn't be brought to the new version"},
 		"an older version": {func(u *updateTest) {
 			u.release("good 2")
 			u.git(u.clone, "pull", "-q")
@@ -393,10 +392,23 @@ func testChangesNothing(t *testing.T, novad string) {
 			u.git(u.clone, "commit", "-q", "--allow-empty", "-m", "mine")
 		}, nil, "no branch has the commit"},
 		"unknown options": {func(u *updateTest) {
+			u.release("good 2")
 			if err := os.Remove(filepath.Join(u.data, "start-options")); err != nil {
 				u.Fatal(err)
 			}
 		}, nil, "it isn't known how this hub was started"},
+		"options of another start": {func(u *updateTest) {
+			u.release("good 2")
+			u.write(filepath.Join(u.data, "start-options"), "1\n--remote\n")
+		}, nil, "it isn't known how this hub was started"},
+		"a program that uses the database": {func(u *updateTest) {
+			u.release("good 2")
+			f, err := os.Open(filepath.Join(u.data, "nova.sqlite"))
+			if err != nil {
+				u.Fatal(err)
+			}
+			u.Cleanup(func() { _ = f.Close() })
+		}, nil, "another program uses"},
 		"a full disk": {func(u *updateTest) {
 			u.release("good 2")
 			bin := u.T.TempDir()

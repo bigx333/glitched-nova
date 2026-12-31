@@ -57,7 +57,8 @@ Options:
   --hub-only           Start only the hub daemon without launching the GUI window
   --stop               Stop the running hub daemon cleanly
   --no-pair            With --remote: don't create a pairing code
-  --wait <seconds>     Give the hub this long to get ready, and end it if it doesn't
+  --wait <seconds>     Give a new hub this long to get ready. If it doesn't, or
+                       another hub answers, end it and fail
   -h, --help           Show this help message
 
 Examples:
@@ -402,16 +403,26 @@ LOG_FILE="${EFFECTIVE_DATA_DIR}/daemon.log"
 DAEMON_INFO_FILE="${EFFECTIVE_DATA_DIR}/daemon.json"
 REMOTE_TOKEN_FILE="${EFFECTIVE_DATA_DIR}/remote-token"
 
-# save_options keeps what this hub was started with, one word per line, so that
-# update.sh can start the next version the same way.
+# save_options keeps the ID of the hub's process and what it was started with, one
+# word per line, so that update.sh can start the next version the same way.
 save_options() {
   local file="${EFFECTIVE_DATA_DIR}/start-options"
   {
-    if [[ "${DEV_MODE}" -eq 1 ]]; then printf '%s\n' --dev; fi
-    if [[ -n "${CUSTOM_DATA_DIR}${NOVA_DATA_DIR:-}" ]]; then printf '%s\n' --data-dir "${EFFECTIVE_DATA_DIR}"; fi
+    printf '%s\n' "$1"
     if [[ "${REMOTE_MODE}" -eq 1 ]]; then printf '%s\n' --remote; fi
     if [[ -n "${LISTEN_ADDR}" ]]; then printf '%s\n' --listen "${LISTEN_ADDR}"; fi
   } >"${file}.tmp.$$" && mv -f "${file}.tmp.$$" "${file}" || warn "couldn't save the start options for update.sh"
+}
+
+# end_child ends the hub that this script has started, and waits until it has.
+end_child() {
+  local i
+  kill -TERM "$1" 2>/dev/null || true
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    [[ "${i}" -ne 200 ]] || kill -KILL "$1" 2>/dev/null || true
+    sleep 0.1
+  done
 }
 
 start_hub() {
@@ -482,14 +493,19 @@ start_hub() {
       local ready_pid ready_url
       ready_pid="$(json_get_int "${status_json}" "pid")"
       ready_url="$(json_get_string "${status_json}" "httpUrl")"
+      if [[ "${ready_pid}" == "${daemon_pid}" ]]; then
+        save_options "${daemon_pid}"
+      elif [[ -n "${START_WAIT}" ]]; then
+        end_child "${daemon_pid}"
+        die "another hub (pid=${ready_pid:-?}) answers instead of the new one"
+      fi
       info "Hub daemon ready (pid=${ready_pid:-${daemon_pid}}, url=${ready_url:-unknown})"
-      if [[ "${ready_pid}" == "${daemon_pid}" ]]; then save_options; fi
       return 0
     fi
 
     if ! kill -0 "${daemon_pid}" 2>/dev/null; then
       # Re-check status once in case another instance won the lock.
-      if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
+      if [[ -z "${START_WAIT}" && -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
         local ready_pid ready_url
         ready_pid="$(json_get_int "${status_json}" "pid")"
         ready_url="$(json_get_string "${status_json}" "httpUrl")"
@@ -510,14 +526,7 @@ start_hub() {
   done
 
   printf '[nova] error: hub daemon did not report healthy within %ss (log: %s)\n' "$((max_attempts / 4))" "${LOG_FILE}" >&2
-  if [[ -n "${START_WAIT}" ]]; then
-    kill -TERM "${daemon_pid}" 2>/dev/null || true
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-      kill -0 "${daemon_pid}" 2>/dev/null || break
-      sleep 1
-    done
-    kill -KILL "${daemon_pid}" 2>/dev/null || true
-  fi
+  if [[ -n "${START_WAIT}" ]]; then end_child "${daemon_pid}"; fi
   if [[ -f "${LOG_FILE}" ]]; then
     printf '%s\n' '--- daemon.log (tail) ---' >&2
     tail -n 40 "${LOG_FILE}" >&2 || true

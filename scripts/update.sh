@@ -17,10 +17,11 @@ NEXT="${REPO}/build/update" # a worktree, to build in
 NEXT_APP="${NEXT}/build/darwin-arm64/Glitched Nova.app"
 OLD_APP="${REPO}/build/previous.app"
 LOCK="${REPO}/build/update.lock"
+LOG="${REPO}/build/update.log"
 
-DATA="${HOME}/.glitched-nova"
+DATA=""
 DIR_OPTS=()  # which hub
-OPTIONS=()   # how it was started
+OPTIONS=()   # how it was started, besides
 WANTED="stable"
 BACKUP=""    # the copy of the database
 APP_WAS_OPEN=0
@@ -29,8 +30,7 @@ SWAPPED=0
 # shellcheck source=scripts/build-fingerprint.sh
 source "${REPO}/scripts/build-fingerprint.sh"
 
-# The terminal may be closed by now.
-info() { printf '[update] %s\n' "$*" 2>/dev/null || true; }
+info() { printf '[update] %s\n' "$*"; }
 
 # die is for before the hub is stopped.
 die() {
@@ -57,7 +57,7 @@ nova() { "${BIN}" "$1" ${DIR_OPTS[@]+"${DIR_OPTS[@]}"} ${2+"$2"}; }
 
 start_hub() {
   "${REPO}/scripts/start.sh" --no-build --hub-only --no-pair --wait "${NOVA_UPDATE_WAIT:-600}" \
-    ${OPTIONS[@]+"${OPTIONS[@]}"}
+    ${DIR_OPTS[@]+"${DIR_OPTS[@]}"} ${OPTIONS[@]+"${OPTIONS[@]}"}
 }
 
 # runs_this says whether the hub that answers is the one in BIN.
@@ -68,8 +68,24 @@ runs_this() {
   [[ "${got}" == "$(nova_exec_build_id "${BIN}")" ]]
 }
 
+# database_in_use is about others than process $1. An error of lsof counts too.
 database_in_use() {
-  [[ -n "$(lsof -t -- "${DATA}/nova.sqlite" 2>/dev/null)" ]]
+  [[ -f "${DATA}/nova.sqlite" ]] || return 1
+  lsof -w -t -- "${DATA}/nova.sqlite" 2>&1 | grep -qvx "${1:-none}"
+}
+
+# read_options finds out how the hub was started, or fails.
+read_options() {
+  local pid="$1" line
+  if [[ -n "${pid}" && "$(head -n 1 "${DATA}/start-options" 2>/dev/null)" != "${pid}" ]]; then
+    # The app starts a hub without options.
+    case "$(ps -ww -o command= -p "${pid}")" in
+      "${BIN} daemon --data-dir ${DATA} --port "*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  [[ -f "${DATA}/start-options" ]] || return 1
+  while IFS= read -r line; do OPTIONS+=("${line}"); done < <(tail -n +2 "${DATA}/start-options")
 }
 
 query() { sqlite3 -readonly "${DATA}/nova.sqlite" "$1" 2>/dev/null; }
@@ -138,15 +154,20 @@ restore_database() {
   done
 }
 
-checkout_old() { git -C "${REPO}" checkout -q "${OLD_REF}"; }
+checkout_old() { git -C "${REPO}" checkout -q --no-overwrite-ignore "${OLD_REF}"; }
 
 # go_back ends with a running hub, whatever failed.
 go_back() {
   local why="$1" i note=""
+  if [[ "${SWAPPED}" -eq 1 ]] && nova status >/dev/null 2>&1; then
+    # An app that was opened meanwhile, say, has started it. It may have new work.
+    info "${why}. Another hub has started, so $(describe HEAD) stays. The database from before is in ${BACKUP}. To have your options again: ./scripts/start.sh --stop, then ./scripts/start.sh ${DIR_OPTS[*]-} ${OPTIONS[*]-}"
+    return 1
+  fi
   info "${why}. Going back to $(describe "${OLD}")..."
   if [[ "${SWAPPED}" -eq 1 ]]; then
     if database_in_use; then
-      note=" Another Nova uses the database, so that was left as it is. A copy from before is in ${BACKUP}."
+      note=" Another program uses the database, so that was left as it is. A copy from before is in ${BACKUP}."
     elif ! restore_database; then
       note=" The database couldn't be put back. Its copy is in ${BACKUP}."
     fi
@@ -183,7 +204,7 @@ replace() {
   SWAPPED=1
   mv "${APP}" "${OLD_APP}" && mv "${NEXT_APP}" "${APP}" || { go_back "the new app couldn't be put in place"; return 1; }
   start_hub || { go_back "the new version didn't start"; return 1; }
-  runs_this || { go_back "the hub that answers isn't the new version"; return 1; }
+  # It was ready, so from here on the database can have new work in it.
 
   # Two copies stay.
   find "${DATA}/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed "s|.*/||" | grep -E '^[0-9]{8}T[0-9]{6}Z-' | sort -r | tail -n +3 | while IFS= read -r old; do
@@ -198,33 +219,32 @@ replace() {
 }
 
 main() {
-  local commit f runs cards pid rc
-  unset NOVA_DEV NOVA_DATA_DIR # the options say it
+  local commit runs cards hub pid rc tool dev="" dir="${NOVA_DATA_DIR:-}"
+  case "${NOVA_DEV:-}" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) dev=1 ;; esac
+  unset NOVA_DEV NOVA_DATA_DIR # it gives them as options
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help) usage; exit 0 ;;
-      --dev) DATA="${HOME}/.glitched-nova-dev"; DIR_OPTS=(--dev); shift ;;
-      --data-dir)
-        [[ $# -ge 2 && -d "$2" ]] || die "--data-dir needs the folder of a hub"
-        DATA="$(cd "$2" && pwd -P)"; DIR_OPTS=(--data-dir "${DATA}"); shift 2 ;;
+      --dev) dev=1; shift ;;
+      --data-dir) [[ $# -ge 2 ]] || die "--data-dir needs a folder"; dir="$2"; shift 2 ;;
       -*) die "unknown option $1" ;;
       *) WANTED="$1"; shift ;;
     esac
   done
+  DATA="${HOME}/.glitched-nova${dev:+-dev}"
+  [[ -z "${dev}" ]] || DIR_OPTS=(--dev)
+  if [[ -n "${dir}" ]]; then
+    DATA="$(cd "${dir}" 2>/dev/null && pwd)" || die "there is no folder ${dir}"
+    DIR_OPTS+=(--data-dir "${DATA}")
+  fi
 
   # 1. What could go wrong is looked at first.
-  for f in git lsof curl sqlite3; do
-    command -v "${f}" >/dev/null 2>&1 || die "${f} is missing"
+  for tool in git lsof curl sqlite3; do
+    command -v "${tool}" >/dev/null 2>&1 || die "${tool} is missing"
   done
-  [[ -x "${BIN}" && -f "${DATA}/start-options" ]] ||
-    die "it isn't known how this hub was started. Stop it with ./scripts/start.sh --stop, start it once with ./scripts/start.sh and your options, and try again"
-  while IFS= read -r f; do OPTIONS+=("${f}"); done <"${DATA}/start-options"
-  if ! mkdir "${LOCK}" 2>/dev/null; then
-    pid="$(cat "${LOCK}/pid" 2>/dev/null || true)"
-    [[ -z "${pid}" ]] || ! kill -0 "${pid}" 2>/dev/null || die "another update runs (process ${pid})"
-  fi
-  printf '%s\n' "$$" >"${LOCK}/pid"
-  trap 'rm -f "${LOCK}/pid"; rmdir "${LOCK}" 2>/dev/null || true' EXIT
+  [[ -x "${BIN}" ]] || die "Nova isn't built here yet. Start it once with ./scripts/start.sh"
+  mkdir "${LOCK}" 2>/dev/null || die "another update runs. If none does, one was cut off: remove ${LOCK}"
+  trap 'rmdir "${LOCK}"' EXIT
 
   [[ -z "$(git -C "${REPO}" status --porcelain --untracked-files=no)" ]] ||
     die "these files have local changes. Commit them to a branch or undo them:
@@ -244,29 +264,30 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
   fi
   git -C "${REPO}" merge-base --is-ancestor "${OLD}" "${commit}" ||
     die "$(describe "${commit}") doesn't have all that is in $(describe "${OLD}"), and an older version can't use a newer database"
-  # Git replaces ignored files without asking.
-  while IFS= read -r f; do
-    [[ ! -e "${REPO}/${f}" && ! -L "${REPO}/${f}" ]] || die "the new version would overwrite your file ${f}"
-  done < <(git -C "${REPO}" -c core.quotePath=false diff --name-only --no-renames --diff-filter=A "${OLD}" "${commit}")
+  hub="$(nova status --json 2>/dev/null | field pid)" || hub=""
+  read_options "${hub}" ||
+    die "it isn't known how this hub was started. Stop it with ./scripts/start.sh --stop, start it once with ./scripts/start.sh and your options, and try again"
   check_space
 
   # 2. Build beside the version that runs.
   info "Updating from $(describe "${OLD}") to $(describe "${commit}")"
   info "Building it. Nova goes on meanwhile..."
   if [[ -f "${NEXT}/.git" ]]; then
-    git -C "${NEXT}" checkout -q --force --detach "${commit}" || die "${NEXT} couldn't be brought to the new version"
+    git -C "${NEXT}" checkout -q --no-overwrite-ignore --detach "${commit}" && [[ -z "$(git -C "${NEXT}" status --porcelain)" ]] ||
+      die "${NEXT} has changes. That folder is for building only"
   else
-    git -C "${REPO}" worktree prune
-    git -C "${REPO}" worktree add -q --detach "${NEXT}" "${commit}" || die "${NEXT} couldn't be made"
+    git -C "${REPO}" worktree add -q --force --detach "${NEXT}" "${commit}" || die "${NEXT} couldn't be made"
   fi
   "${NEXT}/scripts/build-macos.sh" || die "the build failed"
   "${NEXT_APP}/Contents/MacOS/Glitched Nova" version || die "the new version doesn't run on this Mac"
   check_space # The build took some.
   rm -rf -- "${OLD_APP}"
+  [[ "$(nova status --json 2>/dev/null | field pid)" == "${hub}" ]] || die "the hub was started or stopped meanwhile. Try again"
+  ! database_in_use "${hub}" || die "another program uses ${DATA}/nova.sqlite"
 
   # 3. Replace it. From here on it goes to its end.
   trap 'info "Too late to stop, this takes a moment..."' INT TERM HUP
-  git -C "${REPO}" checkout -q --detach "${commit}" || die "the clone couldn't be brought to the new version"
+  git -C "${REPO}" checkout -q --no-overwrite-ignore --detach "${commit}" || die "the clone couldn't be brought to the new version"
   runs="$(nova status --json 2>/dev/null | field activeRuns)" || runs=0
   cards="$(query "SELECT count(*) FROM runtime_requests WHERE status = 'pending'")" || cards=0
   if [[ "${runs:-0}" -gt 0 || "${cards:-0}" -gt 0 ]]; then
@@ -276,9 +297,14 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
     checkout_old || true
     die "the app didn't close"
   fi
-  # In a process group of its own, Ctrl-C or a closed terminal doesn't reach it.
+  # In a process group of its own and with a log for its output, neither Ctrl-C nor
+  # a closed terminal reaches it. It has the lock from now on.
+  : >"${LOG}"
+  tail -f "${LOG}" &
+  tool=$!
+  trap - EXIT
   set -m
-  replace </dev/null &
+  (trap 'rmdir "${LOCK}"' EXIT; replace) </dev/null >"${LOG}" 2>&1 &
   pid=$!
   set +m
   while :; do
@@ -286,6 +312,8 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
     wait "${pid}" || rc=$?
     kill -0 "${pid}" 2>/dev/null || break
   done
+  sleep 1 # for tail
+  kill "${tool}" 2>/dev/null || true
   exit "${rc}"
 }
 
