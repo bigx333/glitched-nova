@@ -1991,6 +1991,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
 		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
 		{name: "settings-instructions", setup: openFilledSettings("instructions", 0)},
+		{name: "settings-instructions-held", setup: func(g *mobileGallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			openFilledSettings("instructions", 300)(g)
+		}},
 		{name: "settings-instructions-edit", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.CaptainPromptMode.Set(1)
 			openFilledSettings("instructions", 380)(g)

@@ -201,6 +201,10 @@ func galleryScenes() []galleryScene {
 		{name: "settings-project-github", setup: gallerySync("proj-hub", nil)},
 		{name: "settings-project-github-on", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Enabled: true, Repo: "acme/glitched-nova", Account: "maya"})},
 		{name: "settings-project-github-problem", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Repo: "acme/glitched-nova", Account: "maya", Problem: "The repository became public, so the sync stopped. Turn it on again if its issues may be public too."})},
+		{name: "settings-instructions", setup: func(g *gallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+		}},
 		{name: "settings-usage", setup: nav(state.Route{Kind: state.RouteSettings, Section: "usage"})},
 		{name: "command-palette", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})

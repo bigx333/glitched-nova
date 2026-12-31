@@ -1,0 +1,49 @@
+package redact_test
+
+import (
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
+)
+
+func TestSuspect(t *testing.T) {
+	known := []string{"correct horse battery", "short"}
+	for text, line := range map[string]int{
+		"Log in with correct horse battery.":                         1,
+		"One\nTwo\nPassword: hunter":                                 3,
+		"The password is hunter22.":                                  1,
+		"Use the PIN: 4711 for the door":                             1,
+		"**API key:** `abc123def`":                                   1,
+		"export DEPLOY_TOKEN=abcdefgh":                               1,
+		"Clone https://me:pw@example.com/x.git":                      1,
+		"Send Authorization: Bearer abcdefghijklmnopqrst":            1,
+		"sk-" + strings.Repeat("abcd", 6):                            1,
+		"ghp_abcdefghijklmnopqrst":                                   1,
+		"-----BEGIN OPENSSH PRIVATE KEY-----":                        1,
+		"The key is\n\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b":     3,
+		"AKIAABCDEFGHIJKLMNOP":                                       1,
+		"Header.\neyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl": 2,
+
+		"":                                0,
+		protocol.DefaultCaptainRolePrompt: 0,
+		protocol.DefaultCrewRolePrompt:    0,
+		"Secrets: never commit them. Tokens: ask me first.":                               0,
+		"The password is in the vault. The token is $TOKEN, the API key: <your key>.":     0,
+		"Never print a token = value pair, or a password: it stays in the vault.":         0,
+		"Write to me@example.com. Keep max tokens: 200000 and token limits: 400k.":        0,
+		"See thr_3f81b795-00ed-411a-8feb-717c9943765f and claude-haiku-4-5-20251001.":     0,
+		"Read /home/user/.glitched-nova/worktrees/glitched-nova/AGENTS.md, then go on.":   0,
+		"Use skateboarding, ghostwriters and internationalizations. Be short.":            0,
+		"https://github.com/bigx333/glitched-nova/pull/670 shows how. Basic rules apply.": 0,
+	} {
+		got, found := redact.Suspect(text, known)
+		if found != (line > 0) || got.Line != line {
+			t.Errorf("Suspect(%.60q) = %+v, %v, want line %d", text, got, found, line)
+		}
+		if found && got.Known != (text == "Log in with correct horse battery.") {
+			t.Errorf("Suspect(%.60q) = %+v: is it known?", text, got)
+		}
+	}
+}

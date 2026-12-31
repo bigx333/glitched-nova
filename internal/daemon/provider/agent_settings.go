@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,8 @@ import (
 //
 // They are a closed list of numbers, switches and fixed words. Nothing that can
 // hold a secret, a path or a command may be added: no environment, hooks,
-// permissions, MCP servers, providers or free text of a settings file.
+// permissions, MCP servers, providers or free text of a settings file. The only
+// free text is that of NovaChoices, which the hub checks for secrets first.
 //
 // A part that is nil could not be read, or is from a hub that doesn't know it.
 // The sandbox then keeps what it has.
@@ -35,9 +37,31 @@ type AgentSettings struct {
 	Nova   *NovaChoices   `json:"nova,omitempty"`
 }
 
-// NovaChoices are preferences of Nova itself.
+// NovaChoices are preferences of Nova itself, by their names there. One that is
+// nil is up to the sandbox.
 type NovaChoices struct {
-	CompactBeforeExpire *bool `json:"compactBeforeExpire,omitempty"`
+	CompactBeforeExpire  *bool `json:"compactBeforeExpire,omitempty"`
+	PromptSuggestions    *bool `json:"promptSuggestions,omitempty"`
+	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
+	// The user can keep these three on the hub, and it keeps one there that may
+	// have a secret in it. A sandbox has them in memory only.
+	GlobalInstructions *string `json:"globalInstructions,omitempty"`
+	CaptainPrompt      *string `json:"captainPrompt,omitempty"`
+	CrewPrompt         *string `json:"crewPrompt,omitempty"`
+}
+
+// Over returns own with the hub's choices in place of its own.
+func (n *NovaChoices) Over(own protocol.AppPreferences) protocol.AppPreferences {
+	if n == nil {
+		return own
+	}
+	own.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, own.CompactBeforeExpire)
+	own.PromptSuggestions = cmp.Or(n.PromptSuggestions, own.PromptSuggestions)
+	own.AutoResumeAfterLimit = cmp.Or(n.AutoResumeAfterLimit, own.AutoResumeAfterLimit)
+	own.GlobalInstructions = *cmp.Or(n.GlobalInstructions, &own.GlobalInstructions)
+	own.CaptainPrompt = *cmp.Or(n.CaptainPrompt, &own.CaptainPrompt)
+	own.CrewPrompt = *cmp.Or(n.CrewPrompt, &own.CrewPrompt)
+	return own
 }
 
 // ClaudeChoices are settings of Claude Code, by their names there.

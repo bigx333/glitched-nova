@@ -216,6 +216,7 @@ func SettingsCatalog() []SettingsSectionDef {
 			Group: "Agent", Slug: "instructions", Title: "Instructions", Icon: "doc.text",
 			Rows: []SettingsRowEntry{
 				{Group: "Agent", Section: "instructions", RowID: "agents-md", Title: "Global & AGENTS.md instructions", Keywords: "system prompt rules agents.md"},
+				{Group: "Agent", Section: "instructions", RowID: "inst-sandboxes", Title: "Also use on sandboxes", Keywords: "instructions prompts sandbox secret password"},
 			},
 		},
 		{
