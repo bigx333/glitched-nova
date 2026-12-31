@@ -63,7 +63,7 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	}
 	for _, login := range []*regexp.Regexp{addressLogin, curlLogin} {
 		for _, m := range login.FindAllStringSubmatchIndex(text, -1) {
-			if !variable.MatchString(strings.TrimRight(text[m[2]:m[3]], "`.,;:!?")) {
+			if !variable.MatchString(strings.TrimRight(text[m[2]:m[3]], "`.,;")) {
 				note(m[0])
 			}
 		}
