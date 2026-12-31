@@ -231,7 +231,12 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
 		}
-		if s.hosts.CheckIdentity(h, health.HostID) != nil {
+		_, _, proves, err := s.hostSecrets.logins(h.ID)
+		if err != nil {
+			return false, err
+		}
+		// One that proves that it knows the login may be another one.
+		if !proves && s.hosts.CheckIdentity(h, health.HostID) != nil {
 			return false, errOtherNovad
 		}
 		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)

@@ -437,6 +437,13 @@ func (s *Server) AgentSettings(ctx context.Context, driverID, model string) prov
 	return s.agentSettings(ctx, driverID, model)
 }
 
+// WhileNoSecretsAreSavedForTest lets a test change the file of the machines' tokens.
+func (s *Server) WhileNoSecretsAreSavedForTest(change func()) {
+	s.hostSecrets.mu.Lock()
+	defer s.hostSecrets.mu.Unlock()
+	change()
+}
+
 // ResumesAfterLimit is whether runs here go on by themselves after a usage limit.
 func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
 	prefs, err := s.store.GetPreferences(ctx)

@@ -742,6 +742,8 @@ func New(cfg Config) (*Server, error) {
 			SecretSaveToken: hostSec.saveToken,
 			SecretDelete:    hostSec.Delete,
 			SettleToken:     s.settleSandboxToken,
+			Logins:          hostSec.logins,
+			LoginProven:     hostSec.loginProven,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
 			HostDeleted:     s.errIfMachineDeleted,
@@ -1010,6 +1012,9 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /api/pair/redeem", s.handlePairRedeem)
 	mux.HandleFunc("POST /api/ws-ticket", s.handleWSTicket)
+	mux.HandleFunc("POST "+lifecycle.LoginProofPath, func(w http.ResponseWriter, r *http.Request) {
+		lifecycle.AnswerLoginProof(w, r, s.hostID, s.loginHashes)
+	})
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
@@ -1952,6 +1957,20 @@ func (s *Server) validateToken(ctx context.Context, headerOrToken string) (signI
 		}
 	}
 	return signIn{}, false
+}
+
+// loginHashes are those of all logins that validateToken accepts.
+func (s *Server) loginHashes(ctx context.Context) (hashes []string, err error) {
+	if s.store != nil {
+		hashes, err = s.store.RemoteTokenHashes(ctx)
+	}
+	tokens := s.Tokens()
+	for _, token := range []string{tokens.Full, tokens.Agent, s.cfg.RemoteToken} {
+		if strings.TrimSpace(token) != "" {
+			hashes = append(hashes, lifecycle.HashToken(token))
+		}
+	}
+	return hashes, err
 }
 
 func extractRawAuthToken(headerOrToken string) string {

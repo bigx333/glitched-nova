@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -133,6 +135,16 @@ func TestCrewIsAddedThroughItsOwnHub(t *testing.T) {
 func forgetfulLink(t *testing.T, s *server.Server) string {
 	via := regexp.MustCompile(`,"via":\[[^\]]*\]`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" { // The questions before a login.
+			to, err := url.Parse(strings.Replace(s.WSURL(), "ws", "http", 1))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			to.Path = ""
+			httputil.NewSingleHostReverseProxy(to).ServeHTTP(w, r)
+			return
+		}
 		out, _, err := websocket.Dial(r.Context(), s.WSURL(), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": r.Header["Authorization"]}})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
