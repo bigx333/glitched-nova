@@ -38,13 +38,16 @@ type NovaChoices struct {
 
 // ClaudeChoices are settings of Claude Code, by their names there.
 type ClaudeChoices struct {
-	AutoCompactWindow           int64            `json:"autoCompactWindow,omitempty"`
-	ModelWindows                map[string]int64 `json:"modelWindows,omitempty"` // modelSettings.<model>.autoCompactWindow; 0 is "auto"
-	AutoCompactEnabled          *bool            `json:"autoCompactEnabled,omitempty"`
-	IdleCompaction              *bool            `json:"idleCompaction,omitempty"`
-	PrecomputeCompactionEnabled *bool            `json:"precomputeCompactionEnabled,omitempty"`
-	AlwaysThinkingEnabled       *bool            `json:"alwaysThinkingEnabled,omitempty"`
-	OutputStyle                 string           `json:"outputStyle,omitempty"`
+	AutoCompactWindow int64            `json:"autoCompactWindow,omitempty"`
+	ModelWindows      map[string]int64 `json:"-"` // modelSettings.<model>.autoCompactWindow; 0 is "auto"
+	// AskedWindows are those of ModelWindows that a sandbox asked for, in the order
+	// of its question. The hub never sends a name that the user wrote.
+	AskedWindows                []*int64 `json:"askedWindows,omitempty"`
+	AutoCompactEnabled          *bool    `json:"autoCompactEnabled,omitempty"`
+	IdleCompaction              *bool    `json:"idleCompaction,omitempty"`
+	PrecomputeCompactionEnabled *bool    `json:"precomputeCompactionEnabled,omitempty"`
+	AlwaysThinkingEnabled       *bool    `json:"alwaysThinkingEnabled,omitempty"`
+	OutputStyle                 string   `json:"outputStyle,omitempty"`
 }
 
 // CodexChoices are settings of Codex, by their names there. See codexChoiceOK.
@@ -52,11 +55,6 @@ type CodexChoices map[string]any
 
 // Those that come with Claude Code. Any other is a file on the user's machine.
 var claudeOutputStyles = []string{"default", "Proactive", "Concise", "Explanatory", "Learning"}
-
-// claudeModelName keeps other text out of the one place where a name that the
-// user wrote is passed on: a family, with nothing but version numbers. A list of
-// models would leave out each new one until Nova knows it.
-var claudeModelName = regexp.MustCompile(`^(claude-)?(opus|sonnet|haiku|fable)(-\d{1,2}){0,2}(-\d{8})?$`)
 
 var modelDate = regexp.MustCompile(`-\d{8}$`)
 
@@ -109,7 +107,7 @@ func (a AgentSettings) checked() AgentSettings {
 		}
 		c.ModelWindows = nil
 		for model, w := range a.Claude.ModelWindows {
-			if claudeModelName.MatchString(model) && (w == 0 || w >= claudeMinAutoCompactWindow) {
+			if w == 0 || w >= claudeMinAutoCompactWindow {
 				if c.ModelWindows == nil {
 					c.ModelWindows = make(map[string]int64)
 				}
@@ -135,8 +133,50 @@ func (a AgentSettings) checked() AgentSettings {
 	return a
 }
 
-// Updated is a after the hub answered with news.
-func (a AgentSettings) Updated(news AgentSettings) AgentSettings {
+// ModelsToAskFor are the names under which the hub may have settings for an agent
+// of a that runs model: those of model, and of all models that Claude Code offers
+// here, as subagents and aliases use them.
+func ModelsToAskFor(a ProviderAdapter, model string) []string {
+	if a.DriverID() != ClaudeDriverID {
+		return nil
+	}
+	names := claudeModelKeys(normalizeWireModel(model))
+	if c, ok := a.(cachedModelProvider); ok {
+		models, _ := c.CachedModels()
+		for _, m := range models {
+			names = append(names, claudeModelKeys(m.ID)...)
+		}
+	}
+	return names
+}
+
+// Answer is what the hub tells a sandbox that asks for models.
+func (a AgentSettings) Answer(models []string) AgentSettings {
+	if a.Claude != nil && len(a.Claude.ModelWindows) > 0 {
+		c := *a.Claude
+		c.AskedWindows = make([]*int64, len(models))
+		for i, model := range models {
+			if w, ok := c.ModelWindows[model]; ok {
+				c.AskedWindows[i] = &w
+			}
+		}
+		a.Claude = &c
+	}
+	return a
+}
+
+// Updated is a after the hub answered with news to a question for models.
+func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSettings {
+	if news.Claude != nil {
+		c := *news.Claude
+		c.ModelWindows, c.AskedWindows = make(map[string]int64), nil
+		for i, w := range news.Claude.AskedWindows {
+			if w != nil && i < len(models) {
+				c.ModelWindows[models[i]] = *w
+			}
+		}
+		news.Claude = &c
+	}
 	news = news.checked()
 	if news.Claude != nil {
 		a.Claude = news.Claude
@@ -155,7 +195,7 @@ func (a AgentSettings) Signature(driverID string) string {
 	var part any
 	switch {
 	case driverID == ClaudeDriverID && a.Claude != nil:
-		part = a.Claude
+		part = claudeHubSettings(a.Claude, "")
 	case driverID == CodexDriverID && a.Codex != nil:
 		part = a.Codex
 	default:

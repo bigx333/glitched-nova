@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,8 +20,27 @@ const (
 // hubSettings is what this sandbox last heard of the user's choices on the hub.
 // They are kept in memory only: the hub has them.
 type hubSettings struct {
-	mu   sync.Mutex
-	last provider.AgentSettings
+	mu     sync.Mutex
+	last   provider.AgentSettings
+	models []string // to ask for; only ever grows
+	asked  int      // how many of them last knows about
+}
+
+// ask returns the models to ask the hub for, with more among them.
+func (h *hubSettings) ask(more []string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range more {
+		if !slices.Contains(h.models, m) {
+			h.models = append(h.models, m)
+		}
+	}
+	return slices.Clone(h.models)
+}
+
+// hubSettingsAsk is a sandbox's question.
+type hubSettingsAsk struct {
+	Models []string `json:"models"`
 }
 
 func (h *hubSettings) current() provider.AgentSettings {
@@ -30,8 +50,8 @@ func (h *hubSettings) current() provider.AgentSettings {
 }
 
 // agentSettingsHere is the hub's side: what the user chose on this machine.
-func (s *Server) agentSettingsHere(ctx context.Context) provider.AgentSettings {
-	a := s.readAgentSettings()
+func (s *Server) agentSettingsHere(ctx context.Context, ask hubSettingsAsk) provider.AgentSettings {
+	a := s.readAgentSettings().Answer(ask.Models)
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
 		on := prefs.CompactBeforeExpireEnabled()
 		a.Nova = &provider.NovaChoices{CompactBeforeExpire: &on}
@@ -41,7 +61,7 @@ func (s *Server) agentSettingsHere(ctx context.Context) provider.AgentSettings {
 
 // agentSettings is the sandbox's side. Without an answer in time, what the hub
 // said before still holds. Machines that no hub made have settings of their own.
-func (s *Server) agentSettings(ctx context.Context) provider.AgentSettings {
+func (s *Server) agentSettings(ctx context.Context, models []string) provider.AgentSettings {
 	if !s.onManagedSandbox() {
 		return provider.AgentSettings{}
 	}
@@ -51,7 +71,9 @@ func (s *Server) agentSettings(ctx context.Context) provider.AgentSettings {
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubSettingsWait)
 	defer cancel()
-	status, raw, err := s.askHub(ctx, wait, hubSettingsPath, []byte("{}"))
+	models = s.fromHub.ask(models)
+	body, _ := json.Marshal(hubSettingsAsk{models})
+	status, raw, err := s.askHub(ctx, wait, hubSettingsPath, body)
 	var reply hubReply
 	var news provider.AgentSettings
 	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil || reply.Error != nil || json.Unmarshal(reply.Result, &news) != nil {
@@ -59,7 +81,10 @@ func (s *Server) agentSettings(ctx context.Context) provider.AgentSettings {
 	}
 	s.fromHub.mu.Lock()
 	defer s.fromHub.mu.Unlock()
-	s.fromHub.last = s.fromHub.last.Updated(news)
+	if len(models) < s.fromHub.asked {
+		return s.fromHub.last // Another agent asked for more meanwhile.
+	}
+	s.fromHub.last, s.fromHub.asked = s.fromHub.last.Updated(news, models), len(models)
 	if n := s.fromHub.last.Nova; n != nil && n.CompactBeforeExpire != nil {
 		s.engine.SetIdleCompaction(*n.CompactBeforeExpire)
 	}

@@ -367,9 +367,11 @@ func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
 // ArchiveStoppedCrew is what a collection does that has the thread of a stopped start.
 func (s *Server) ArchiveStoppedCrew(threadID string) { s.archiveStoppedCrew(threadID) }
 
-// RawHubSettings is all that the hub answers this sandbox about its settings.
-func (s *Server) RawHubSettings(ctx context.Context) (string, error) {
-	_, raw, err := s.askHub(ctx, hubCallWait, hubSettingsPath, []byte("{}"))
+// RawHubSettings is all that the hub answers this sandbox about its settings and
+// models.
+func (s *Server) RawHubSettings(ctx context.Context, models ...string) (string, error) {
+	body, _ := json.Marshal(hubSettingsAsk{models})
+	_, raw, err := s.askHub(ctx, hubCallWait, hubSettingsPath, body)
 	return string(raw), err
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
 
@@ -36,7 +37,7 @@ func readChoices(t *testing.T, env map[string]string, claude, codex string) (Age
 		}
 		return env[k]
 	})
-	raw, err := json.Marshal(a)
+	raw, err := json.Marshal(a.Answer([]string{"claude-opus-5-5", "sonnet", "opus"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func readChoices(t *testing.T, env map[string]string, claude, codex string) (Age
 func TestOnlyTheListedSettingsAreReadFromTheHub(t *testing.T) {
 	_, got := readChoices(t, map[string]string{"ANTHROPIC_API_KEY": "SECRET"}, `{
 		"autoCompactWindow": 400000, "idleCompaction": false, "precomputeCompactionEnabled": true, "alwaysThinkingEnabled": false, "outputStyle": "Concise",
-		"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000, "effortLevel": "SECRET"}, "opus": {"autoCompactWindow": "auto"}, "SECRET /bin/x": {"autoCompactWindow": 200000}, "claude-secret": {"autoCompactWindow": 200000}, "claude-opus-5-secret": {"autoCompactWindow": 200000}},
+		"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000, "effortLevel": "SECRET"}, "opus": {"autoCompactWindow": "auto"}, "SECRET /bin/x": {"autoCompactWindow": 200000}, "claude-secret": {"autoCompactWindow": 200000}, "claude-opus-99-99": {"autoCompactWindow": 299999}},
 		"apiKeyHelper": "/bin/SECRET", "env": {"TOKEN": "SECRET", "PORT": 1}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "SECRET"}]}]},
 		"permissions": {"allow": ["Bash(SECRET)"]}, "mcpServers": {"x": {"command": "SECRET"}}, "statusLine": {"command": "SECRET"}, "language": "SECRET"
 	}`, `
@@ -70,7 +71,7 @@ model_verbosity = "low"
 [projects."/SECRET"]
 trust_level = "trusted"
 `)
-	want := `{"claude":{"autoCompactWindow":400000,"modelWindows":{"claude-opus-5-5":500000,"opus":0},"idleCompaction":false,"precomputeCompactionEnabled":true,"alwaysThinkingEnabled":false,"outputStyle":"Concise"},` +
+	want := `{"claude":{"autoCompactWindow":400000,"askedWindows":[500000,null,0],"idleCompaction":false,"precomputeCompactionEnabled":true,"alwaysThinkingEnabled":false,"outputStyle":"Concise"},` +
 		`"codex":{"model_auto_compact_token_limit":300000,"model_reasoning_summary":"concise","web_search":"disabled"}}`
 	if got != want {
 		t.Errorf("the hub passes on\n%s, want\n%s", got, want)
@@ -97,16 +98,30 @@ func TestSettingsOfTheHubAreCheckedAgain(t *testing.T) {
 	off := false
 	had := AgentSettings{Claude: &ClaudeChoices{IdleCompaction: &off}, Codex: &CodexChoices{"web_search": "disabled"}}
 	var news AgentSettings
-	if err := json.Unmarshal([]byte(`{"claude":{"autoCompactWindow":5,"modelWindows":{"claude-opus-5-5":7,"a b":200000,"opus":200000},"outputStyle":"Mine"},"later":1}`), &news); err != nil {
+	if err := json.Unmarshal([]byte(`{"claude":{"autoCompactWindow":5,"modelWindows":{"a b":200000},"askedWindows":[7,null,200000,300000],"outputStyle":"Mine"},"later":1}`), &news); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := json.Marshal(had.Updated(news))
-	if want := `{"claude":{"modelWindows":{"opus":200000}},"codex":{"web_search":"disabled"}}`; string(got) != want {
-		t.Errorf("the sandbox takes %s, want %s", got, want)
+	asked := []string{"claude-opus-5-5", "sonnet", "opus"}
+	got := had.Updated(news, asked)
+	if claude, codex := got.Signature(ClaudeDriverID), got.Signature(CodexDriverID); claude != `{"modelSettings":{"opus":{"autoCompactWindow":200000}}}` || codex != `{"web_search":"disabled"}` {
+		t.Errorf("the sandbox takes %s and %s", claude, codex)
 	}
 	_ = json.Unmarshal([]byte(`{"codex":{"model_verbosity":"loud","model_context_window":1.5,"tool_output_token_limit":9000,"hooks":{}}}`), &news)
-	if got := had.Updated(news).Signature(CodexDriverID); got != `{"tool_output_token_limit":9000}` {
+	if got := had.Updated(news, nil).Signature(CodexDriverID); got != `{"tool_output_token_limit":9000}` {
 		t.Errorf("Codex gets %s", got)
+	}
+}
+
+// A session may use an alias, and its subagents other models.
+func TestTheHubIsAskedForAllModelsOfASession(t *testing.T) {
+	a := NewClaudeAdapter(ClaudeConfig{})
+	a.setCachedModels([]protocol.ModelInfo{{ID: "claude-opus-6"}, {ID: "claude-haiku-5-5-20261001"}}, "claude-opus-6")
+	want := []string{"claude-next-7", "claude-opus-6", "opus", "claude-haiku-5-5-20261001", "claude-haiku-5-5", "haiku"}
+	if got := ModelsToAskFor(a, "claude-next-7[1m]"); !reflect.DeepEqual(got, want) {
+		t.Errorf("asks for %q, want %q", got, want)
+	}
+	if got := ModelsToAskFor(NewCodexAdapter(CodexConfig{}), "gpt-6"); got != nil {
+		t.Errorf("asks for %q for Codex", got)
 	}
 }
 

@@ -170,7 +170,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
-	hubSettings     atomic.Pointer[func(context.Context) provider.AgentSettings]
+	hubSettings     atomic.Pointer[func(context.Context, []string) provider.AgentSettings]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -598,15 +598,16 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Unlock()
 }
 
-// SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it.
+// SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it,
+// for all models or for those that it is given.
 // Every turn and compaction asks, so it must not take long.
-func (e *Engine) SetHubSettings(ask func(context.Context) provider.AgentSettings) {
+func (e *Engine) SetHubSettings(ask func(context.Context, []string) provider.AgentSettings) {
 	e.hubSettings.Store(&ask)
 }
 
-func (e *Engine) askHubSettings(ctx context.Context) provider.AgentSettings {
+func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
 	if ask := e.hubSettings.Load(); ask != nil {
-		return (*ask)(ctx)
+		return (*ask)(ctx, provider.ModelsToAskFor(adapter, model))
 	}
 	return provider.AgentSettings{}
 }
@@ -3761,7 +3762,7 @@ func (e *Engine) ensureSessionAttempt(
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
-	hub := e.askHubSettings(ctx)
+	hub := e.askHubSettings(ctx, adapter, modelID)
 	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)

@@ -87,7 +87,11 @@ func (b *settingsBox) connect(t *testing.T) {
 
 func (b *settingsBox) thread(t *testing.T, providerID string) string {
 	t.Helper()
-	th, err := b.boxCLI.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "T", ProviderID: providerID, ModelID: "mock-fast"})
+	model := "mock-fast"
+	if providerID == provider.ClaudeDriverID {
+		model = "claude-opus-5-5"
+	}
+	th, err := b.boxCLI.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "T", ProviderID: providerID, ModelID: model})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,16 +141,16 @@ func (b *settingsBox) viaHub(ctx context.Context, p protocol.MessageSendParams) 
 // turn on, also if the sandbox was asleep or the hub is away meanwhile.
 func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 	b := newSettingsBox(t, nil)
-	b.set(t, "settings.json", `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":400000}},"env":{"TOKEN":"SECRET"},"apiKeyHelper":"SECRET","hooks":{"Stop":[{"hooks":[{"type":"command","command":"SECRET"}]}]}}`)
+	b.set(t, "settings.json", `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":400000},"SECRET":{"autoCompactWindow":400000}},"env":{"TOKEN":"SECRET"},"apiKeyHelper":"SECRET","hooks":{"Stop":[{"hooks":[{"type":"command","command":"SECRET"}]}]}}`)
 	b.set(t, "config.toml", "web_search = \"disabled\"\nnotify = [\"SECRET\"]\n[mcp_servers.x]\ncommand = \"SECRET\"\n")
 	b.connect(t)
-	raw, err := b.box.RawHubSettings(t.Context())
-	if err != nil || strings.Contains(raw, "SECRET") || !strings.Contains(raw, "400000") {
+	raw, err := b.box.RawHubSettings(t.Context(), "claude-opus-5-5", "claude-opus-6")
+	if err != nil || strings.Contains(raw, "SECRET") || strings.Contains(raw, "opus") || !strings.Contains(raw, "[400000,null]") {
 		t.Errorf("the hub sent %s, %v", raw, err)
 	}
 
 	claude, codex := b.thread(t, provider.ClaudeDriverID), b.thread(t, provider.CodexDriverID)
-	const at400k = `{"modelWindows":{"claude-opus-5-5":400000}}`
+	const at400k = `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":400000}}}`
 	if got := b.turn(t, b.claude, claude, b.here); got != at400k {
 		t.Errorf("Claude Code starts with %s", got)
 	}
