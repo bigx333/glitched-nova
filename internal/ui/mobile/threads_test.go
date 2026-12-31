@@ -397,7 +397,7 @@ func TestCaptainRowCountsWorkingCrew(t *testing.T) {
 	captain := protocol.Thread{ID: "c", Kind: protocol.ThreadKindCaptain, CaptainMeta: &protocol.CaptainMeta{CrewIDs: []string{"a", "b", "far"}, Description: "Ships it"}}
 	st.Threads = []protocol.Thread{{ID: "a", CaptainID: "c", Status: protocol.ThreadStatusWorking}, {ID: "b", CaptainID: "c", Status: protocol.ThreadStatusIdle}}
 	// Nova has nothing of the third yet, so no list can show it.
-	if got := captainItem(st, captain).meta; got != "2 crew · 1 working · Ships it" {
+	if got := captainItem(st, captain, st.CrewGrouper()).meta; got != "2 crew · 1 working · Ships it" {
 		t.Errorf("got %q", got)
 	}
 }

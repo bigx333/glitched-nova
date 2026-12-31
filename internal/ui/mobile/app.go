@@ -1450,7 +1450,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 			return fmt.Sprintf("%d", attnCount)
 		}
 	case TabAgents:
-		if n := agentsAtWork(st); n > 0 {
+		if n := st.AgentsAtWork(); n > 0 {
 			return fmt.Sprintf("%d", n)
 		}
 	case TabIssues:

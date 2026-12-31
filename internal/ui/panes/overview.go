@@ -488,15 +488,6 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 	})
 }
 
-// mergeCaptainCrew resolves the crew listed on a Captain's Overview from the
-// fetched roster and the synced thread cache, the same way the sidebar
-// Captain row does (state.ResolveCaptainCrew).
-func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []protocol.Thread) []protocol.Thread {
-	captain := protocol.Thread{ID: captainID, CaptainMeta: &protocol.CaptainMeta{CrewIDs: crewIDs}}
-	crew, _ := state.ResolveCaptainCrew(captain, fetched, cached)
-	return crew
-}
-
 func isCaptainThread(th *protocol.Thread) bool {
 	return state.HasCrew(th)
 }

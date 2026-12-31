@@ -49,3 +49,10 @@ func TestMergeCaptainCrewEmpty(t *testing.T) {
 		t.Fatalf("expected empty crew, got %+v", got)
 	}
 }
+
+// mergeCaptainCrew resolves crew as the card does.
+func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []protocol.Thread) []protocol.Thread {
+	captain := protocol.Thread{ID: captainID, CaptainMeta: &protocol.CaptainMeta{CrewIDs: crewIDs}}
+	crew, _ := state.ResolveCaptainCrew(captain, fetched, cached)
+	return crew
+}

@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -128,7 +127,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		archived := st.ArchivedCrewOf(threadID)
 		list.Archived = archived.List
 		v := crewView{CrewView: list.View(st, crew, hovered.Get())}
-		subs := st.OtherSubagents(crew, true)
+		subs := st.OtherSubagents(crew, true, roster...)
 		v.subTotal = len(subs)
 		v.subs, v.subWorking = st.SubagentRows(subs)
 		if v.Filter == state.CrewDone || !v.ShowFilter {
@@ -297,8 +296,6 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 	})
 	if tip := st.ThreadErrorTooltip(mb); tip != "" {
 		row.Tooltip(tip)
-	} else {
-		row.Tooltip(st.CrewLine(r, time.Now()).Text)
 	}
 	row.Children(func() {
 		if r.Group == state.CrewBusy {

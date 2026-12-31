@@ -100,8 +100,9 @@ func newAgentsView(st *state.AppState, list *state.CrewList, now time.Time) agen
 			v.runs = append(v.runs, it)
 		}
 	}
+	groups := st.CrewGrouper()
 	for _, th := range captains {
-		v.captains = append(v.captains, captainItem(st, th))
+		v.captains = append(v.captains, captainItem(st, th, groups))
 	}
 	cv := list.View(st, crew, false)
 	for _, r := range cv.Rows {
@@ -438,7 +439,7 @@ func (it agentItem) leading() {
 	})
 }
 
-func captainItem(st *state.AppState, th protocol.Thread) agentItem {
+func captainItem(st *state.AppState, th protocol.Thread, groups state.CrewGrouper) agentItem {
 	meta := protocol.CaptainMeta{}
 	if th.CaptainMeta != nil {
 		meta = *th.CaptainMeta
@@ -451,7 +452,7 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 
 	var parts []string
 	// The crew first: a long description is cut.
-	count, working, needYou := st.CaptainCrewStats(th)
+	count, working, needYou := groups.CaptainStats(th)
 	if count > 0 {
 		parts = append(parts, state.CrewSummary(count, working))
 	}
@@ -998,37 +999,21 @@ func collectAgentsView(st *state.AppState) (runs []state.ThreadGroup, captains, 
 			captains = append(captains, th)
 		}
 	}
-	for _, th := range st.Threads {
-		if seen[th.ID] || th.Kind == protocol.ThreadKindSubagent || th.Archived || th.ArchivedAt != nil {
+	for i := range st.Threads {
+		th := &st.Threads[i]
+		if seen[th.ID] || th.Archived || th.ArchivedAt != nil {
 			continue
 		}
 		seen[th.ID] = true
 		if th.Kind == protocol.ThreadKindCaptain {
-			captains = append(captains, th)
-		} else if th.AtWork() || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-			activeRuns = append(activeRuns, th)
+			captains = append(captains, *th)
+		} else if st.ActiveRun(th) {
+			activeRuns = append(activeRuns, *th)
 		}
 	}
 	order := st.Preferences.SidebarThreadOrder
 	runs = st.GroupThreads(state.ApplySidebarThreadOrder(activeRuns, order))
 	return runs, state.ApplySidebarThreadOrder(captains, order), crew
-}
-
-// agentsAtWork is the number on the Agents tab: the crew at work and the active
-// runs, as many as the headings there say.
-func agentsAtWork(st *state.AppState) int {
-	runs, _, crew := collectAgentsView(st)
-	n := 0
-	for _, g := range runs {
-		n += len(g.Threads)
-	}
-	groups := st.CrewGrouper()
-	for _, th := range crew {
-		if groups.Of(th) == state.CrewBusy {
-			n++
-		}
-	}
-	return n
 }
 
 // agentStatus is the glyph and short status word of an agent row.

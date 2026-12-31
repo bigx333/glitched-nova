@@ -136,7 +136,7 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 			v.crew = append(v.crew, crewItem(st, r, now))
 		}
 		v.head, v.foot = crewHeadAndFoot(cv)
-		v.crewSubs, v.crewSub = subagentItems(st, st.OtherSubagents(crew, true), now)
+		v.crewSubs, v.crewSub = subagentItems(st, st.OtherSubagents(crew, true, roster...), now)
 		if v.done = v.head.filter == state.CrewDone || !v.head.showFilter; v.done {
 			v.archiveErr = archived.Err
 		}
