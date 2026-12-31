@@ -13,26 +13,32 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// storeText stores the text of a reply, after those of its run that couldn't be
-// stored before. One that is over is kept until it is: nothing else has all of it.
+// storeText stores the text of a reply, with others of its run that couldn't be
+// stored before. It is kept until it is: whoever ends the run needs it, also if
+// the session is gone.
 func (e *Engine) storeText(ctx context.Context, runID string, msg protocol.Message) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
 	}
-	if msg.Status != "streaming" && msg.ID != "" {
-		e.unstoredMu.Lock()
-		if e.unstored == nil {
-			e.unstored = make(map[string][]protocol.Message)
-		}
-		e.unstored[runID] = append(e.unstored[runID], msg)
-		e.unstoredMu.Unlock()
+	if msg.ID != "" {
+		e.keepUnstored(runID, &msg)
 	}
-	return e.withUnstored(runID, func(texts []protocol.Message) error {
-		if msg.Status == "streaming" {
-			texts = append(texts, msg)
-		}
-		return e.store.StoreTexts(ctx, texts)
-	})
+	return e.withUnstored(runID, func(texts []protocol.Message) error { return e.store.StoreTexts(ctx, texts) })
+}
+
+// keepUnstored keeps msg in place of its text from before.
+func (e *Engine) keepUnstored(runID string, msg *protocol.Message) {
+	e.unstoredMu.Lock()
+	defer e.unstoredMu.Unlock()
+	if e.unstored == nil {
+		e.unstored = make(map[string][]*protocol.Message)
+	}
+	kept := e.unstored[runID]
+	if i := slices.IndexFunc(kept, func(m *protocol.Message) bool { return m.ID == msg.ID }); i < 0 {
+		e.unstored[runID] = append(kept, msg)
+	} else if msg.Status != "streaming" || kept[i].Status == "streaming" {
+		kept[i] = msg
+	}
 }
 
 // updateRunStatus stores how a run is, together with its texts that couldn't be
@@ -49,19 +55,18 @@ func (e *Engine) updateRunStatus(ctx context.Context, runID string, status proto
 // withUnstored forgets the unstored texts of a run once save has stored them.
 func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) error) error {
 	e.unstoredMu.Lock()
-	texts := slices.Clone(e.unstored[runID])
+	kept := slices.Clone(e.unstored[runID])
 	e.unstoredMu.Unlock()
-	if err := save(slices.Clip(texts)); err != nil {
-		return err
+	var texts []protocol.Message
+	for _, m := range kept {
+		texts = append(texts, *m)
 	}
-	if len(texts) == 0 {
-		return nil
+	if err := save(texts); err != nil || len(kept) == 0 {
+		return err
 	}
 	e.unstoredMu.Lock()
 	defer e.unstoredMu.Unlock()
-	left := slices.DeleteFunc(e.unstored[runID], func(m protocol.Message) bool {
-		return slices.ContainsFunc(texts, func(t protocol.Message) bool { return t.ID == m.ID })
-	})
+	left := slices.DeleteFunc(e.unstored[runID], func(m *protocol.Message) bool { return slices.Contains(kept, m) })
 	if e.unstored[runID] = left; len(left) == 0 {
 		delete(e.unstored, runID)
 	}

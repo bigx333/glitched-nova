@@ -191,26 +191,38 @@ func TestDaemonEndsWhileTheTextCantBeStored(t *testing.T) {
 	}
 }
 
-// Others can end the run too, such as a stop of a subagent.
+// Others can end the run too, such as a stop of a subagent, and also between the
+// end of its session and that of its turn.
 func TestNobodyEndsARunWithoutItsText(t *testing.T) {
 	r := newLastTextRig(t)
 	run, _ := activeSessionState(r.eng, r.th.ID)
-	free := failWrites(t, r.st, finalTexts)
-	r.say("All of it.")
-	r.end()
-	waitUntil(t, 5*time.Second, func() bool { return r.eng.endUnstored(r.th.ID) }, "the text was stored")
+	cp, err := r.st.CreateCheckpoint(t.Context(), protocol.Checkpoint{ThreadID: r.th.ID, RunID: run, TurnIndex: 1, TreeSHA: "abc", BaseSHA: "def"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := failWrites(t, r.st, allTexts)
+	r.say("All of")
+	r.say(" it.")
 	stop := func() error {
 		now := time.Now()
 		return r.eng.updateRunStatus(t.Context(), run, protocol.RunStatusInterrupted, "", "", nil, &now)
 	}
-	if err := stop(); err == nil {
-		t.Error("the run ended without its text")
+	as := r.eng.liveSession(r.th.ID)
+	r.eng.removeSession(t.Context(), as) // As the pump does before it ends the turn.
+	for _, when := range []string{"without a session", "while its end is repeated"} {
+		if err := stop(); err == nil {
+			t.Errorf("%s: the run ended without its text", when)
+		}
+		if _, status := r.chat(); status != protocol.RunStatusRunning {
+			t.Errorf("%s: the run is %s", when, status)
+		}
+		if when == "without a session" {
+			r.sess.Emit(provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "settled"}})
+			waitUntil(t, 5*time.Second, func() bool { return r.eng.endUnstored(r.th.ID) }, "the text was stored")
+		}
 	}
-	if _, status := r.chat(); status != protocol.RunStatusRunning {
-		t.Errorf("the run is %s", status)
-	}
-	if err := r.eng.RollbackThread(t.Context(), "", protocol.ThreadRollbackParams{ThreadID: r.th.ID, CheckpointID: "none"}); err == nil {
-		t.Error("a rollback went ahead")
+	if err := r.eng.RollbackThread(t.Context(), "", protocol.ThreadRollbackParams{ThreadID: r.th.ID, CheckpointID: cp.ID}); err == nil || !strings.Contains(err.Error(), "isn't saved yet") {
+		t.Errorf("a rollback: %v", err)
 	}
 	free()
 	if err := stop(); err != nil {
