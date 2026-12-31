@@ -84,11 +84,11 @@ func messageKinds() []messageKind {
 		{"user with a linked thread", addMessage(protocol.Message{Role: user, Text: "[Broken build](thread:th-9)\n\nLook at this"}), []string{"Broken build", "Look at this", "5m ago"}},
 		{"user with only a linked thread", addMessage(protocol.Message{Role: user, Text: "[Broken build](thread:th-9)"}), []string{"Broken build", "5m ago"}},
 		{"user with a file", addMessage(protocol.Message{Role: user, Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.pdf", MimeType: "application/pdf"}}}), []string{"notes.pdf", "5m ago"}},
-		{"user waiting for the step to end", addMessage(protocol.Message{Role: user, Text: "Typed text", SteerPending: true}), []string{"Typed text", "Waiting for the agent's current step to finish", "Interrupt now"}},
+		{"user waiting for the step to end", addMessage(protocol.Message{Role: user, Text: "Typed text", SteerPending: true}), []string{"Typed text", thread.WaitingLabel, "5m ago"}},
 		{"agent", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5"}), []string{"Answered text", "Claude Sonnet 4.5", "5m ago"}},
 		{"agent with reasoning", addMessage(protocol.Message{Role: agent, Text: "Answered text", Reasoning: "Because"}), []string{"Thinking", "Answered text"}},
-		{"agent with only reasoning", addMessage(protocol.Message{Role: agent, Reasoning: "Because"}), []string{"Thinking", "5m ago"}},
-		{"agent without text", addMessage(protocol.Message{Role: agent, ModelID: "claude-sonnet-4-5"}), []string{"Claude Sonnet 4.5", "5m ago"}},
+		{"agent with only reasoning", addMessage(protocol.Message{Role: agent, Reasoning: "Because"}), []string{"Thinking"}},
+		{"agent stopped before it wrote", addMessage(protocol.Message{Role: agent, Status: "aborted", ModelID: "claude-sonnet-4-5"}), []string{"Stopped"}},
 		{"agent with a file", addMessage(protocol.Message{Role: agent, Text: "Answered text", Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}}), []string{"docs/plan.md"}},
 		{"agent stopped", addMessage(protocol.Message{Role: agent, Text: "Answered", Status: "aborted"}), []string{"Stopped"}},
 		{"agent error", addMessage(protocol.Message{Role: agent, Text: "It broke", Status: "error"}), []string{"It broke"}},
@@ -210,6 +210,113 @@ func TestPhoneShowsEveryMessageKind(t *testing.T) {
 						t.Errorf("the %s lacks %q", app.name, want)
 					}
 				}
+			}
+		})
+	}
+}
+
+// The line with the model and the time is only under something that the agent
+// wrote, in whatever order its parts come. A message the hub has just made for
+// an answer, still empty, shows nothing at all.
+func TestModelNameOnlyUnderAnAnswer(t *testing.T) {
+	const model = "Claude Sonnet 4.5"
+	run := func(add func(st *state.AppState, at time.Time)) messageKind {
+		return messageKind{name: "answer", add: func(st *state.AppState, at time.Time) {
+			withThread(func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" })(st, at)
+			add(st, at)
+		}}
+	}
+	msg := func(m protocol.Message) func(*state.AppState, time.Time) {
+		m.Role, m.RunID, m.ModelID = agent, "r", "claude-sonnet-4-5"
+		if m.Status == "" {
+			m.Status = "streaming"
+		}
+		return addMessage(m)
+	}
+	tool := addItem(protocol.TurnItem{Kind: protocol.TurnItemCommand, RunID: "r", MessageID: "m-kind-answer", Title: "Bash", Phase: protocol.TurnPhaseRunning})
+	both := func(adds ...func(*state.AppState, time.Time)) func(*state.AppState, time.Time) {
+		return func(st *state.AppState, at time.Time) {
+			for _, add := range adds {
+				add(st, at)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		kind  messageKind
+		named bool
+	}{
+		{"empty", run(msg(protocol.Message{})), false},
+		{"whitespace", run(msg(protocol.Message{Text: "\n \n"})), false},
+		{"whitespace, settled", run(msg(protocol.Message{Text: "\n", Status: "complete"})), false},
+		{"reasoning first", run(msg(protocol.Message{Reasoning: "Because"})), false},
+		{"reasoning only, settled", run(msg(protocol.Message{Reasoning: "Because", Status: "complete"})), false},
+		{"tool call first", run(both(msg(protocol.Message{}), tool)), false},
+		{"steered", run(both(msg(protocol.Message{ID: "m-old", Status: "complete"}), addMessage(protocol.Message{ID: "m-steer", Role: user, Text: "Do this too"}), msg(protocol.Message{}))), false},
+		{"stopped before it wrote", run(msg(protocol.Message{Status: "aborted"})), false},
+		{"text", run(msg(protocol.Message{Text: "Answered"})), true},
+		{"text after reasoning", run(msg(protocol.Message{Text: "Answered", Reasoning: "Because"})), true},
+		{"only a file", run(msg(protocol.Message{Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}})), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for app, open := range map[string]func(*testing.T, float32, ...messageKind) *ui.Tester{"desktop": desktopKinds, "phone": phoneKinds} {
+				tt := open(t, 900, tc.kind)
+				// The model picker has the name too, without being text of the chat.
+				named := 0
+				for _, s := range tt.Texts() {
+					if s == model {
+						named++
+					}
+				}
+				tt.Close()
+				bare := open(t, 900, run(func(*state.AppState, time.Time) {}))
+				for _, s := range bare.Texts() {
+					if s == model {
+						named--
+					}
+				}
+				bare.Close()
+				if (named > 0) != tc.named {
+					t.Errorf("the %s shows the model %d times more than an empty chat, want it: %v", app, named, tc.named)
+				}
+			}
+		})
+	}
+}
+
+// While an answer starts, the line with the model comes once and stays. The
+// hub's list of messages, which has the model, may arrive before any text.
+func TestModelNameStaysWhileAnAnswerStarts(t *testing.T) {
+	list := protocol.MessageListResult{Messages: []protocol.Message{{ID: "a", ThreadID: "t", RunID: "r", Role: agent, Status: "streaming", ModelID: "claude-sonnet-4-5", CreatedAt: time.Unix(1_000_000, 0)}}}
+	reload := func(st *state.AppState) { st.ApplyMessageList("t", list) }
+	text := func(s string) func(*state.AppState) {
+		return func(st *state.AppState) {
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, ThreadID: "t", RunID: "r", Text: &protocol.TextDelta{MessageID: "a", Delta: s}}})
+		}
+	}
+	reason := func(st *state.AppState) {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, ThreadID: "t", RunID: "r", Reasoning: &protocol.ReasoningDelta{MessageID: "a", Delta: "Because"}}})
+	}
+	for name, steps := range map[string][]func(*state.AppState){
+		"list first":      {reload, reason, text("\n"), reload, text("Hi"), reload, text(" you")},
+		"text first":      {text("\n"), text("Hi"), reload, text(" you"), reload},
+		"reasoning first": {reason, reload, text("Hi"), reload},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := state.NewAppState(state.BaseBackend{})
+			st.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+			was := false
+			for i, step := range steps {
+				step(st)
+				m := st.MessagesFor("t")[0]
+				has := timeline.HasAnswer(st, "t", m)
+				if has != strings.Contains(m.Text, "Hi") {
+					t.Errorf("step %d: text %q, line %v", i, m.Text, has)
+				}
+				if was && !has {
+					t.Errorf("step %d: the line went away", i)
+				}
+				was = has
 			}
 		})
 	}

@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/timeline"
 )
 
 // What the phone's messages share with the desktop's.
@@ -22,22 +25,45 @@ type MessageFile struct {
 func MessageFiles(m protocol.Message) []MessageFile {
 	var files []MessageFile
 	for _, pt := range m.Parts {
+		if !timeline.NamesFile(pt) {
+			continue
+		}
 		icon := "doc.text"
 		switch pt.Type {
 		case "drive_ref":
 			icon = "externaldrive"
 		case "diff_ref":
 			icon = "doc.on.doc"
-		case "mention":
-		default:
-			if pt.Path == "" {
-				continue
-			}
 		}
 		files = append(files, MessageFile{Part: pt, Label: cmp.Or(pt.Path, pt.Filename, pt.Text), Icon: icon})
 	}
 	return files
 }
+
+// waitingOpacity keeps the text of a message readable on its bubble.
+const waitingOpacity = 0.7
+
+// QuietWhile draws a message a little quieter while the agent doesn't have it
+// yet: providers such as Claude take one only once their current step ends.
+func QuietWhile(waiting func() bool, el ui.Element) ui.Element {
+	return el.Style(ui.LiveOpacity(ui.AnimateTo(func() float32 {
+		if waiting() {
+			return waitingOpacity
+		}
+		return 1
+	}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})))
+}
+
+// WaitingClock stands beside the time of a message that the agent doesn't have
+// yet.
+func WaitingClock(waiting func() bool, size float32) {
+	ui.Show(waiting, func() {
+		theme.Icon("clock", size, mygostyle.Palette.TextMuted).Label(WaitingLabel).Style(mygostyle.NoShrink(true))
+	})
+}
+
+// WaitingLabel is what the clock is called for assistive technology.
+const WaitingLabel = "Waiting for the agent"
 
 // ModelName is what a message says of the model that wrote it.
 func ModelName(st *state.AppState, modelID string) string { return modelDisplayName(st, "", modelID) }
