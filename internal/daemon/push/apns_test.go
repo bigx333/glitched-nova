@@ -154,11 +154,11 @@ func TestIPhonesGetThemFromApple(t *testing.T) {
 	f, a := newAppleFixture(t)
 	f.register(t, "phone", "address") // An Android phone gets the same from Google.
 	f.ask(t, "r1")
-	f.sent(t, "a question", "Nova needs your input")
+	f.sent(t, "a question", "Needs your answer")
 	link := notice.PushLink("th", "hub 1", true)
 	quoted, _ := json.Marshal(link)
 	want := strings.Join([]string{"/3/device/" + iPhone, "dev.glitched.nova", "alert", "10", strconv.FormatInt(f.clock.Add(time.Hour).Unix(), 10), notice.AppleID(link),
-		`{"aps":{"alert":{"title":"Nova needs your input"},"sound":"default"},"link":` + string(quoted) + `}`}, " ")
+		`{"aps":{"alert":{"title":"Needs your answer"},"sound":"default"},"link":` + string(quoted) + `}`}, " ")
 	if sent, asked := a.got(); len(sent) != 1 || sent[0] != want || asked != "real" {
 		t.Fatalf("asked %q, sent %q, want %q", asked, sent, want)
 	}
@@ -499,7 +499,7 @@ func TestKeysFromBeforeApple(t *testing.T) {
 	}
 	f.Service = f.restart()
 	f.ask(t, "r1")
-	f.sent(t, "with the old file", "Nova needs your input")
+	f.sent(t, "with the old file", "Needs your answer")
 
 	// One that the hub can't use doesn't take the other along, whichever it is,
 	// and is still there after a change of the other.
@@ -543,7 +543,7 @@ func TestKeysFromBeforeApple(t *testing.T) {
 		t.Errorf("a test with a broken key: %v", err)
 	}
 	f.ask(t, "r2")
-	f.sent(t, "with a broken Apple key", "Nova needs your input")
+	f.sent(t, "with a broken Apple key", "Needs your answer")
 	if err := f.SetKeys(google); err != nil {
 		t.Fatal(err)
 	}

@@ -217,7 +217,7 @@ func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID
 				case len(ch.Files) == 0:
 				case loading:
 					theme.Spinner(IconRow, theme.Current().TextMuted)
-				default:
+				case add != 0 || del != 0:
 					changeStat(add, del)
 				}
 			})

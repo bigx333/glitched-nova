@@ -903,7 +903,6 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
 	}, func(spare func() float32) {
-		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -1004,8 +1003,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 	}, func(func() float32) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
-			renderCaptainAccessButton(st, s)
-			renderMobileCLIUpdateIcon(st, s)
+				renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
 			ui.Show(func() bool { return !onPage() }, func() {
 				renderHubStatusPill(st, s)

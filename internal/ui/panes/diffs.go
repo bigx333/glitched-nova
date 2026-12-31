@@ -823,7 +823,9 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 						totalDel += f.Deletions
 					}
 					theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.Files)), Trailing: func() {
-						diffStat(totalAdd, totalDel)
+						if totalAdd != 0 || totalDel != 0 {
+							diffStat(totalAdd, totalDel)
+						}
 					}})
 				})
 			})

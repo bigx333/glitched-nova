@@ -752,6 +752,8 @@ type ThreadCreateParams struct {
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
+	// StartedBy tells another machine whose the first message is.
+	StartedBy      RunStarter      `json:"startedBy,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
 	LaunchID       string          `json:"launchId,omitempty"`
@@ -972,6 +974,8 @@ type MessageListResult struct {
 	Cached       bool          `json:"cached,omitempty"`
 	Unchanged    bool          `json:"unchanged,omitempty"`
 	OwnCopy      bool          `json:"-"` // The app read it from its own copy.
+	// LastRun is the last one that has ended.
+	LastRun *Run `json:"lastRun,omitempty"`
 }
 
 // MayHaveArrived ends the error of a send that got no answer.
@@ -1001,6 +1005,9 @@ type MessageSendParams struct {
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
 	MayAskUser bool `json:"mayAskUser,omitempty"`
+	// StartedBy is for the run that the message starts. The hub sets it for an
+	// agent's message. Without it, a message from an app is the user's.
+	StartedBy RunStarter `json:"startedBy,omitempty"`
 }
 
 // SendNeedsUser is in the details of a refused message.send for which the user

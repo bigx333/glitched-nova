@@ -12,14 +12,14 @@ import (
 
 // A user steer is held by the provider until its current step ends (Claude
 // takes it at the next tool boundary). Until the provider takes it, message.list
-// reports its user message as SteerPending so the UI can show that it waits and
-// offer to interrupt. The steer stops pending when the provider confirms it,
+// reports its user message as SteerPending so the UI can show that it waits. The steer stops pending when the provider confirms it,
 // drops it, or it is re-sent another way (queue, fresh turn, InterruptSteer).
 type steerMessage struct {
 	threadID      string
 	messageID     string
 	text          string
 	attachmentIDs []string
+	startedBy     protocol.RunStarter
 }
 
 func (e *Engine) trackSteerMessage(steerID string, sm steerMessage) {
@@ -133,7 +133,7 @@ func (e *Engine) InterruptSteer(ctx context.Context, threadID, messageID string)
 	send := e.interruptSteerSend
 	if send == nil {
 		send = func(ctx context.Context, threadID, text string, attIDs []string) (protocol.MessageSendResult, error) {
-			return e.sendWithoutUserMessage(ctx, threadID, text, attIDs, "interrupt", queuedMessageModeSteerRedispatch)
+			return e.sendWithoutUserMessage(startedFor(ctx, sm.startedBy), threadID, text, attIDs, "interrupt", queuedMessageModeSteerRedispatch)
 		}
 	}
 	res, err := send(ctx, threadID, sm.text, sm.attachmentIDs)
@@ -200,7 +200,7 @@ func (e *Engine) restoreSteer(ctx context.Context, threadID, steerID, runID stri
 			return true
 		}
 	}
-	if err := e.enqueueSteerRedispatch(ctx, threadID, steerID, sm.text, sm.attachmentIDs, queuedMessageModeSteerRedispatch); err != nil {
+	if err := e.enqueueSteerRedispatch(startedFor(ctx, sm.startedBy), threadID, steerID, sm.text, sm.attachmentIDs, queuedMessageModeSteerRedispatch); err != nil {
 		log.Printf("orchestrator: restore interrupted steer %s for thread %s: %v", steerID, threadID, err)
 	}
 	e.emitSteerMessageHint(ctx, sm)

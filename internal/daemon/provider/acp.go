@@ -393,6 +393,11 @@ type acpAgentCapabilities struct {
 	LoadSession        bool                  `json:"loadSession"`
 	PromptCapabilities acpPromptCapabilities `json:"promptCapabilities"`
 	MCPCapabilities    acpMCPCapabilities    `json:"mcpCapabilities"`
+	Meta               struct {
+		Antigravity struct {
+			TurnUsage bool `json:"turnUsage"`
+		} `json:"antigravity"`
+	} `json:"_meta"`
 }
 
 type acpPromptCapabilities struct {
@@ -1157,6 +1162,7 @@ type acpSession struct {
 	blockSeq          int
 	textBlock         acpTextBlock
 	thoughtBlock      acpTextBlock
+	failure           agyFailure
 	availableCommands []string
 	commandsKnown     bool
 	commandsCh        chan struct{}
@@ -1791,7 +1797,8 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
-	s.textBlock.ended, s.thoughtBlock.ended = true, true
+	s.textBlock, s.thoughtBlock = acpTextBlock{}, acpTextBlock{} // Its message IDs may start anew.
+	s.failure = agyFailure{}
 	s.activePromptRPCID = rpcID
 	s.firstTurnSent = true
 	s.cost.next()
@@ -2129,6 +2136,7 @@ func (s *acpSession) failPendingRPCs(err error) {
 }
 
 func (s *acpSession) settleOnExit(waitErr error) {
+	s.releaseHeldText()
 	s.stateMu.Lock()
 	openItems := s.openItems
 	s.openItems = make(map[string]*acpOpenItem)
@@ -2288,9 +2296,31 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	s.activeTurnID = ""
 	s.activeMessageID = ""
 	s.activePromptRPCID = 0
+	held := s.failure.held
+	s.failure.held = nil
+	stopped := s.ctrl.StopRequested()
 	s.stateMu.Unlock()
 
 	defer s.ctrl.EndTurn()
+
+	var p struct {
+		StopReason string           `json:"stopReason"`
+		Usage      *acpUsagePayload `json:"usage,omitempty"`
+		Meta       *struct {
+			Usage *acpUsagePayload `json:"usage,omitempty"`
+		} `json:"_meta,omitempty"`
+	}
+	_ = json.Unmarshal(result, &p)
+
+	stopReason := strings.TrimSpace(p.StopReason)
+	failed := ""
+	if held != nil {
+		if rpcErr == nil && !stopped && stopReason == "end_turn" {
+			failed = agyFailureText(*held)
+		} else {
+			s.emit(*held)
+		}
+	}
 
 	if turnID == "" {
 		return
@@ -2323,15 +2353,6 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 		return
 	}
 
-	var p struct {
-		StopReason string           `json:"stopReason"`
-		Usage      *acpUsagePayload `json:"usage,omitempty"`
-		Meta       *struct {
-			Usage *acpUsagePayload `json:"usage,omitempty"`
-		} `json:"_meta,omitempty"`
-	}
-	_ = json.Unmarshal(result, &p)
-
 	usagePayload := p.Usage
 	if usagePayload == nil && p.Meta != nil {
 		usagePayload = p.Meta.Usage
@@ -2354,9 +2375,19 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	}
 
 	outcome := "settled"
-	stopReason := strings.TrimSpace(p.StopReason)
-	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || s.ctrl.StopRequested() {
+	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || stopped {
 		outcome = "interrupted"
+	}
+	errMsg := ""
+	if failed != "" {
+		var code string
+		outcome = "error"
+		code, errMsg = explainAgyFailure(failed, s.adapter.loginHint())
+		s.emit(AgentEvent{
+			Kind:  EventError,
+			Raw:   append(json.RawMessage(nil), rawLine...),
+			Error: &ErrorEvent{Code: code, Message: errMsg},
+		})
 	}
 
 	s.emit(AgentEvent{
@@ -2366,6 +2397,7 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 			TurnID:     turnID,
 			MessageID:  msgID,
 			Outcome:    outcome,
+			Error:      errMsg,
 			StopReason: stopReason,
 			Usage:      tokenUsage,
 		},
@@ -2588,6 +2620,7 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		return
 	}
 
+	s.releaseHeldText()
 	switch head.SessionUpdate {
 	case "agent_message_chunk":
 		text := extractACPChunkText(env.Update)
@@ -2596,9 +2629,9 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID
+		before := s.textBlock.id
 		blockID := s.chunkBlockLocked(&s.textBlock, &s.thoughtBlock, env.Update)
-		s.stateMu.Unlock()
-		s.emit(AgentEvent{
+		ev := AgentEvent{
 			Kind: EventTextDelta,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			TextDelta: &TextDeltaEvent{
@@ -2606,7 +2639,12 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 				BlockID:   blockID,
 				Delta:     text,
 			},
-		})
+		}
+		held := blockID != before && s.activeTurnID != "" && s.agentCaps.Meta.Antigravity.TurnUsage && s.failure.holdLocked(ev)
+		s.stateMu.Unlock()
+		if !held {
+			s.emit(ev)
+		}
 
 	case "agent_thought_chunk":
 		text := extractACPChunkText(env.Update)
@@ -2628,12 +2666,20 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		})
 
 	case "tool_call", "tool_call_update":
+		s.stateMu.Lock()
+		s.failure.answered = false
+		s.stateMu.Unlock()
 		s.handleToolCallUpdate(env.Update, rawLine, head.SessionUpdate == "tool_call")
 
 	case "plan":
 		s.handlePlanUpdate(env.Update, rawLine)
 
 	case "usage_update":
+		if reportsAgyTurnUsage(env.Update) {
+			s.stateMu.Lock()
+			s.failure.answered = true
+			s.stateMu.Unlock()
+		}
 		s.handleUsageUpdate(env.Update, rawLine)
 
 	case "config_option_update":
@@ -2953,31 +2999,28 @@ func collectACPTouchedPaths(locations []acpToolLocation, input map[string]any) [
 
 func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 	var p struct {
-		Entries []struct {
-			Content  string `json:"content"`
-			Priority string `json:"priority"`
-			Status   string `json:"status"`
-		} `json:"entries"`
+		Entries json.RawMessage `json:"entries"`
 	}
-	if err := json.Unmarshal(rawUpdate, &p); err != nil || len(p.Entries) == 0 {
+	if err := json.Unmarshal(rawUpdate, &p); err != nil {
 		return
 	}
+	ev, ok := planEvent(p.Entries, rawLine)
+	if !ok {
+		return
+	}
+	s.emit(ev)
 
 	var b strings.Builder
 	b.WriteString("Plan:\n")
-	for _, entry := range p.Entries {
-		content := strings.TrimSpace(entry.Content)
-		if content == "" {
-			continue
-		}
+	for _, step := range ev.PlanUpdated.Steps {
 		box := "[ ]"
-		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
-		case "completed", "done":
+		switch step.Status {
+		case "completed":
 			box = "[x]"
 		case "in_progress":
 			box = "[-]"
 		}
-		fmt.Fprintf(&b, "- %s %s\n", box, content)
+		fmt.Fprintf(&b, "- %s %s\n", box, step.Title)
 	}
 	summary := b.String()
 	if summary == "Plan:\n" {

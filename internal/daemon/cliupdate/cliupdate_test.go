@@ -339,6 +339,21 @@ func TestDetect(t *testing.T) {
 			command: func(home, path string) []string { return []string{path, "update"} },
 		},
 		{
+			name:     "antigravity in Boat's image",
+			provider: "antigravity",
+			goos:     "linux",
+			goarch:   "amd64",
+			layout: func(t *testing.T, home string) string {
+				wrapper, binary := boatAgyWrapper, boatAgy
+				t.Cleanup(func() { boatAgyWrapper, boatAgy = wrapper, binary })
+				boatAgy = writeExec(t, filepath.Join(home, "usr/lib/ascii-harnesses/bin/agy"))
+				boatAgyWrapper = writeExec(t, filepath.Join(home, "usr/bin/agy"))
+				return boatAgyWrapper
+			},
+			source:  Source{URL: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json", Field: "version"},
+			command: func(home, path string) []string { return []string{path, "update"} },
+		},
+		{
 			name:     "antigravity unsupported OS has no manifest",
 			provider: "antigravity",
 			goos:     "windows",
