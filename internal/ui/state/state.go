@@ -2220,7 +2220,7 @@ func ErrorRecoveryHint(errMsg string) string {
 		return "Provider CLI is unavailable on this host. Switch model/provider or install it in Settings → Models."
 	case errorMatchesAny(lower, "not authenticated", "unauthorized", "api key", "401"):
 		return "Authentication required. Sign in or update credentials in Settings → Models."
-	case errorMatchesAny(lower, "sandbox", "docker", "boat", "healthz", "unreachable", "connection refused"):
+	case errorMatchesAny(lower, "sandbox", "docker", "boat", "healthz", "unreachable", "can't be reached", "connection refused"):
 		return "Sandbox or host could not be reached. Retry to reconnect, or delete this Captain to clean up its sandbox."
 	case errorMatchesAny(lower, "invalid_argument", "code 400"):
 		return "The model rejected the request. Retry or switch to another model."
@@ -2236,7 +2236,7 @@ func isGitCloneError(lower string) bool {
 		"permission denied (publickey)", "host key verification failed", "repository not found") {
 		return true
 	}
-	if errorMatchesAny(lower, "healthz", "unreachable", "connection refused") {
+	if errorMatchesAny(lower, "healthz", "unreachable", "can't be reached", "connection refused") {
 		return false
 	}
 	return errorMatchesAny(lower, "clone repository", "clone project repository")

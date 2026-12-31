@@ -88,18 +88,21 @@ func (c *Client) VisualDownload(ctx context.Context, id string, version int) ([]
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := c.do(c.opts.HTTPClient, req)
 	if err != nil {
-		return nil, "", HubRequestError(err)
+		return nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		text, err := errorText(resp)
+		if err != nil {
+			return nil, "", err
+		}
 		return nil, "", &HubHTTPError{
 			Op:         "download visual " + id,
 			StatusCode: resp.StatusCode,
-			Message:    strings.TrimSpace(string(errBody)),
+			Message:    text,
 		}
 	}
 

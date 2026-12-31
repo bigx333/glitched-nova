@@ -118,12 +118,8 @@ type settingsPageState struct {
 	TailscalePairCodeDraft  *ui.Signal[string]
 	TailscalePairingBusyID  *ui.Signal[string]
 	ShowAddMachine          *ui.Signal[bool]
-	AddMachineMode          *ui.Signal[int] // 0=Direct / Tailscale, 1=SSH
 	MachineAuthMode         *ui.Signal[int] // 0=Pair with code, 1=Bearer token
 	MachineDraftName        *ui.Signal[string]
-	MachineDraftSSHTarget   *ui.Signal[string]
-	MachineDraftSSHPort     *ui.Signal[string]
-	MachineDraftRemotePort  *ui.Signal[string]
 	MachineDraftAddress     *ui.Signal[string]
 	MachineDraftToken       *ui.Signal[string]
 	MachineDraftTokenHeader *ui.Signal[string]
@@ -260,12 +256,8 @@ func newSettingsPageState() *settingsPageState {
 		TailscalePairCodeDraft:  ui.NewSignal(""),
 		TailscalePairingBusyID:  ui.NewSignal(""),
 		ShowAddMachine:          ui.NewSignal(false),
-		AddMachineMode:          ui.NewSignal(0),
 		MachineAuthMode:         ui.NewSignal(0),
 		MachineDraftName:        ui.NewSignal(""),
-		MachineDraftSSHTarget:   ui.NewSignal(""),
-		MachineDraftSSHPort:     ui.NewSignal(""),
-		MachineDraftRemotePort:  ui.NewSignal(""),
 		MachineDraftAddress:     ui.NewSignal(""),
 		MachineDraftToken:       ui.NewSignal(""),
 		MachineDraftTokenHeader: ui.NewSignal(""),

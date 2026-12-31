@@ -99,29 +99,6 @@ func TestSandboxAndMachineGoOnlyAfterAYes(t *testing.T) {
 	}
 }
 
-// A port that is no number isn't taken for the usual one (190).
-func TestPortThatIsNoNumberIsRefused(t *testing.T) {
-	added := 0
-	bk := &hookBackend{call: func(method string, _, _ any) error {
-		if method == protocol.MethodHostAdd {
-			added++
-		}
-		return nil
-	}}
-	st, pg, _ := newHookEnv(t, bk)
-	pg.Settings.MachineDraftSSHTarget.Set("ada@box")
-	pg.Settings.MachineDraftSSHPort.Set("22o2")
-	pg.addSSHMachine(st)
-	if added != 0 || !strings.Contains(lastToast(st).Title, "22o2") {
-		t.Fatalf("added %d, toast %+v", added, lastToast(st))
-	}
-	pg.Settings.MachineDraftSSHPort.Set("2202")
-	pg.addSSHMachine(st)
-	if added != 1 {
-		t.Fatal("a machine with a port isn't added")
-	}
-}
-
 // The theme saved before is there to be changed and chosen again (192).
 func TestSavedThemeIsThereAgain(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})

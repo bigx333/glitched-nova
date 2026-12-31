@@ -2321,7 +2321,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 			}
 		}
 	}
-	if !tt.HasText("No remote machines yet. Add a computer running novad over Tailscale, direct URL, or SSH — any machine can serve as your Hub.") {
+	if !tt.HasText("No remote machines yet. Add a computer running novad over Tailscale or direct URL — any machine can serve as your Hub.") {
 		t.Fatalf("expected empty remote machines hint; texts=%q", tt.Texts())
 	}
 	st.DarkMode = false
@@ -2753,6 +2753,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Close form") || !tt.HasText("Pair with code") {
 		t.Fatalf("expected open unified Add machine form; texts=%q", tt.Texts())
+	}
+	if tt.HasText("SSH") {
+		t.Error("the form offers SSH, which gives Nova no login")
 	}
 	pg.Settings.MachineDraftAddress.Set("https://vps.tailnet:28480")
 	pg.Settings.MachineDraftName.Set("prod-vps")
