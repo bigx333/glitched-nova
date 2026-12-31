@@ -38,7 +38,14 @@ func TestCaptainsOnVMsAreTakenOverOnce(t *testing.T) {
 	list(s, "vm", "thr_plain", protocol.ThreadKindThread)
 	list(s, "vm", "thr_crew", protocol.ThreadKindCaptain)
 	list(s, "laptop", "thr_laptop", protocol.ThreadKindCaptain)
+	addHosts(t, s, "gone")
 	list(s, "gone", "thr_gone", protocol.ThreadKindCaptain)
+	if err := s.DeleteHost(ctx, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CountRemoteThreadReplicas(ctx, "gone"); err != nil || n != 1 {
+		t.Fatalf("%d copies of the removed machine, %v, want 1", n, err)
+	}
 	if err := s.SaveCrewLink(ctx, CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_kirk"}); err != nil {
 		t.Fatal(err)
 	}

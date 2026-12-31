@@ -756,7 +756,10 @@ func TestOnlyMachinesOnRecordAreCopied(t *testing.T) {
 		for name, write := range map[string]func(id string) error{
 			"a list": func(id string) error { return s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id}) },
 			"a claim": func(id string) error {
-				_, err := s.RecordThreadHost(ctx, id, host)
+				owner, err := s.RecordThreadHost(ctx, id, host)
+				if (owner == host) != want {
+					t.Errorf("a claim of %s returned %q", host, owner)
+				}
 				return err
 			},
 			"messages": func(id string) error {
@@ -778,6 +781,10 @@ func TestOnlyMachinesOnRecordAreCopied(t *testing.T) {
 	addHosts(t, s, "removed", "deleted")
 	writes("removed", true)
 	writes("deleted", true)
+	page := protocol.MessageListParams{ThreadID: "th_kept"}
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "deleted", page, protocol.MessageListResult{HighSeq: 1, Messages: []protocol.Message{{ID: "msg", ThreadID: page.ThreadID, Role: protocol.RoleUser, Text: "Hi", CreatedAt: time.Now(), UpdatedAt: time.Now()}}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := errors.Join(s.DeleteHost(ctx, "removed"), s.DeleteRemoteThreadHistoryCacheForHost(ctx, "removed")); err != nil {
 		t.Fatal(err)
 	}
@@ -787,6 +794,13 @@ func TestOnlyMachinesOnRecordAreCopied(t *testing.T) {
 	for range 2 {
 		writes("removed", false)
 		writes("deleted", false)
+		// A compaction or rollback that is answered late.
+		if err := s.ClearRemoteThreadHistoryMessages(ctx, "deleted", page.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		if n := s.GetRemoteThreadHistorySyncState(ctx, page.ThreadID).MessageCount; n != 1 {
+			t.Errorf("%d messages of the deleted machine's chat are left, want 1", n)
+		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
