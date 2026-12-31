@@ -964,6 +964,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		ctx = byUser(ctx)
 		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
@@ -1055,7 +1056,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			_, _ = persistStartAndHint(context.WithoutCancel(ctx), readyInst, nil, false)
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
 		}
-		inst = readyInst
+		if inst, err = s.startFreshIfHung(ctx, hostMeta, readyInst, boatTTL); err != nil {
+			return nil, err
+		}
 		renewedBoatTTL := ttlApplied
 		if providerID == protocol.SandboxProviderBoat && !renewedBoatTTL && boatTTL > 0 {
 			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1182,7 +1185,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				if !ok {
 					cached = s.knownBoatThreads(hostID)
 				}
-				if err := s.sleepSandboxHost(ctx, h, cached); err != nil {
+				if err := s.sleepSandboxHost(byUser(ctx), h, cached); err != nil {
 					return nil, err
 				}
 				return protocol.OKResult{OK: true}, nil
@@ -1996,6 +1999,9 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if ep != nil {
 		meta.NeedsBootstrap, meta.SetupFailed = false, false
 	}
+	if ep != nil || hasToken {
+		meta.StoppedByUser = false
+	}
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
 		if ep != nil || hasToken {
 			meta.NeedsBootstrap = false
@@ -2202,7 +2208,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		host.Sandbox = now.Sandbox
 	}
-	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
+	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning && !s.mayStartFresh(ctx, host.Sandbox) {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
 		cancel()
@@ -2234,6 +2240,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		inst.State = sandbox.StateRunning
 	}
 	inst, err = s.waitForSandboxRunning(ctx, host.Sandbox.ProviderID, inst, 90*time.Second)
+	if err == nil {
+		inst, err = s.startFreshIfHung(ctx, host.Sandbox, inst, boatTTL)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2296,7 +2305,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		if h.Sandbox != nil {
 			// Who looked at it meanwhile could not know that novad was starting.
 			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
-			h.Sandbox.SetupFailed = h.Sandbox.SetupFailed && !hasEP
+			h.Sandbox.SetupFailed, h.Sandbox.StoppedByUser = h.Sandbox.SetupFailed && !hasEP, false
 		}
 		return nil, nil
 	})
@@ -2578,7 +2587,9 @@ func (s *Server) sleepSandboxHostIfIdle(
 			if existing.err != nil {
 				return existing.err
 			}
-			if !explicitStop || existing.stopped {
+			if explicitStop && existing.stopped {
+				return s.noteStoppedByUser(ctx, sandboxID, hostID)
+			} else if !explicitStop {
 				return nil
 			}
 			// Joined an idle-stop attempt that skipped stopping because activity
@@ -2658,6 +2669,9 @@ func (s *Server) sleepSandboxHostIfIdle(
 			cachePtr,
 		)
 		s.forgetSandboxActivity(hostID)
+		if ctx.Value(byUserKey{}) != nil {
+			return s.changeSandboxMeta(stopCtx, hostID, func(sb *protocol.HostSandboxMeta) { sb.StoppedByUser = true })
+		}
 		return nil
 	}
 

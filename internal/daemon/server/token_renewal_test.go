@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +29,8 @@ import (
 )
 
 // tokenBox is a sandbox whose novad has the token that the hub's bootstrap gave
-// it. Its launch command can get lost or arrive late, as it is detached.
+// it. Its launch command can get lost or arrive late, as it is detached. As on Boat,
+// its processes go on after a stop and a start, also a novad that hangs.
 type tokenBox struct {
 	*mockSandboxAdapter
 	t     *testing.T
@@ -46,6 +48,13 @@ type tokenBox struct {
 	works        atomic.Bool            // novad says that it has a run.
 	old          atomic.Bool            // novad is too old to prove that it knows its login.
 	answers      sync.Map               // Part of a command to what it prints.
+	hangs        atomic.Bool            // novad runs, and doesn't answer.
+	silent       atomic.Bool            // It hangs before it listens.
+	recovers     atomic.Int32           // After how many more questions it answers again, if set.
+	boots        atomic.Int32           // How often it got a fresh machine.
+	beforeStop   atomic.Pointer[func()] // Runs before a stop.
+	failFresh    atomic.Bool            // The answer about a fresh machine gets lost.
+	keepsMachine atomic.Bool            // The provider can't give it a fresh one.
 
 	mu       sync.Mutex
 	staged   string
@@ -65,6 +74,10 @@ func newTokenBox(t *testing.T) *tokenBox {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
+		if b.hangs.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if other := b.other.Load(); other != nil {
 			(*other)(w, r)
 			return
@@ -168,7 +181,57 @@ func (b *tokenBox) restart() {
 	b.mu.Unlock()
 }
 
+func (b *tokenBox) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	if before := b.beforeStop.Load(); before != nil {
+		(*before)()
+	}
+	return b.mockSandboxAdapter.Stop(ctx, creds, id)
+}
+
+// StartFresh is a start without the processes, for a sandbox that is stopped.
+func (b *tokenBox) StartFresh(ctx context.Context, creds map[string]string, id string, _ int) (protocol.SandboxInstance, error) {
+	if inst, err := b.Get(ctx, creds, id); err != nil || inst.State != sandbox.StateStopped {
+		return inst, fmt.Errorf("a fresh machine for one that is %s: %w", inst.State, err)
+	}
+	if !b.keepsMachine.Load() {
+		b.stop()
+		b.hangs.Store(false)
+		b.boots.Add(1)
+	}
+	inst, err := b.Start(ctx, creds, id)
+	if err == nil && b.failFresh.Load() {
+		err = errors.New("connection lost")
+	}
+	return inst, err
+}
+
 func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if b.hangs.Load() {
+		switch cmd := params.Command; {
+		case strings.HasPrefix(cmd, "curl -q -fsS -m"):
+			if b.recovers.Load() > 0 && b.recovers.Add(-1) == 0 {
+				b.hangs.Store(false)
+			}
+			return protocol.SandboxExecResult{ExitCode: 28}, nil
+		case strings.Contains(cmd, askPort) && b.silent.Load():
+			return protocol.SandboxExecResult{Stdout: "nova-port:nobody\n"}, nil
+		case strings.Contains(cmd, `nohup "$NOVAD_BIN" daemon`):
+			return protocol.SandboxExecResult{}, nil
+		case strings.Contains(cmd, ".result"): // see takeOver in cmd/novad
+			return protocol.SandboxExecResult{Stdout: "failed: Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it."}, nil
+		}
+	}
+	switch cmd := params.Command; {
+	case strings.HasSuffix(cmd, "/boot_id"):
+		return protocol.SandboxExecResult{Stdout: fmt.Sprintf("boot-%d\n", b.boots.Load())}, nil
+	case strings.Contains(cmd, "echo runs"):
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.up {
+			return protocol.SandboxExecResult{Stdout: "runs\n"}, nil
+		}
+		return protocol.SandboxExecResult{Stdout: "none\n"}, nil
+	}
 	b.mu.Lock()
 	if tok := params.Env[lifecycle.EnvRemoteToken]; tok != "" {
 		b.staged = tok
@@ -205,6 +268,21 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		}
 		id, err := os.ReadFile(filepath.Join(b.dir, "host-id"))
 		return protocol.SandboxExecResult{Stdout: string(id)}, err
+	}
+	if answer == "" && strings.HasPrefix(params.Command, "curl -q -fsS -m") {
+		b.mu.Lock()
+		novad, up := b.novad, b.up
+		b.mu.Unlock()
+		if !up {
+			return protocol.SandboxExecResult{ExitCode: 7}, nil
+		}
+		resp, err := http.Get(novad.URL() + "/healthz")
+		if err != nil {
+			return protocol.SandboxExecResult{ExitCode: 7}, nil
+		}
+		defer resp.Body.Close()
+		health, err := io.ReadAll(resp.Body)
+		return protocol.SandboxExecResult{Stdout: string(health)}, err
 	}
 	if answer == "" && strings.Contains(params.Command, askPort) {
 		b.mu.Lock()
@@ -285,6 +363,7 @@ type tokenHub struct {
 func newTokenHub(t *testing.T) *tokenHub {
 	t.Helper()
 	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
+	t.Cleanup(server.SetHungNovadPatienceForTest(200*time.Millisecond, 10*time.Millisecond))
 	timeout, poll := sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval
 	sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval = time.Second, 20*time.Millisecond
 	t.Cleanup(func() { sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval = timeout, poll })

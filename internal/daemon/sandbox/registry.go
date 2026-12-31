@@ -454,6 +454,23 @@ func (r *Registry) StartWithTTL(ctx context.Context, providerID protocol.Sandbox
 	return inst, false, err
 }
 
+// StartFresh starts a sandbox that was just stopped, without its old processes.
+func (r *Registry) StartFresh(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) (protocol.SandboxInstance, error) {
+	a, creds, err := r.forSandbox(ctx, providerID, id)
+	if err != nil {
+		return protocol.SandboxInstance{}, err
+	}
+	fs, ok := a.(FreshStarter)
+	if !ok {
+		return protocol.SandboxInstance{}, fmt.Errorf("%s can't start a sandbox without its old processes", providerID)
+	}
+	inst, err := fs.StartFresh(ctx, creds, id, ttlSeconds)
+	if err != nil {
+		err = r.checkLogin(ctx, a, creds, id, inst, err)
+	}
+	return inst, err
+}
+
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
 func (r *Registry) KeepAlive(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) error {
 	a, creds, err := r.forSandbox(ctx, providerID, id)

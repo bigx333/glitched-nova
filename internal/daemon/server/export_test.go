@@ -22,6 +22,14 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
+// SetHungNovadPatienceForTest changes how long the user's start waits for a novad
+// that doesn't answer, and how long between two questions.
+func SetHungNovadPatienceForTest(patience, pause time.Duration) func() {
+	oldPatience, oldPause := hungNovadPatience, hungNovadPause
+	hungNovadPatience, hungNovadPause = patience, pause
+	return func() { hungNovadPatience, hungNovadPause = oldPatience, oldPause }
+}
+
 // RecordOldCopiesForTest records the old copies in a list that a machine sent.
 func (s *Server) RecordOldCopiesForTest(ctx context.Context, hostID string, there []protocol.Project) {
 	s.recordOldCopies(ctx, hostID, there)

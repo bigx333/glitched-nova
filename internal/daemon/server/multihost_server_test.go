@@ -322,7 +322,7 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 	if strings.HasPrefix(params.Command, "cat ") && strings.HasSuffix(params.Command, "/host-id") && target != nil {
 		return protocol.SandboxExecResult{Stdout: target.HostID() + "\n"}, nil
 	}
-	if strings.HasPrefix(params.Command, "curl -fsS -m 4") && target != nil { // sandbox.AskNovad
+	if strings.HasPrefix(params.Command, "curl -q -fsS -m 4") && target != nil { // sandbox.AskNovad
 		resp, err := http.Get(target.URL() + "/healthz")
 		if err != nil {
 			return protocol.SandboxExecResult{ExitCode: 7}, nil

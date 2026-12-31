@@ -2110,6 +2110,7 @@ type HostSandboxMeta struct {
 	SandboxState   string            `json:"sandboxState,omitempty"`
 	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // The next use has to look at novad. Only who holds the lifecycle lock clears it.
 	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
+	StoppedByUser  bool              `json:"stoppedByUser,omitempty"`  // until novad is in use again: the user's next start may end what runs there
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
