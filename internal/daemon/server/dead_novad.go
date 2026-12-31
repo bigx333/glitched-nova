@@ -36,7 +36,10 @@ type novadWatch struct {
 // errNotStarted is a sandbox that runs, without a novad.
 var errNotStarted = errors.New("novad could not be started")
 
-var errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
+var (
+	errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
+	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later.", true)
+)
 
 // repairReason is for whom repairNovad looks at a machine.
 type repairReason int
@@ -173,14 +176,17 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 			s.hosts.NoteFailure(ctx, h, err)
 			return err
 		}
-		if user.Novad && (why != repairForUse || !h.Sandbox.NeedsBootstrap || s.novadCanStay(ctx, h)) {
+		if user.Novad {
+			replace := false
 			if why == repairForUse && h.Sandbox.NeedsBootstrap {
-				err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+				replace, err = s.mustReplaceNovad(ctx, h, exec)
 			}
-			if err == nil {
+			if err != nil {
+				return err
+			} else if !replace {
 				result = repairNotNeeded
+				return nil
 			}
-			return err
 		}
 		disconnect()
 		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil {
@@ -196,21 +202,10 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 			s.hosts.NoteFailure(ctx, h, err)
 			return err
 		}
-		if inst, err = s.store.GetSandbox(ctx, inst.ID); err == nil {
-			inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
-			_, err = s.store.UpdateSandbox(ctx, inst)
+		if err = s.saveNovadAddress(ctx, h, ep); err == nil {
+			err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap, sb.SetupFailed = false, false })
 		}
-		if err != nil {
-			return err
-		}
-		if _, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
-			applySandboxEndpointToHost(h, ep)
-			h.HasToken = true
-			if h.Sandbox != nil {
-				h.Sandbox.NeedsBootstrap, h.Sandbox.SetupFailed = false, false
-			}
-			return nil, nil
-		}); err == nil {
+		if err == nil {
 			result = repairDone
 		}
 		return err
@@ -219,4 +214,55 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 		err = errMachineAsleep // Nothing was asked.
 	}
 	return result, err
+}
+
+// mustReplaceNovad looks at the novad that runs on a machine that is marked for a
+// setup. It is only replaced if it answers, and so says that it doesn't work. If it
+// can stay, the mark goes. An error says that it is slow or that nothing is clear,
+// and then it stays as it is.
+func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec sandboxExec) (bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+	cancel()
+	if err != nil {
+		// A machine that was woken outside Nova has lost its address, so ask there.
+		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
+			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
+		}
+		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)
+		if err == nil {
+			err = s.hostSecrets.saveEndpoint(h.ID, ep.Headers, ep.TokenHeader)
+		}
+		if err == nil {
+			err = s.saveNovadAddress(ctx, h, ep)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	switch {
+	case !health.Ready:
+		return false, errNovadSlow
+	case !s.mayStay(h.Sandbox, health) || s.lockedOut(ctx, h.ID):
+		return true, nil
+	}
+	return false, s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+}
+
+// saveNovadAddress saves how to reach the novad of a sandbox.
+func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandbox.EndpointInfo) error {
+	inst, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
+	if err == nil {
+		inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
+		_, err = s.store.UpdateSandbox(ctx, inst)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
+		applySandboxEndpointToHost(h, ep)
+		h.HasToken = true
+		return nil, nil
+	})
+	return err
 }

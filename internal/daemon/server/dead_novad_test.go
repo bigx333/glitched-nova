@@ -270,6 +270,70 @@ func TestUnclearMachineIsNotSetUp(t *testing.T) {
 	}
 }
 
+// A setup failed and left an older novad. That one works, and is slow just now: one
+// check that fails must not end its run.
+func TestSlowOldNovadThatWorksStays(t *testing.T) {
+	const inside = "curl -fsS -m"
+	h := newTokenHub(t)
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	h.box.answers.Store(askPort, "nova-port:novad\n")
+	before, starts := h.box.bootstraps(), h.box.startCalls.Load()
+	stays := func(what, want string) {
+		t.Helper()
+		err := h.hub.PrepareMessageHostForTest(t.Context(), h.hostID)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", what, err, want)
+		}
+		if h.box.bootstraps() != before || h.box.startCalls.Load() != starts {
+			t.Errorf("%s: set up %d times, woken %d times", what, h.box.bootstraps()-before, h.box.startCalls.Load()-starts)
+		}
+	}
+	h.box.works.Store(true)
+	h.box.fail.Store("") // /healthz, which has no login
+	h.box.answers.Store(inside, "timed out")
+	stays("no answer", "doesn't answer")
+	h.box.answers.Store(inside, `{"ready":false,"pid":7}`)
+	stays("it is starting", "doesn't answer")
+	if meta := h.sandboxMeta(); !meta.NeedsBootstrap || !meta.SetupFailed {
+		t.Errorf("the mark is gone: %+v", meta)
+	}
+	h.box.answers.Store(inside, `{"ready":true,"pid":7,"activeRuns":1}`)
+	stays("it only answers in the sandbox", "can't be reached")
+	h.box.fail.Store("nobody")
+	stays("it answers and works", "")
+
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	h.box.works.Store(false)
+	if err := h.hub.PrepareMessageHostForTest(t.Context(), h.hostID); err != nil || h.box.bootstraps() != before+1 {
+		t.Errorf("once it is idle: %v, set up %d times", err, h.box.bootstraps()-before)
+	}
+}
+
+// A request that nobody repeats, such as a retry, is one attempt too.
+func TestRequestWakesNoMachineThatWasStoppedMeanwhile(t *testing.T) {
+	h := newTokenHub(t)
+	th, err := h.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: h.hostID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.disconnect()
+	d := &deadBox{tokenHub: h, starts: h.box.startCalls.Load()}
+	d.die()
+	d.hub.AtStepForTest(func(step string) {
+		if step == "repaired" {
+			d.sleep()
+		}
+	})
+	err = d.cli.Call(t.Context(), protocol.MethodMessageRetry, protocol.MessageRetryParams{ThreadID: th.ID, MessageID: "msg"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "The machine stopped before this could be sent. Try again.") {
+		t.Errorf("error %v", err)
+	}
+	if got := d.box.startCalls.Load() - d.starts; got != 0 || d.sandboxMeta().SandboxState != sandbox.StateStopped {
+		t.Errorf("the machine was woken %d times, and is %s", got, d.sandboxMeta().SandboxState)
+	}
+}
+
 // A novad that a mark calls dead, but that runs, needs no setup.
 func TestMarkedNovadThatAnswersIsUsed(t *testing.T) {
 	d := newDeadBox(t, false)

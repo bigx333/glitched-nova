@@ -2,9 +2,12 @@ package sandbox
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,5 +165,28 @@ func TestWhoHasPortWithoutAnAnswer(t *testing.T) {
 		if got, err := WhoHasPort(1, func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error) { return res, nil }); err == nil || got != (PortUser{}) {
 			t.Errorf("%+v: %+v, %v", res, got, err)
 		}
+	}
+}
+
+func TestAskNovad(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Errorf("asked for %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, PID: 7, ActiveRuns: 2})
+	}))
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	shell := &localShellAdapter{home: t.TempDir()}
+	ask := func() (protocol.HealthStatus, error) {
+		return AskNovad(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return shell.Exec(t.Context(), nil, "bx", p)
+		})
+	}
+	if got, err := ask(); err != nil || !got.Ready || got.ActiveRuns != 2 {
+		t.Errorf("%+v, %v", got, err)
+	}
+	srv.Close()
+	if got, err := ask(); err == nil {
+		t.Errorf("without a novad: %+v", got)
 	}
 }

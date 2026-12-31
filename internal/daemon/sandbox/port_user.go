@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,4 +50,23 @@ func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.Sandbo
 		return PortUser{Program: strings.TrimSpace(strings.TrimPrefix(out, "other "))}, nil
 	}
 	return PortUser{}, errors.New("a process that can't be seen has the port")
+}
+
+// AskNovad asks a novad in its sandbox how it is, also if it can't be reached from
+// outside.
+func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (health protocol.HealthStatus, err error) {
+	res, err := exec(protocol.SandboxExecParams{
+		TimeoutSeconds: 10,
+		Command:        fmt.Sprintf(`curl -fsS -m 4 http://127.0.0.1:%[1]d/healthz 2>/dev/null || wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz`, port),
+	})
+	if err != nil {
+		return health, err
+	}
+	if res.TimedOut || res.ExitCode != 0 {
+		return health, fmt.Errorf("no answer in the sandbox (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	if err = json.Unmarshal([]byte(res.Stdout), &health); err == nil && health.PID == 0 {
+		err = errors.New("the answer in the sandbox isn't novad's")
+	}
+	return health, err
 }

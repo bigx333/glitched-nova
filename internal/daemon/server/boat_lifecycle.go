@@ -331,12 +331,7 @@ func (s *Server) novadWorks(ctx context.Context, hostID string) (bool, error) {
 // A websocket may still look connected after Boat starts archiving. Confirm
 // the state before the first remote RPC, never replay a possibly delivered turn.
 func (s *Server) prepareMessageHost(ctx context.Context, hostID string) (context.Context, error) {
-	ready, err := s.prepareHost(ctx, hostID, true)
-	if errors.Is(err, errMachineAsleep) {
-		// It was running, but not any more. Nothing was sent, and nobody tries again.
-		ready, err = s.prepareHost(ctx, hostID, true)
-	}
-	return ready, err
+	return s.prepareHost(ctx, hostID, true)
 }
 
 // prepareAwakeHost is prepareMessageHost for a machine that is awake. It wakes
