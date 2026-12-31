@@ -16,10 +16,11 @@ const (
 	Delete        = "Delete"
 )
 
-// ConfirmDelete asks whether to delete the archived thread th, and then runs del.
-func ConfirmDelete(st *state.AppState, th *protocol.Thread, del func()) {
+// ConfirmDelete asks whether to delete the archived thread th, and then runs del
+// with what the user agreed to.
+func ConfirmDelete(st *state.AppState, th *protocol.Thread, del func(how protocol.ThreadDeleteParams)) {
 	if th != nil {
-		st.Confirm(fmt.Sprintf("Delete %q?", th.Title), "Its messages are deleted too.", Delete, del)
+		st.ConfirmDeleteThreads(st.RunAsync, []string{th.ID}, fmt.Sprintf("Delete %q?", th.Title), "Its messages are deleted too.", del)
 	}
 }
 

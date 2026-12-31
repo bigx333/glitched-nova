@@ -19,12 +19,16 @@ import (
 type deleteBackend struct {
 	*mockMobileBackend
 	asks    []protocol.SandboxDeletePreview
+	losses  []protocol.WorkLoss // asked about after that
 	deletes []protocol.ThreadDeleteParams
 }
 
 func (b *deleteBackend) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
 	b.deletes = append(b.deletes, p)
 	if len(b.asks) == 0 {
+		if len(b.losses) > len(p.Agreed) {
+			return protocol.NewWorkLossNeedsConfirm(b.losses...)
+		}
 		return nil
 	}
 	ask := b.asks[0]
@@ -85,6 +89,29 @@ func TestPhoneAsksBeforeASandboxGoesWithItsLastThread(t *testing.T) {
 	}
 	if st.Modal != nil || tt.HasText(deleteQuestion) {
 		t.Error("the question is still there")
+	}
+	if _, ok := st.FindThread("thr-last"); ok {
+		t.Error("the thread is still listed")
+	}
+}
+
+var askWork = []protocol.WorkLoss{
+	{ID: "a", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-7f21", Branch: "nova/subagent-7f21", Changed: []string{"internal/store/copy.go", "internal/store/copy_test.go"}, ChangedCount: 2,
+		Ignored: []string{".env", "node_modules/"}, IgnoredCount: 2, Commits: []string{"“Copy the store in one go”"}, CommitCount: 1, CommitsKept: true},
+	{ID: "b", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-90cc", Changed: []string{"a.go", "b.go", "c.go", "d.go", "e.go"}, ChangedCount: 23},
+}
+
+func TestPhoneAsksBeforeTheWorkOfSubagentsGoes(t *testing.T) {
+	tt, st, _, be := deletingPhone(t, 390, 844)
+	be.losses = askWork
+	tapDelete(t, tt)
+	if !tt.HasText("Also delete the work in 2 folders?") || st.Modal == nil || !strings.Contains(st.Modal.Body, "internal/store/copy.go") || len(be.deletes) != 1 {
+		t.Fatalf("the phone does not ask; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Delete Work Too")
+	advanceFrames(tt, time.Second)
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", Agreed: []string{"a", "b"}}}; !reflect.DeepEqual(be.deletes, want) {
+		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 	if _, ok := st.FindThread("thr-last"); ok {
 		t.Error("the thread is still listed")
@@ -241,7 +268,7 @@ func TestPhoneRemovesASandboxOfAnotherLogin(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Remove from Nova Too")
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandboxes: []string{"sb"}}}; !reflect.DeepEqual(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandboxes: []string{"sb"}, Agreed: []string{"sandbox-remove:sb"}}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 }

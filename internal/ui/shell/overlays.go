@@ -216,7 +216,9 @@ func GlobalModal(st *state.AppState) {
 
 		theme.Label(theme.Heading, m.Title, p.Text)
 		if m.Body != "" {
-			theme.Label(theme.Body, m.Body, p.TextSecondary)
+			ui.ScrollView().Key("nova-global-modal-body").Style(s.Width(s.Fill), s.MaxHeight(360)).Children(func() {
+				theme.Label(theme.Body, m.Body, p.TextSecondary).Style(s.NoShrink(true))
+			})
 		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8), s.Margin(theme.Space16, 0, 0, 0)).Children(func() {
