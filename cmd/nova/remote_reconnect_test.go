@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -117,6 +118,34 @@ func dialDaemon(t *testing.T, srv *server.Server, addr string) *client.Client {
 	return cli
 }
 
+func checkDriveFailure(t *testing.T, st *state.AppState, want string) {
+	t.Helper()
+	ds := drive.New()
+	before := len(st.Toasts)
+	ds.Create(st, "Work", func(string) { t.Fatal("created a volume without a connection") })
+	if len(st.Toasts) <= before || st.Toasts[before].Title != "Create volume failed" || st.Toasts[before].Body != want {
+		t.Errorf("create volume toast: %+v, want %q", st.Toasts, want)
+	}
+	ds.FetchVolume(st, "vol", true)
+	if got := ds.Trouble["vol"]; got != want {
+		t.Errorf("inline volume error: %q, want %q", got, want)
+	}
+}
+
+func TestDriveWithoutHubClient(t *testing.T) {
+	b := newClientBackend(nil)
+	st := state.NewAppState(b)
+	st.SetConnection(state.ConnDisconnected)
+	const want = "Nova isn’t connected to the hub. Connect first, then try again."
+	checkDriveFailure(t, st, want)
+	for _, call := range []func(context.Context, string, any, any) error{b.Call, b.PinCall()} {
+		err := call(t.Context(), protocol.MethodDriveVolumeList, nil, nil)
+		if !errors.Is(err, state.ErrBackendUnavailable) || err.Error() != want {
+			t.Errorf("call without a client: %v", err)
+		}
+	}
+}
+
 func TestDisconnectedHubMessage(t *testing.T) {
 	hub := startMockDaemon(t)
 	proxy := newDroppableProxy(t, hostOf(hub))
@@ -139,17 +168,13 @@ func TestDisconnectedHubMessage(t *testing.T) {
 		within(t, device+" to lose its connection", func() bool {
 			return b.Client().State() == client.StateReconnecting
 		})
-		createErr := b.Call(t.Context(), protocol.MethodDriveVolumeCreate, protocol.DriveVolumeCreateParams{Name: "Work"}, nil)
-		_, listErr := b.ListDriveVolumes(t.Context(), protocol.DriveVolumeListParams{})
-		for _, err := range []error{createErr, listErr} {
-			if !errors.Is(err, client.ErrNotConnected) || !errors.Is(err, client.ErrNotSent) {
-				t.Fatalf("%s lost the cause of the unsent request: %v", device, err)
-			}
-			if got := err.Error(); got != want {
-				t.Errorf("%s message: %q", device, got)
-			}
+		_, err := b.ListDriveVolumes(t.Context(), protocol.DriveVolumeListParams{})
+		if !errors.Is(err, client.ErrNotConnected) || !errors.Is(err, client.ErrNotSent) {
+			t.Fatalf("%s lost the cause of the unsent request: %v", device, err)
 		}
 	}
+	ui.run(func() { checkDriveFailure(t, st, want) })
+	phone.ui.run(func() { checkDriveFailure(t, phone.st, want) })
 
 	// Registering a peer logs the error and shows it in a toast.
 	var logged logText

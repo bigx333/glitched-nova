@@ -699,9 +699,9 @@ func (m *HubManager) registerSavedHubAsPeer(ctx context.Context, saved client.Hu
 	}
 	hubCli, err := m.backend.ready()
 	if err != nil {
-		log.Printf("nova: skip peer registration for %s: active hub not connected: %v", httpBase, err)
+		log.Printf("nova: skip peer registration for %s: active hub not connected: %v", httpBase, forLog(err))
 		if m.state != nil {
-			msg := "Saved as Hub only; active Hub is not connected to register peer."
+			msg := "Saved as Hub only. " + err.Error()
 			m.dispatchUI(func() { m.state.PushToast(state.ToastWarning, "Peer not registered", msg) })
 		}
 		return
@@ -855,7 +855,7 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 	}
 	hubCli, err := m.backend.ready()
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("active hub is not connected: %w", err)
+		return protocol.Host{}, err
 	}
 
 	port := m.paths.Port

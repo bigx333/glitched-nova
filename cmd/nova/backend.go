@@ -103,6 +103,12 @@ func forLog(err error) error {
 	return err
 }
 
+// Without a client there is nothing trying to reconnect.
+var errConnectFirst = &displayError{
+	message: state.ErrBackendUnavailable.Error() + ". Connect first, then try again.",
+	cause:   state.ErrBackendUnavailable,
+}
+
 // explainHubError runs on the desktop and phone before a failed request reaches
 // a toast or an inline message. Keep the whole error, including ErrNotSent.
 func explainHubError(err error, _ bool) error {
@@ -140,13 +146,11 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 // (such as Boat OAuth completion) never routes its RPC to a newly swapped hub
 // if SetClient runs concurrently.
 func (b *clientBackend) PinCall() func(context.Context, string, any, any) error {
-	cli := b.Client()
-	return func(ctx context.Context, method string, params any, result any) error {
-		if cli == nil {
-			return fmt.Errorf("not connected to novad")
-		}
-		return cli.Call(ctx, method, params, result)
+	cli, err := b.ready()
+	if err != nil {
+		return func(context.Context, string, any, any) error { return err }
 	}
+	return cli.Call
 }
 
 // PinHub returns a backend for the hub that the UI shows, which fails once
@@ -322,7 +326,7 @@ func (b *clientBackend) activeHubKeySnapshot() string {
 
 func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	if b == nil {
-		return nil, "", state.ErrBackendUnavailable
+		return nil, "", errConnectFirst
 	}
 	if b.pinnedTo != nil {
 		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
@@ -337,7 +341,7 @@ func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	hubKey := b.activeHubKey
 	b.mu.RUnlock()
 	if cli == nil {
-		return nil, hubKey, state.ErrBackendUnavailable
+		return nil, hubKey, errConnectFirst
 	}
 	return cli, hubKey, nil
 }
@@ -1963,7 +1967,7 @@ func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.App
 			readAgain <- struct{}{}
 			return
 		}
-		log.Printf("nova: hub hydrate warning (%s): %v", hubID, err)
+		log.Printf("nova: hub hydrate warning (%s): %v", hubID, forLog(err))
 	}
 }
 
