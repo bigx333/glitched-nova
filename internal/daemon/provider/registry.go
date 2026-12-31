@@ -721,7 +721,7 @@ func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateL
 		}
 		if silent[rl.ProviderID] {
 			out[i].AccountKey = loginKeyOf(p)
-		} else if rl.Stale && rl.AccountKey != "" {
+		} else if rl.Stale {
 			// From before the hub started, when the CLI may have had another login.
 			if key := loginKeyOf(p); key != rl.AccountKey {
 				out[i] = unseenUsage(rl.ProviderID, key, plans[rl.ProviderID])

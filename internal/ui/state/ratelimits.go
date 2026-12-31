@@ -186,7 +186,7 @@ func (s *AppState) canFetchRateLimits() bool {
 }
 
 func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
-	s.rateLimitsLoading, s.rateLimitsLive = true, nil
+	s.rateLimitsLoading = true
 	s.Touch(DomainData)
 	params := protocol.ProviderRateLimitsParams{Refresh: refresh}
 	var res protocol.ProviderRateLimitsResult
@@ -217,7 +217,6 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 			s.rateLimitsFetchedAt = applied
 			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false
 			s.replaceRateLimits(res)
-			s.SetRateLimits(s.rateLimitsLive) // Newer than the answer.
 		}
 		s.Touch(DomainData)
 		if again := s.rateLimitsAgain; again {
@@ -301,7 +300,6 @@ func (s *AppState) resetRateLimits() {
 	s.rateLimitsFetchedAt = time.Time{}
 	s.rateLimitsFailedAt = time.Time{}
 	s.rateLimitsLoading, s.rateLimitsRefused, s.rateLimitsAgain = false, false, false
-	s.rateLimitsLive = nil
 	s.resetThreadUsage()
 }
 

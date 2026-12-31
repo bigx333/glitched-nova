@@ -484,21 +484,21 @@ func TestHubAnswerReplacesAccounts(t *testing.T) {
 	}
 }
 
-// The answer waits for the slowest host, so events can be newer.
-func TestHubAnswerKeepsEventsThatCameMeanwhile(t *testing.T) {
+// An event can be newer than the answer, which waits for the slowest host.
+func TestEventWhileLoadingLoadsAgain(t *testing.T) {
 	b := &rateLimitBackend{hosts: []string{"local"}}
 	s := NewAppState(b)
-	var apply []func()
-	applied := make(chan struct{}, 1)
-	s.asyncDispatch = func(fn func()) { apply = append(apply, fn); applied <- struct{}{} }
+	answers := make(chan func(), 2)
+	s.asyncDispatch = func(fn func()) { answers <- fn }
 	s.ReloadRateLimits(time.Now())
-	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
-		Kind: protocol.DeltaProviderRateLimits, RateLimits: &protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", AccountKey: "a"},
-	}})
-	<-applied
-	apply[0]()
-	if rl, ok := s.RateLimitsFor("", "claude"); !ok || rl.AccountKey != "a" {
-		t.Errorf("limits = %+v", s.RateLimits)
+	first := <-answers
+	event := protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", AccountKey: "a"}
+	b.result = []protocol.ProviderRateLimits{event}
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, RateLimits: &event}})
+	first()
+	(<-answers)()
+	if rl, ok := s.RateLimitsFor("", "claude"); !ok || rl.AccountKey != "a" || s.RateLimitsLoading() || len(b.calls) != 2 {
+		t.Errorf("limits = %+v after %d calls", s.RateLimits, len(b.calls))
 	}
 }
 
