@@ -59,12 +59,12 @@ func TestCaptainMenusChangeItsAccess(t *testing.T) {
 			}
 			has := func() protocol.PermissionMode { th, _ := st.FindThread("cap-1"); return th.PermissionMode }
 
-			pick("Full access", "Ask for approval")
+			pick("Full access", "Supervised")
 			if len(be.calls) != 1 || be.calls[0].ID != "cap-1" || *be.calls[0].PermissionMode != protocol.PermissionSupervised || has() != protocol.PermissionSupervised {
 				t.Fatalf("calls = %+v, access = %s", be.calls, has())
 			}
 			be.refuse = errors.New("the machine is away")
-			pick("Ask for approval", "Approve for me")
+			pick("Supervised", "Auto-accept edits")
 			if len(be.calls) != 2 || has() != protocol.PermissionSupervised {
 				t.Fatalf("after a refusal: calls = %+v, access = %s", be.calls, has())
 			}
@@ -74,5 +74,25 @@ func TestCaptainMenusChangeItsAccess(t *testing.T) {
 				t.Errorf("no reason shown: %+v", st.Toasts)
 			}
 		})
+	}
+}
+
+// So does its message box.
+func TestCaptainComposerChangesItsAccess(t *testing.T) {
+	be := &accessBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
+	tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); thread.ChatView(st, "cap-1") }, 1280, 820)
+	t.Cleanup(tt.Close)
+	for _, label := range []string{"Access: Full access", "Auto-accept edits"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if len(be.calls) != 1 || be.calls[0].ID != "cap-1" || be.calls[0].PermissionMode == nil || *be.calls[0].PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("calls = %+v", be.calls)
 	}
 }

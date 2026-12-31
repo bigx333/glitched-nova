@@ -727,9 +727,21 @@ type RuntimeRequest struct {
 	// RawInput says that Title and Description may have the tool's input as
 	// it is, such as a command or a file's content.
 	RawInput   bool                      `json:"rawInput,omitempty"`
+	// Files are the changes that a pending request asks for, as far as the
+	// agent program tells them.
+	Files      []RequestedFile           `json:"files,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
+}
+
+// RequestedFile is a change of a file that waits for a yes. Its Patch has only the
+// hunks. It was cut if Truncated, while Additions and Deletions count the whole.
+type RequestedFile struct {
+	DiffFile
+	Note string `json:"note,omitempty"`
+	// Partial says that the patch leaves something out, which Note tells.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // CountedRequestID reports whether an agent counted up to id, as Codex and ACP

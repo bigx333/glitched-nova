@@ -79,7 +79,7 @@ func testComposerContour(t *testing.T, width float32, running bool, draft string
 		}
 	}
 
-	inside := []string{"Attach files", "Permissions: Ask for approval"}
+	inside := []string{"Attach files", "Access: Supervised"}
 	if running && draft != "" {
 		inside = append(inside, "Queue")
 	}
