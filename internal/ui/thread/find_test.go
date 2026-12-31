@@ -37,6 +37,15 @@ type findBackend struct {
 	pagedBackend
 	page  int
 	reads int
+	input string // of any call
+}
+
+func (b *findBackend) Call(ctx context.Context, method string, params, result any) error {
+	if res, ok := result.(*protocol.ThreadReadToolInputResult); ok {
+		res.Input = b.input
+		return nil
+	}
+	return b.pagedBackend.Call(ctx, method, params, result)
 }
 
 func (b *findBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
@@ -360,6 +369,22 @@ func TestFindInWhatACallShows(t *testing.T) {
 	}
 }
 
+// The arguments load as the search opens a call, and may have more matches.
+func TestFindStaysAtItsMatchAsArgumentsLoad(t *testing.T) {
+	rest := strings.Repeat("a needle ", 6)
+	p, _ := findChat(t, func(b *findBackend) {
+		b.input = `{"first":"` + rest + `","second":"the last needle"}`
+		b.msgs[5].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+			InputSummary: `{"first":"a needle...","second":"the last needle"}`, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+	})
+	p.find("needle")
+	p.says("7 of 7") // and not the second of them
+	if !p.shows("the last needle") {
+		t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
+	}
+}
+
 // A search opens the readable call, and leaves it as the reader had it.
 func TestFindInACallThatShowsRaw(t *testing.T) {
 	p, _ := findChat(t, func(b *findBackend) {
@@ -378,6 +403,10 @@ func TestFindInACallThatShowsRaw(t *testing.T) {
 	if !p.shows("Needle size") {
 		t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
 	}
+	if err := p.tt.Click("Raw: Order · shop"); err != nil { // the reader's own click counts no less
+		t.Fatal(err)
+	}
+	p.settle()
 	p.tt.Key(0, ui.KeyEscape)
 	p.settle()
 	if !p.shows(`{"needle_size":"4"}`) {

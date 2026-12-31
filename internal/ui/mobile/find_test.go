@@ -84,6 +84,12 @@ func TestPhoneFindsInWhatACallShows(t *testing.T) {
 	findOnPhone(t, tt, "thimble")
 	inChat(t, tt, "status", "1 of 1")
 	inChat(t, tt, "file", "lib/thimble.go")
+	tapByLabel(t, tt, "Close find")
+	advanceFrames(tt, 600*time.Millisecond)
+	changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][20*6].Error = "a\nb\nc\nd needle" })
+	findOnPhone(t, tt, "d needle")
+	inChat(t, tt, "status", "1 of 1")
+	inChat(t, tt, "error", "d needle")
 }
 
 func TestPhoneFindLoadsEarlierMessages(t *testing.T) {
@@ -114,5 +120,14 @@ func TestPhoneFindsInAPlanAndTheAnswerToIt(t *testing.T) {
 		inChat(t, tt, "match", want.text)
 		tapByLabel(t, tt, "Previous match")
 		advanceFrames(tt, 600*time.Millisecond)
+	}
+}
+
+func TestErrorShownInARow(t *testing.T) {
+	long := strings.Repeat("x", 25)
+	for s, want := range map[string]int{"": 0, "short": 5, strings.Repeat("x", 90): 60, "a\nb\nc\nd": 5, "a\n" + long + "\nd": 27, long + "\n" + long: 46} {
+		if got := errorShown(s); got != want {
+			t.Errorf("errorShown(%q) = %d, want %d", s, got, want)
+		}
 	}
 }

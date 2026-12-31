@@ -93,10 +93,11 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 	f.Row = func(p chat.FindPart) string { return p.Entry.Key }
 	f.Expand = func(p chat.FindPart) func() {
 		var changed []*ui.Signal[bool]
+		var were []bool
 		set := func(sig *ui.Signal[bool], to bool) {
 			if sig.Peek() != to {
 				sig.Set(to)
-				changed = append(changed, sig)
+				changed, were = append(changed, sig), append(were, !to)
 			}
 		}
 		for _, open := range ts.findOpens(p) {
@@ -109,8 +110,8 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 			return nil
 		}
 		return func() {
-			for _, sig := range changed {
-				sig.Set(!sig.Peek())
+			for i, sig := range changed {
+				sig.Set(were[i])
 			}
 		}
 	}

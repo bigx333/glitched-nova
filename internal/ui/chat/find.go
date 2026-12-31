@@ -105,9 +105,10 @@ type Find struct {
 	at       *ui.Signal[findAt]
 	failed   *ui.Signal[string]
 	texts    map[findKey]findText
-	query    string // that the current match is of
-	resolved bool   // it has gone to a match of query, or found none in all of the chat
-	revealed int    // the last step whose match a text has shown
+	query    string   // that the current match is of
+	resolved bool     // it has gone to a match of query, or found none in all of the chat
+	current  findText // the part of the current match, as it was gone to
+	revealed int      // the last step whose match a text has shown
 	opened   []func()
 }
 
@@ -275,6 +276,7 @@ func (f *Find) follow() {
 	}
 	switch {
 	case f.resolved:
+		f.again(m)
 	case m.total > 0:
 		f.resolved = true
 		f.show(m, m.total-1)
@@ -296,12 +298,51 @@ func (f *Find) show(m *findMatches, i int) {
 			f.opened = append(f.opened, undo)
 		}
 		f.query, f.resolved = m.query, true
+		f.current = f.texts[findKey{p.Of, p.In}]
 		f.at.Set(findAt{findKey{p.Of, p.In}, i, f.at.Peek().rev + 1})
 		if f.Place != nil {
 			f.Place.Show(f.Row(p))
 		}
 		return
 	}
+}
+
+// again goes to the current match again if the rest of a call's arguments have
+// loaded since, which may have more matches before it.
+func (f *Find) again(m *findMatches) {
+	at := f.at.Peek()
+	was, is := f.current, f.texts[at.findKey]
+	if at.in != FindArgument && at.in != FindDetails || is.src == was.src || m.index(findAt{findKey: at.findKey}) < 0 {
+		return
+	}
+	query := strings.Map(unicode.ToLower, m.query)
+	row, n := lineOfMatch(was.low, query, at.n)
+	line := strings.TrimRight(strings.Split(was.low, "\n")[row], ".…") // The hub had cut it.
+	before := 0
+	for _, now := range strings.Split(is.low, "\n") {
+		k := strings.Count(now, query)
+		if n < k && strings.HasPrefix(now, line) {
+			at.n = before + n
+			break
+		}
+		before += k
+	}
+	at.rev++
+	f.current = is
+	f.at.Set(at)
+}
+
+// lineOfMatch returns the line of low that match n is in, and which of the line
+// it is.
+func lineOfMatch(low, query string, n int) (row, of int) {
+	for i, line := range strings.Split(low, "\n") {
+		k := strings.Count(line, query)
+		if n < k {
+			return i, n
+		}
+		n -= k
+	}
+	return 0, 0
 }
 
 func (f *Find) collapse() {
@@ -401,30 +442,27 @@ func (f *Find) excerpt(of, in string) (line string, n, end int) {
 	if m == nil || at.of != of || at.in != in || f.query != m.query || m.index(at) < 0 {
 		return "", 0, 0
 	}
-	t, n := f.texts[findKey{of, in}], at.n
+	t := f.texts[findKey{of, in}]
 	query := strings.Map(unicode.ToLower, m.query)
-	lines := strings.Split(t.plain, "\n")
-	for i, low := range strings.Split(t.low, "\n") {
-		if k := strings.Count(low, query); n >= k {
-			n -= k
-			end += utf8.RuneCountInString(low) + 1
-			continue
-		}
-		start := 0
-		for range n {
-			start += strings.Index(low[start:], query) + len(query)
-		}
-		start += strings.Index(low[start:], query)
-		// Lowercase letters may take more bytes, but are as many.
-		runes, first := []rune(lines[i]), utf8.RuneCountInString(low[:start])
-		end += first + utf8.RuneCountInString(query)
-		if first <= excerptBefore {
-			return lines[i], n, end
-		}
-		cut := string(runes[first-excerptBefore:])
-		return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query), end
+	row, n := lineOfMatch(t.low, query, at.n)
+	lines := strings.Split(t.low, "\n")
+	for _, before := range lines[:row] {
+		end += utf8.RuneCountInString(before) + 1
 	}
-	return "", 0, 0
+	low, start := lines[row], 0
+	for range n {
+		start += strings.Index(low[start:], query) + len(query)
+	}
+	start += strings.Index(low[start:], query)
+	// Lowercase letters may take more bytes, but are as many.
+	line = strings.Split(t.plain, "\n")[row]
+	runes, first := []rune(line), utf8.RuneCountInString(low[:start])
+	end += first + utf8.RuneCountInString(query)
+	if first <= excerptBefore {
+		return line, n, end
+	}
+	cut := string(runes[first-excerptBefore:])
+	return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query), end
 }
 
 func (f *Find) find(query string) *findMatches {

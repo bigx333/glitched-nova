@@ -594,6 +594,9 @@ func (c toolCall) label() string {
 	return strings.Join(parts, ", ")
 }
 
+// errorLines is how much of a call's error its row shows.
+const errorLines = 3
+
 // renderToolCall is one tool call of an open group: a status glyph, the title,
 // how it failed and how long it took, the argument in mono on a second line, and
 // why it failed. A tap shows all of it (toolSheet).
@@ -635,9 +638,9 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 					s.find.Mark(Label(Mono, call.detail, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true)), call.id, chat.FindArgument)
 				}
 				if call.err != "" {
-					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3)), call.id, chat.FindError)
+					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(errorLines)), call.id, chat.FindError)
 				}
-				renderFoundInCall(s, call.id, call.files)
+				renderFoundInCall(s, call.id, call.err, call.files)
 			})
 		})
 	})
