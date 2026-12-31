@@ -65,7 +65,7 @@ func (s *Server) sendOrKeepForAgent(ctx context.Context, m store.WaitingMessage)
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, waitingAnswerTimeout)
 	defer cancel()
-	err := s.prepareAwakeHost(sendCtx, hostID)
+	sendCtx, err := s.prepareAwakeHost(sendCtx, hostID)
 	if err == nil {
 		_, err = s.hosts.Connect(sendCtx, hostID)
 	}

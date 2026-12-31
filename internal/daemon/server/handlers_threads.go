@@ -2605,7 +2605,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			if agentThreadFromContext(ctx) != "" {
 				return s.messageOrKeep(ctx, hostID, req.CommandID, p)
 			}
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			p.CommandID = req.CommandID
@@ -2644,7 +2645,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p, true)
@@ -2657,7 +2659,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageRetry, p, true)
@@ -2707,7 +2710,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueNow, p)
