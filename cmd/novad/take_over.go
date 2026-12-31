@@ -72,14 +72,15 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 	}
 	claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, 0)
 	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		limit := oldNovadStopTimeout // Without its port, it is ending already.
 		if errors.Is(err, syscall.EADDRINUSE) {
+			limit = 0
 			var kept bool
 			if kept, err = keepOrStop(ctx, dataDir, listenAddr, token, tokenFile); kept || err != nil {
 				return nil, lock, err
 			}
 		}
-		// Without its port, it is ending already.
-		if claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, oldNovadStopTimeout); err != nil {
+		if claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, limit); err != nil {
 			err = fmt.Errorf("the old novad did not stop within %v, so no new one was started: %w", oldNovadStopTimeout, err)
 		}
 	}
@@ -153,7 +154,18 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	if err := p.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return false, fmt.Errorf("stop the old novad: %w", err)
 	}
+	// If it doesn't end, it still uses dataDir, and the caller finds that.
+	for deadline := time.Now().Add(oldNovadStopTimeout); running(p) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	return false, nil
+}
+
+// running reports whether p hasn't ended. One that has can stay in the list of
+// processes, without its arguments, if nothing collects it.
+func running(p *os.Process) bool {
+	args, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p.Pid))
+	return err == nil && len(args) > 0 && p.Signal(syscall.Signal(0)) == nil
 }
 
 // tokensReplaced reports whether a start after that of the running novad wrote

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"syscall"
 	"time"
 
@@ -65,27 +66,37 @@ func ClaimDataDir(ctx context.Context, dataDir, addr string, fallback bool, limi
 		}
 		break
 	}
-	tries := 1 + int(time.Until(deadline)/DefaultLockRetryInterval)
-	lock, err := AcquireLockWithRetry(dataDir, tries, DefaultLockRetryInterval)
+	// unseen waits for those whose lock doesn't keep this one waiting.
+	unseen := func() error {
+		for {
+			users, err := DataDirUsers(dataDir)
+			if err != nil || len(users) == 0 {
+				return err
+			}
+			if held, holder, _ := IsLockHeld(dataDir); held && holder != os.Getpid() {
+				return nil
+			}
+			if !again() {
+				return fmt.Errorf("%w: process %d uses it with a lock that isn't seen", ErrLockAlreadyHeld, users[0])
+			}
+		}
+	}
+	// Before the lock, as that writes to its file, and after it for good.
+	err := unseen()
+	var lock *InstanceLock
+	if err == nil {
+		tries := 1 + int(max(0, time.Until(deadline))/DefaultLockRetryInterval)
+		lock, err = AcquireLockWithRetry(dataDir, tries, DefaultLockRetryInterval)
+	}
+	if err == nil {
+		err = unseen()
+	}
 	if err != nil {
 		_ = ln.Close()
+		_ = lock.Unlock()
 		return nil, err
 	}
-	claim := &Claim{Listener: ln, Lock: lock}
-	for {
-		users, err := DataDirUsers(dataDir)
-		if err == nil && len(users) == 0 {
-			return claim, nil
-		}
-		if err == nil && again() {
-			continue
-		}
-		claim.Release()
-		if err == nil {
-			err = fmt.Errorf("%w: process %d uses it with a lock that isn't seen", ErrLockAlreadyHeld, users[0])
-		}
-		return nil, err
-	}
+	return &Claim{Listener: ln, Lock: lock}, nil
 }
 
 // Release gives up both. It can be called more than once.

@@ -61,7 +61,8 @@ func DataDirUsers(dataDir string) ([]int, error) {
 			}
 			// It gives up its lock last, after its database.
 			target, _ := os.Readlink(name)
-			return filepath.Base(strings.TrimSuffix(target, " (deleted)")) == LockFileName &&
+			target = strings.TrimSuffix(target, " (deleted)")
+			return filepath.Base(target) == LockFileName && filepath.Base(filepath.Dir(target)) == filepath.Base(dir) &&
 				(lock == nil || !os.SameFile(file, lock)) && startedFor(proc, dir)
 		}) {
 			pids = append(pids, pid)

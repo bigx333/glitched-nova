@@ -28,6 +28,7 @@ func listensOn(pid int, addr string) bool {
 	// Read last, so that one that was closed meanwhile doesn't count.
 	return slices.ContainsFunc(listeningSockets(want.AddrPort()), func(s string) bool { return slices.Contains(has, s) })
 }
+
 // listeningSockets returns "socket:[inode]" of those in the way of addr.
 func listeningSockets(addr netip.AddrPort) (sockets []string) {
 	want := addr.Addr().Unmap()
@@ -62,4 +63,3 @@ func procAddr(s string) (ip netip.Addr, port uint16, ok bool) {
 	ip, ok = netip.AddrFromSlice(raw)
 	return ip.Unmap(), uint16(n), ok
 }
-

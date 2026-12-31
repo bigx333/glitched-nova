@@ -215,9 +215,6 @@ func TestStartThatFailsChangesNothingInTheDataFolder(t *testing.T) {
 	if left, _ := os.ReadDir(home.Dir); len(left) > 0 {
 		t.Errorf("with ~, it made %v", left)
 	}
-	if err := os.WriteFile(filepath.Join(n.dir, lifecycle.LockFileName), []byte(before[lifecycle.LockFileName]), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	same("a start with another port")
 	if err := n.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)

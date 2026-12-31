@@ -64,7 +64,7 @@ func actAsNovad(as string) {
 	}
 	if strings.HasSuffix(as, "~") || strings.HasSuffix(as, "^") {
 		file := filepath.Join(locked, lifecycle.LockFileName)
-		err := os.Rename(file, file+".old")
+		err := os.Remove(file)
 		if err == nil && strings.HasSuffix(as, "~") {
 			_, err = syscall.Open(filepath.Join(locked, "nova.sqlite"), syscall.O_CREAT|syscall.O_RDWR, 0o600)
 		}
