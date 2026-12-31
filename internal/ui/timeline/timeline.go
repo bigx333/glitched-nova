@@ -44,8 +44,9 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
-	KindPlan // Items has the ID of the call that handed it in
-	KindCount // how many there are
+	KindPlan    // Items has the ID of the call that handed it in
+	KindAnswers // of the user to questions of the agent
+	KindCount   // how many there are
 )
 
 // Entry is one row of a chat.
@@ -185,6 +186,12 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				flushCluster()
 				flushImages()
 				entries = append(entries, Entry{Key: "plan-" + it.ID, Kind: KindPlan, MessageIdx: -1, Items: []protocol.TurnItem{{ID: it.ID}}})
+				continue
+			}
+			if _, ok := it.AskedCall(); ok {
+				flushCluster()
+				flushImages()
+				entries = append(entries, Entry{Key: "answers-" + it.ID, Kind: KindAnswers, MessageIdx: -1, Items: []protocol.TurnItem{it}})
 				continue
 			}
 			if len(parsedVisuals) > 0 {

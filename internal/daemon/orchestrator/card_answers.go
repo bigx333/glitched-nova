@@ -176,6 +176,7 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 			break
 		}
 		if out.Collected, err = e.store.CollectAnswer(ctx, req.ID, runID); out.Collected {
+			e.showAnswer(ctx, req)
 			e.awaitRunConfirmation(req.ThreadID, runID)
 		}
 	case p.Release:
@@ -533,34 +534,12 @@ func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.R
 		lines = append(lines, "Decision:")
 	}
 
-	resolveOptionLabels := func(q protocol.ClarifyQuestion, vals []string) []string {
-		labelByID := make(map[string]string, len(q.Options))
-		for _, opt := range q.Options {
-			if id := strings.TrimSpace(opt.ID); id != "" && strings.TrimSpace(opt.Label) != "" {
-				labelByID[id] = strings.TrimSpace(opt.Label)
-			}
-		}
-		var out []string
-		for _, raw := range vals {
-			v := strings.TrimSpace(raw)
-			if v == "" {
-				continue
-			}
-			if lbl, ok := labelByID[v]; ok {
-				out = append(out, lbl)
-			} else {
-				out = append(out, v)
-			}
-		}
-		return out
-	}
-
 	consumed := make(map[string]bool, len(req.Questions))
 	answeredCount := 0
 	for _, q := range req.Questions {
 		vals := res.Answers[q.ID]
 		consumed[q.ID] = true
-		labels := resolveOptionLabels(q, vals)
+		labels := q.Labels(vals)
 		if len(labels) == 0 {
 			continue
 		}

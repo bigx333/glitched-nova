@@ -86,7 +86,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan, timeline.KindAnswers:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent
@@ -423,6 +423,8 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 		renderMobileNotificationCard(st, s, p, key, e.Items[0])
 	case timeline.KindPlan:
 		renderPlanCard(st, s, threadID, key, key)
+	case timeline.KindAnswers:
+		renderAnswersCard(key, e.Items[0])
 	case timeline.KindVisualError:
 		renderMobileVisualError(p, key, e.Visual.Title, e.Visual.ErrorText, nil)
 	case timeline.KindImageGallery:

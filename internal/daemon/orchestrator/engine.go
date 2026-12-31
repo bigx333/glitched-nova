@@ -6207,7 +6207,9 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
 	}
-	e.planAnswered(ctx, as, req, resolution) // The call may close once the agent has the answer.
+	// The call may close once the agent has the answer.
+	e.planAnswered(ctx, as, req, resolution)
+	e.questionAnswered(ctx, as, req, resolution)
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any

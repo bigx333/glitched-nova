@@ -49,6 +49,7 @@ const (
 	entrySetupProgress    = timeline.KindSetupProgress
 	entryReplyActions     = timeline.KindReplyActions
 	entryPlan             = timeline.KindPlan
+	entryAnswers          = timeline.KindAnswers
 )
 
 // chatViewState stores persistent per-thread timeline state using retained signals.
@@ -991,6 +992,8 @@ func renderTimelineRow(
 		}
 	case entryPlan:
 		renderPlanCard(st, ts, threadID, entry.Key, entry.Items[0].ID)
+	case entryAnswers:
+		renderAnswersCard(entry.Key, entry.Items[0])
 	case entryVisual:
 		renderVisualEntry(st, ts, threadID, entry)
 	case entryImageGallery:
