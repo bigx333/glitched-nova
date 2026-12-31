@@ -67,6 +67,15 @@ func TestFileEdits(t *testing.T) {
 		}
 		return nil
 	}
+	acpS := &acpSession{events: make(chan AgentEvent, 8), openItems: map[string]*acpOpenItem{}, serverRequests: map[string]*acpPendingRequest{}, req: SessionRequest{Cwd: dir}}
+	acpS.handleToolCallUpdate([]byte(`{"toolCallId":"c","kind":"edit","content":[{"type":"diff","path":"n.txt","newText":"x\n"}]}`), nil, true)
+	acpS.handleServerRequest([]byte("1"), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"c"}}`), nil)
+	var acp []FileEdit
+	for _, ev := range drainEvents(acpS.events) {
+		if ev.RuntimeRequest != nil {
+			acp = ev.RuntimeRequest.Edits
+		}
+	}
 	const approve = `{"id":1,"method":"item/fileChange/requestApproval","params":{"threadId":"own","turnId":"t","itemId":"i"}}`
 	for _, tc := range []struct {
 		name         string
@@ -74,11 +83,14 @@ func TestFileEdits(t *testing.T) {
 		status, note string
 		patch        string
 	}{
-		{"edit", claude("Edit", `{"file_path":"a.txt","old_string":"two","new_string":"2"}`), "modified", "", "@@ -1,4 +1,4 @@\n one\n-two\n+2\n three\n two\n"},
+		{"edit", claude("Edit", `{"file_path":"a.txt","old_string":"three","new_string":"3"}`), "modified", "", "@@ -1,4 +1,4 @@\n one\n two\n-three\n+3\n two\n"},
+		{"ambiguous edit", claude("Edit", `{"file_path":"a.txt","old_string":"two\n","new_string":""}`), "modified", "more than once", "@@ -1,1 +0,0 @@\n-two\n"},
+		{"too large", claude("Edit", `{"file_path":"a.txt","old_string":"two\n","new_string":"`+strings.Repeat("x", maxComparedFile/2)+`\n","replace_all":true}`), "modified", "too large", "@@ -1,1 +1,1 @@\n-two\n+" + strings.Repeat("x", maxComparedFile/2) + "\n"},
 		{"replace all", claude("Edit", `{"file_path":"a.txt","old_string":"two","new_string":"2","replace_all":true}`), "modified", "", "@@ -1,4 +1,4 @@\n one\n-two\n+2\n three\n-two\n+2\n"},
 		{"two edits", claude("MultiEdit", `{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"1"},{"old_string":"1\n","new_string":""}]}`), "modified", "", "@@ -1,4 +1,3 @@\n-one\n two\n three\n two\n"},
 		{"text that isn't there", claude("Edit", `{"file_path":"a.txt","old_string":"four","new_string":"4","replace_all":true}`), "modified", "everywhere", "@@ -1,1 +1,1 @@\n-four\n\\ No newline at end of file\n+4\n\\ No newline at end of file\n"},
-		{"write over a file", claude("Write", `{"file_path":"`+path+`","content":"one\ntwo\nthree\n"}`), "modified", "", "@@ -1,4 +1,3 @@\n one\n two\n three\n-two\n"},
+		{"write over a file", claude("Write", `{"file_path":"`+path+`","content":"one\r\ntwo\r\nthree\r\n"}`), "modified", "", "@@ -1,4 +1,3 @@\n one\n two\n three\n-two\n"},
+		{"write other line ends", claude("Write", `{"file_path":"a.txt","content":"one\ntwo\nthree\ntwo\n"}`), "modified", "CRLF to LF", ""},
 		{"write a new file", claude("Write", `{"file_path":"new.txt","content":"x\n"}`), "added", "", "@@ -0,0 +1,1 @@\n+x\n"},
 		{"write over what can't be shown", claude("Write", `{"file_path":"bin","content":"x\n"}`), "modified", "isn't text", "@@ -0,0 +1,1 @@\n+x\n"},
 		{"codex update", codex(`{"method":"item/started","params":{"threadId":"own","item":{"id":"i","type":"fileChange","changes":[{"path":"a.txt","kind":{"type":"update","move_path":null},"diff":"@@ -7,2 +7,2 @@\n seven\n-eight\n+8\n"}]}}}`, approve), "modified", "", "@@ -7,2 +7,2 @@\n seven\n-eight\n+8\n"},
@@ -87,6 +99,7 @@ func TestFileEdits(t *testing.T) {
 		{"older codex", codex(`{"id":1,"method":"applyPatchApproval","params":{"callId":"c","fileChanges":{"n":{"type":"delete","content":"x\n"}}}}`), "deleted", "", "@@ -1,1 +0,0 @@\n-x\n"},
 		{"acp part of a file", acpFileEdits(json.RawMessage(`[{"type":"content"},{"type":"diff","path":"a.txt","oldText":"three","newText":"3"}]`), dir), "modified", "", "@@ -1,4 +1,4 @@\n one\n two\n-three\n+3\n two\n"},
 		{"acp new file", acpFileEdits(json.RawMessage(`[{"type":"diff","path":"n.txt","oldText":null,"newText":"x\n"}]`), dir), "added", "", "@@ -0,0 +1,1 @@\n+x\n"},
+		{"acp diff of an earlier update", acp, "added", "", "@@ -0,0 +1,1 @@\n+x\n"},
 		{"acp place unknown", acpFileEdits(json.RawMessage(`[{"type":"diff","path":"a.txt","oldText":"two\n","newText":""}]`), dir), "modified", "more than once", "@@ -1,1 +0,0 @@\n-two\n"},
 	} {
 		if len(tc.got) != 1 {

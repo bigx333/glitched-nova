@@ -20,7 +20,7 @@ type FileEdit struct {
 	OldPath string // Set if the file moves.
 	Status  string // As protocol.DiffFile has it.
 	Spans   []textdiff.Span
-	// Note tells the user what the lines don't say.
+	// Note tells the user what the lines leave out.
 	Note string
 }
 
@@ -53,7 +53,19 @@ func readForCompare(path string) (text string, missing bool, why string) {
 	case !utf8.Valid(raw) || strings.ContainsRune(string(raw), 0):
 		return "", false, "isn't text"
 	}
-	return unixLines(string(raw)), false, ""
+	return string(raw), false, ""
+}
+
+// newLineEnds says that a file gets other line ends, which the comparison ignores.
+func newLineEnds(was, now string) string {
+	switch crlf := strings.Contains(was, "\r\n"); {
+	case !strings.Contains(was, "\n") || !strings.Contains(now, "\n") || crlf == strings.Contains(now, "\r\n"):
+		return ""
+	case crlf:
+		return "This also changes the line ends of the whole file from CRLF to LF."
+	default:
+		return "This also changes the line ends of the file from LF to CRLF."
+	}
 }
 
 // unixLines has the line ends that Claude compares with.
@@ -87,7 +99,7 @@ func claudeFileEdits(tool string, input map[string]any, cwd string) []FileEdit {
 		e := FileEdit{Path: asString(input["notebook_path"]), Status: "modified", Note: "This is the new text of a cell. The one it replaces isn't shown."}
 		switch asString(input["edit_mode"]) {
 		case "insert":
-			e.Note = "This is a new cell."
+			e.Note = "This is a new cell. Its place isn't shown."
 		case "delete":
 			e.Note = "This deletes a cell, which isn't shown."
 		default:
@@ -121,19 +133,27 @@ func claudeFileEdits(tool string, input map[string]any, cwd string) []FileEdit {
 	if tool == "Write" {
 		if why != "" {
 			e.Note = replacesUnseen(why)
+		} else {
+			e.Note = newLineEnds(was, asString(input["content"]))
 		}
-		e.Spans = []textdiff.Span{{OldLine: 1, NewLine: 1, Old: was, New: unixLines(asString(input["content"]))}}
+		e.Spans = []textdiff.Span{{OldLine: 1, NewLine: 1, Old: unixLines(was), New: unixLines(asString(input["content"]))}}
 		return []FileEdit{e}
 	}
 
+	was = unixLines(was)
 	now := was
 	for _, r := range replaces {
+		found := strings.Count(now, r.old)
 		switch {
 		case why != "":
 		case r.old == "" && now == "":
 			now = r.new
-		case r.old == "" || !strings.Contains(now, r.old):
+		case r.old == "" || found == 0:
 			why = "doesn't have the text to replace"
+		case found > 1 && !r.all:
+			why = "has the text to replace more than once"
+		case len(now)+found*(len(r.new)-len(r.old)) > maxComparedFile:
+			why = "becomes too large"
 		case r.all:
 			now = strings.ReplaceAll(now, r.old, r.new)
 		default:
@@ -267,7 +287,7 @@ func acpFileEdits(content json.RawMessage, cwd string) []FileEdit {
 		}
 		was, missing, why := readForCompare(file)
 		e := FileEdit{Path: c.Path, Status: "modified"}
-		span := textdiff.Span{OldLine: 1, NewLine: 1, Old: was, New: unixLines(c.NewText)}
+		span := textdiff.Span{OldLine: 1, NewLine: 1, Old: unixLines(was), New: unixLines(c.NewText)}
 		switch {
 		case missing:
 			e.Status = "added"
@@ -277,8 +297,9 @@ func acpFileEdits(content json.RawMessage, cwd string) []FileEdit {
 		case c.OldText == nil && why != "":
 			e.Note = replacesUnseen(why)
 		case c.OldText == nil:
+			e.Note = newLineEnds(was, c.NewText)
 		default:
-			old := unixLines(*c.OldText)
+			old, was := unixLines(*c.OldText), unixLines(was)
 			if why == "" && strings.Count(was, old) != 1 {
 				why = "doesn't have the text to replace, or has it more than once"
 			}

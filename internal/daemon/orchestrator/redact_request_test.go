@@ -27,8 +27,8 @@ func TestRequestedFiles(t *testing.T) {
 		{Path: "same", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n", New: "a\n"}}},
 		{Path: "long", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: long}}},
 		{Path: "after", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "x\n"}}},
-	}, map[string]string{"KEY": key})
-	if f := got[0]; f.Patch != "@@ -1,2 +1,2 @@\n-a\n+b\n [KEY]\n" || !strings.Contains(f.Note, "Secrets are hidden") {
+	}, map[string]string{"KEY": strings.ReplaceAll(key, "\n", "\r\n")})
+	if f := got[0]; f.Patch != "@@ -1,2 +1,2 @@\n-a\n+b\n [KEY]\n" || !f.Partial || !strings.Contains(f.Note, "Secrets are hidden") {
 		t.Errorf("with a secret: %+v", f)
 	}
 	if f := got[1]; f.Patch != "" || f.Note == "" {

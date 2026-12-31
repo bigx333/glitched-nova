@@ -14,7 +14,7 @@ import (
 func TestMobilePermissionCardShowsTheChange(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "th-1", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Write", ToolName: "Write", TargetPath: "/srv/a.txt",
-		Files: []protocol.RequestedFile{{Note: "This replaces the whole file.", DiffFile: protocol.DiffFile{Path: "/srv/a.txt", Status: "modified", Patch: "@@ -0,0 +1,20 @@\n" + strings.Repeat("+a line of text\n", 20), Additions: 20}}}}}
+		Files: []protocol.RequestedFile{{Note: "This replaces the whole file.", Partial: true, DiffFile: protocol.DiffFile{Path: "/srv/a.txt", Status: "modified", Patch: "@@ -0,0 +1,20 @@\n" + strings.Repeat("+a line of text\n", 20), Additions: 20}}}}}
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(t, st, sh)
@@ -34,14 +34,14 @@ func TestMobilePermissionCardShowsTheChange(t *testing.T) {
 		}
 	}
 	shot("phone-short.png")
-	for _, text := range []string{"/srv/a.txt", "+20", "This replaces the whole file.", "Not shown yet: 12 lines."} {
+	for _, text := range []string{"/srv/a.txt", "+20", "Not shown yet: 12 lines. This replaces the whole file."} {
 		if !tt.HasText(text) {
 			t.Errorf("no %q; texts=%q", text, tt.Texts())
 		}
 	}
 	tapByLabel(t, tt, "Show all")
 	shot("phone-all.png")
-	if tt.HasText("Not shown yet: 12 lines.") {
-		t.Error("all shows, and yet the card says that some is missing")
+	if !tt.HasText("This replaces the whole file.") {
+		t.Error("the card no longer says that the old text is missing")
 	}
 }

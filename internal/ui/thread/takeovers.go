@@ -909,7 +909,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 
 		all, noticeHeight := ts.allFiles(req.Key()), float32(0)
 		if cut, _ := panes.RequestedFilesCut(req.Files, panes.RequestedLines, false); cut != "" {
-			noticeHeight = 36
+			noticeHeight = 36 + float32(len(cut)/90)*18 // more lines for a note
 		}
 		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), noticeHeight, func() {
 			if req.Description != "" {

@@ -735,8 +735,9 @@ type RuntimeRequest struct {
 // hunks. It was cut if Truncated, while Additions and Deletions count the whole.
 type RequestedFile struct {
 	DiffFile
-	// Note says what the patch doesn't.
 	Note string `json:"note,omitempty"`
+	// Partial says that the patch leaves something out, which Note tells.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // CountedRequestID reports whether an agent counted up to id, as Codex and ACP

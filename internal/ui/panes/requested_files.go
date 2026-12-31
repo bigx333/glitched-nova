@@ -35,6 +35,12 @@ func RenderRequestedFiles(key string, files []protocol.RequestedFile, all func()
 	ui.Dynamic(func() {
 		_ = theme.Current() // Its colors go into the diffs.
 		shown, _, _ := shownRequestedFiles(files, look.Lines, all())
+		partial := 0
+		for _, f := range files {
+			if f.Partial {
+				partial++
+			}
+		}
 		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
 			for i, f := range shown {
 				ui.Column().Key(fmt.Sprintf("%s-file-%d", key, i)).
@@ -48,7 +54,7 @@ func RenderRequestedFiles(key string, files []protocol.RequestedFile, all func()
 								theme.Tabular(look.Path(fmt.Sprintf("-%d", f.Deletions), p.DiffDel)).Style(style.SingleLine(true), style.NoShrink(true))
 							}
 						})
-						if f.Note != "" {
+						if f.Note != "" && !(f.Partial && partial == 1) { // One alone is next to the buttons.
 							ui.Box().Style(style.Width(style.Fill), style.Padding(0, theme.Space12, theme.Space8, theme.Space12)).Children(func() {
 								look.Note(f.Note, p.TextSecondary)
 							})
@@ -89,14 +95,15 @@ func requestedDiff(f protocol.RequestedFile, fontSize float32) *editor.DiffState
 	return d
 }
 
-// RequestedFilesCut says what the card leaves out of files, or "" if it shows all.
-// room is how many lines it shows at first, more whether it can show more.
+// RequestedFilesCut says, for the place next to the buttons, what the card leaves
+// out of files, or "" if it shows all. room is how many lines it shows at first,
+// more whether it can show more.
 func RequestedFilesCut(files []protocol.RequestedFile, room int, all bool) (notice string, more bool) {
 	shown, lines, cut := shownRequestedFiles(files, room, all)
 	var parts []string
 	switch {
 	case cut && all:
-		return "This change is too long to show here whole. Its end is missing.", false
+		notice = "This change is too long to show here whole. Its end is missing."
 	case cut:
 		parts = append(parts, fmt.Sprintf("more than %d lines", lines))
 	case lines == 1:
@@ -110,10 +117,23 @@ func RequestedFilesCut(files []protocol.RequestedFile, room int, all bool) (noti
 	case n > 1:
 		parts = append(parts, fmt.Sprintf("%d files", n))
 	}
-	if len(parts) == 0 {
-		return "", false
+	if len(parts) > 0 {
+		notice, more = "Not shown yet: "+strings.Join(parts, " and ")+".", true
 	}
-	return "Not shown yet: " + strings.Join(parts, " and ") + ".", true
+	var notes []string
+	for _, f := range files {
+		if f.Partial {
+			notes = append(notes, f.Note)
+		}
+	}
+	switch len(notes) {
+	case 0:
+	case 1:
+		notice += " " + notes[0]
+	default:
+		notice += fmt.Sprintf(" The lines of %d files don't show everything. Their notes say what is missing.", len(notes))
+	}
+	return strings.TrimSpace(notice), more
 }
 
 // shownRequestedFiles returns what the card shows of files, and how many lines of

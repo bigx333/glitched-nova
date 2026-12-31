@@ -16,6 +16,11 @@ const maxRequestedPatch = 256 << 10
 // requestedFiles compares the files of a permission request for its card, without
 // the secrets in vals.
 func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protocol.RequestedFile {
+	// The texts of the edits have LF line ends, whatever the secrets have.
+	forms := make(map[string]string, len(vals))
+	for name, v := range vals {
+		forms[name] = strings.ReplaceAll(v, "\r\n", "\n")
+	}
 	var out []protocol.RequestedFile
 	room := maxRequestedPatch
 	for _, e := range edits {
@@ -23,12 +28,12 @@ func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protoco
 		spans := make([]textdiff.Span, 0, len(e.Spans))
 		for _, s := range e.Spans {
 			// Before the comparison, which breaks a secret of several lines up.
-			old, new := secrets.Redact(s.Old, vals), secrets.Redact(s.New, vals)
+			old, new := secrets.Redact(s.Old, forms), secrets.Redact(s.New, forms)
 			hidden = hidden || old != s.Old || new != s.New
 			s.Old, s.New = old, new
 			spans = append(spans, s)
 		}
-		f := protocol.RequestedFile{DiffFile: protocol.DiffFile{Path: e.Path, OldPath: e.OldPath, Status: e.Status}, Note: e.Note}
+		f := protocol.RequestedFile{DiffFile: protocol.DiffFile{Path: e.Path, OldPath: e.OldPath, Status: e.Status}, Note: e.Note, Partial: hidden || e.Note != ""}
 		f.Patch, f.Additions, f.Deletions = textdiff.Hunks(spans)
 		if hidden {
 			f.Note = strings.TrimSpace(f.Note + " Secrets are hidden by their names, so a change of a secret itself may not show.")
