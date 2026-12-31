@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -244,11 +243,24 @@ func (s *AppState) SaveWorktreeFolder(folder string, done func(error)) {
 // SaveSandboxDefaultSize saves only this provider's entry. Another app may
 // have changed the others since the last refresh.
 func (s *AppState) SaveSandboxDefaultSize(provider protocol.SandboxProviderID, size string, done func(error)) {
+	s.SavePreferencesPatch(map[string]any{
+		"sandboxDefaultSizes": map[protocol.SandboxProviderID]string{provider: size},
+	}, done)
+}
+
+// SavePreferencesPatch sends only the edited fields and applies them once
+// the hub accepts them. Ordinary saves must omit fields saved this way.
+func (s *AppState) SavePreferencesPatch(fields map[string]any, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
 	}
 	save := s.newPrefsSave(protocol.AppPreferences{}, done)
-	save.sizes = map[protocol.SandboxProviderID]string{provider: size}
+	patch, err := json.Marshal(fields)
+	if err != nil {
+		s.preferencesSaved(save, err)
+		return
+	}
+	save.patch, save.known = patch, s.hubPrefs
 	s.save(save)
 }
 
@@ -268,8 +280,9 @@ func (s *AppState) save(save *prefsSave) {
 // there nor says anything.
 type prefsSave struct {
 	prefs  protocol.AppPreferences
-	folder *string                               // the worktree folder, saved instead of prefs
-	sizes  map[protocol.SandboxProviderID]string // just the provider being changed
+	folder *string // the worktree folder, saved instead of prefs
+	patch  json.RawMessage
+	known  *protocol.AppPreferences // the hub's preferences when the patch was queued
 	hub    Backend
 	epoch  uint64
 	done   []func(error)
@@ -291,12 +304,8 @@ func (s *AppState) savePreferencesNow(save *prefsSave) error {
 	if save.folder != nil {
 		return save.hub.SetWorktreeFolder(ctx, *save.folder)
 	}
-	if save.sizes != nil {
-		patch, err := json.Marshal(map[string]any{"sandboxDefaultSizes": save.sizes})
-		if err != nil {
-			return err
-		}
-		return save.hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	if save.patch != nil {
+		return save.hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: save.patch}, nil)
 	}
 	_, err := save.hub.UpdateSettings(ctx, save.prefs)
 	return err
@@ -307,13 +316,18 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		return
 	}
 	switch {
-	case err == nil && save.sizes != nil:
+	case err == nil && save.patch != nil:
+		// A refresh during the save may already include a later edit from
+		// another window. Ask again instead of replaying our patch over it.
+		if s.hubPrefs != save.known {
+			s.refreshPreferences()
+			break
+		}
+		// Merge just the accepted fields, as the hub does in UpdatePreferences.
 		for _, prefs := range []*protocol.AppPreferences{&s.Preferences, s.hubPrefs} {
-			if prefs != nil {
-				if prefs.SandboxDefaultSizes == nil {
-					prefs.SandboxDefaultSizes = make(map[protocol.SandboxProviderID]string)
-				}
-				maps.Copy(prefs.SandboxDefaultSizes, save.sizes)
+			if prefs != nil && json.Unmarshal(save.patch, prefs) != nil {
+				s.refreshPreferences()
+				break
 			}
 		}
 		s.Touch(DomainData)
@@ -349,11 +363,11 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 }
 
 // enqueueSave has preferences replace those that still wait for the same hub.
-// Folder and size changes keep their turns, each with its own answer.
+// Folder changes and patches keep their turns, each with its own answer.
 func (s *AppState) enqueueSave(save *prefsSave) {
 	s.prefsSaveMu.Lock()
 	i := slices.IndexFunc(s.pendingPrefs, func(was *prefsSave) bool {
-		return was.epoch == save.epoch && was.folder == nil && save.folder == nil && was.sizes == nil && save.sizes == nil
+		return was.epoch == save.epoch && was.folder == nil && save.folder == nil && was.patch == nil && save.patch == nil
 	})
 	if i >= 0 {
 		save.done = append(s.pendingPrefs[i].done, save.done...)

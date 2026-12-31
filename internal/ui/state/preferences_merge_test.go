@@ -139,6 +139,64 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 	}
 }
 
+// Another window changes the same provider after the hub accepted our save,
+// but before the answer reaches this window.
+func TestLateSandboxSizeSaveKeepsNewerPreferences(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 1)}
+	st, _, answers := slowAutomations(hub)
+	const boat = protocol.SandboxProviderBoat
+	read := func(size string) {
+		t.Helper()
+		prefs := protocol.AppPreferences{SandboxDefaultSizes: map[protocol.SandboxProviderID]string{boat: size}}
+		if !st.ApplyHubPreferences(prefs, st.PreferencesSeq()) {
+			t.Fatal("hub update was not applied")
+		}
+	}
+	read("small")
+	st.SaveSandboxDefaultSize(boat, "large", nil)
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+	read("xlarge")
+	hub.answer <- nil
+	(<-answers)()
+	if shown, known := st.Preferences.SandboxDefaultSizes[boat], st.hubPrefs.SandboxDefaultSizes[boat]; shown != "xlarge" || known != "xlarge" || hub.reads != 1 {
+		t.Fatalf("late reply left size %q on screen, %q in cache and requested %d refreshes", shown, known, hub.reads)
+	}
+	read("small")
+	if got := st.Preferences.SandboxDefaultSizes[boat]; got != "small" {
+		t.Fatalf("size after refresh = %q", got)
+	}
+}
+
+func TestPreferencesPatchAppliesOnlyAcceptedFields(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 1)}
+	st, _, answers := slowAutomations(hub)
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Ada", IssuePrefix: "OLD"}, 0)
+	st.Preferences.CaptainPrompt = "unsaved"
+	check := func(name, prefix string) {
+		t.Helper()
+		if st.Preferences.UserName != name || st.hubPrefs.UserName != name || st.Preferences.IssuePrefix != prefix || st.hubPrefs.IssuePrefix != prefix {
+			t.Fatalf("shown %q/%q, known %q/%q", st.Preferences.UserName, st.Preferences.IssuePrefix, st.hubPrefs.UserName, st.hubPrefs.IssuePrefix)
+		}
+		if st.Preferences.CaptainPrompt != "unsaved" || st.hubPrefs.CaptainPrompt != "" || hub.reads != 0 {
+			t.Fatal("patch changed an unrelated preference or requested an unnecessary refresh")
+		}
+	}
+	for _, reply := range []error{errors.New("refused"), nil} {
+		st.SavePreferencesPatch(map[string]any{"userName": "Grace", "issuePrefix": "NEW"}, nil)
+		hub.wantAsked(t, protocol.MethodSettingsUpdate)
+		if got := <-hub.patches; got != `{"issuePrefix":"NEW","userName":"Grace"}` {
+			t.Fatalf("sent %s", got)
+		}
+		check("Ada", "OLD")
+		hub.answer <- reply
+		(<-answers)()
+		if reply != nil {
+			check("Ada", "OLD")
+		}
+	}
+	check("Grace", "NEW")
+}
+
 type sizeHub struct {
 	heldPrefsHub
 }
