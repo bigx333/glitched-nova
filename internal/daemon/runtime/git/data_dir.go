@@ -287,6 +287,25 @@ func (r *Runner) refuseStagedDataDir(ctx context.Context, top, rel string, env m
 	return nil
 }
 
+// copyIndex copies an index, if there is one.
+func copyIndex(index, own string) error {
+	was, err := os.Stat(index)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(index)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(own, data, was.Mode().Perm()); err != nil {
+		return err
+	}
+	// git takes files that are older than the index for unchanged.
+	return os.Chtimes(own, was.ModTime(), was.ModTime())
+}
+
 // withIndex runs do on a copy of the index of the checkout dir, which env names,
 // and makes that the index, also if do fails. No other git command can change
 // the index meanwhile, so what do has checked stays so.
@@ -306,19 +325,7 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 	defer os.Remove(index + ".lock")
 	own := index + ".nova-" + uuid.NewString()
 	defer os.Remove(own)
-	if was, err := os.Stat(index); err == nil {
-		data, err := os.ReadFile(index)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(own, data, was.Mode().Perm()); err != nil {
-			return err
-		}
-		// git takes files that are older than the index for unchanged.
-		if err := os.Chtimes(own, was.ModTime(), was.ModTime()); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := copyIndex(index, own); err != nil {
 		return err
 	}
 	done := do(map[string]string{"GIT_INDEX_FILE": own})

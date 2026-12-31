@@ -640,21 +640,33 @@ func folderIn(top, dir string) string {
 func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTotalBytes int) (protocol.DiffFile, bool) {
 	absPath := filepath.Join(topLevel, filepath.FromSlash(relPath))
 	fi, err := os.Lstat(absPath)
-	if err != nil || !fi.Mode().IsRegular() {
+	link := err == nil && fi.Mode()&os.ModeSymlink != 0
+	if err != nil || !fi.Mode().IsRegular() && !link {
 		return protocol.DiffFile{}, false
 	}
 
-	f, err := os.Open(absPath)
-	if err != nil {
-		return protocol.DiffFile{}, false
+	var src io.Reader
+	mode := "100644"
+	if link { // Git keeps where it leads, not what is there.
+		target, err := os.Readlink(absPath)
+		if err != nil {
+			return protocol.DiffFile{}, false
+		}
+		src, mode = strings.NewReader(target), "120000"
+	} else {
+		f, err := os.Open(absPath)
+		if err != nil {
+			return protocol.DiffFile{}, false
+		}
+		defer f.Close()
+		src = f
 	}
-	defer f.Close()
 
 	readCap := int64(maxFileBytes)
 	if readCap <= 0 {
 		readCap = MaxDiffFileBytes
 	}
-	data, err := io.ReadAll(io.LimitReader(f, readCap+1))
+	data, err := io.ReadAll(io.LimitReader(src, readCap+1))
 	if err != nil {
 		return protocol.DiffFile{}, false
 	}
@@ -674,11 +686,11 @@ func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTot
 	if bytes.IndexByte(data, 0) >= 0 {
 		df.Binary = true
 		rawPatch = fmt.Sprintf(
-			"diff --git a/%s b/%s\nnew file mode 100644\nBinary files /dev/null and b/%s differ\n",
-			relPath, relPath, relPath,
+			"diff --git a/%s b/%s\nnew file mode %s\nBinary files /dev/null and b/%s differ\n",
+			relPath, relPath, mode, relPath,
 		)
 	} else if len(data) == 0 {
-		rawPatch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n", relPath, relPath)
+		rawPatch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode %s\n", relPath, relPath, mode)
 	} else {
 		text := string(data)
 		hasTrailingNewline := strings.HasSuffix(text, "\n")
@@ -687,8 +699,8 @@ func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTot
 		df.Additions = len(lines)
 
 		var b strings.Builder
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
-			relPath, relPath, relPath, len(lines))
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode %s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
+			relPath, relPath, mode, relPath, len(lines))
 		for _, line := range lines {
 			b.WriteByte('+')
 			b.WriteString(line)
@@ -831,16 +843,16 @@ func parseUnifiedDiff(patch string, maxTotalBytes, maxFileBytes int) ([]protocol
 				}
 			case strings.HasPrefix(line, "rename from "):
 				df.Status = "renamed"
-				df.OldPath = strings.TrimPrefix(line, "rename from ")
+				df.OldPath = unquoteName(strings.TrimPrefix(line, "rename from "))
 			case strings.HasPrefix(line, "rename to "):
 				df.Status = "renamed"
-				df.Path = strings.TrimPrefix(line, "rename to ")
+				df.Path = unquoteName(strings.TrimPrefix(line, "rename to "))
 			case strings.HasPrefix(line, "copy from "):
 				df.Status = "copied"
-				df.OldPath = strings.TrimPrefix(line, "copy from ")
+				df.OldPath = unquoteName(strings.TrimPrefix(line, "copy from "))
 			case strings.HasPrefix(line, "copy to "):
 				df.Status = "copied"
-				df.Path = strings.TrimPrefix(line, "copy to ")
+				df.Path = unquoteName(strings.TrimPrefix(line, "copy to "))
 			case strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch":
 				df.Binary = true
 			case strings.HasPrefix(line, "+") && (inHunk || !strings.HasPrefix(line, "+++ ")):
@@ -877,7 +889,22 @@ func parseUnifiedDiff(patch string, maxTotalBytes, maxFileBytes int) ([]protocol
 	return files, stat
 }
 
+// unquoteName reads a name that git quotes, as one with a tab in it.
+func unquoteName(name string) string {
+	if plain, err := strconv.Unquote(name); err == nil && strings.HasPrefix(name, `"`) {
+		return plain
+	}
+	return name
+}
+
 func splitDiffGitHeader(rest string) (string, string) {
+	// Unless a file is renamed, which other lines say, both halves have its name.
+	if half := len(rest) / 2; len(rest)%2 == 1 && rest[half] == ' ' {
+		a, b := unquoteName(rest[:half]), unquoteName(rest[half+1:])
+		if name, ok := strings.CutPrefix(a, "a/"); ok && b == "b/"+name {
+			return name, name
+		}
+	}
 	// Deterministic prefix guarantees "a/<old> b/<new>".
 	idx := strings.Index(rest, " b/")
 	if idx < 0 {

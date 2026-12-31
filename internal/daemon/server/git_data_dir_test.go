@@ -76,14 +76,15 @@ func TestServer_GitLeavesDataDirAlone(t *testing.T) {
 	// git would look up from the private folder and find the checkout.
 	private := filepath.Join(repo, "data", "secrets")
 	for method, params := range map[string]any{
-		protocol.MethodGitStatus:   protocol.GitStatusParams{WorktreePath: private},
-		protocol.MethodGitBranches: protocol.GitStatusParams{WorktreePath: private},
-		protocol.MethodGitDiff:     protocol.GitDiffParams{WorktreePath: private},
-		protocol.MethodGitCheckout: protocol.GitCheckoutParams{WorktreePath: private, Branch: "other", Create: true},
-		protocol.MethodGitCommit:   protocol.GitCommitParams{WorktreePath: private, Message: "secrets"},
-		protocol.MethodGitLog:      protocol.GitLogParams{WorktreePath: private},
-		protocol.MethodGitPush:     protocol.GitPushParams{WorktreePath: private},
-		protocol.MethodGitRevert:   protocol.GitRevertParams{WorktreePath: private, Path: secret, PatchSHA: git.PatchDigest(patch)},
+		protocol.MethodGitStatus:      protocol.GitStatusParams{WorktreePath: private},
+		protocol.MethodGitBranches:    protocol.GitStatusParams{WorktreePath: private},
+		protocol.MethodGitDiff:        protocol.GitDiffParams{WorktreePath: private},
+		protocol.MethodGitCheckout:    protocol.GitCheckoutParams{WorktreePath: private, Branch: "other", Create: true},
+		protocol.MethodGitCommit:      protocol.GitCommitParams{WorktreePath: private, Message: "secrets"},
+		protocol.MethodGitCommitFiles: protocol.GitCommitParams{WorktreePath: private, Message: "secrets", Paths: []string{secret}},
+		protocol.MethodGitLog:         protocol.GitLogParams{WorktreePath: private},
+		protocol.MethodGitPush:        protocol.GitPushParams{WorktreePath: private},
+		protocol.MethodGitRevert:      protocol.GitRevertParams{WorktreePath: private, Path: secret, PatchSHA: git.PatchDigest(patch)},
 	} {
 		wantForbidden(t, method+" in a private folder", cli.Call(ctx, method, params, nil))
 	}
@@ -121,6 +122,13 @@ func TestServer_GitLeavesDataDirAlone(t *testing.T) {
 	wantForbidden(t, "git.revert", cli.Call(ctx, protocol.MethodGitRevert, protocol.GitRevertParams{WorktreePath: repo, Path: secret, PatchSHA: git.PatchDigest(patch)}, nil))
 	if got, err := os.ReadFile(filepath.Join(repo, secret)); err != nil || string(got) != "KEY=x\n" {
 		t.Errorf("the secret is %q, %v after the revert", got, err)
+	}
+	// Without files it isn't a commit of all.
+	if err := cli.Call(ctx, protocol.MethodGitCommitFiles, protocol.GitCommitParams{WorktreePath: repo, Message: "none"}, nil); err == nil {
+		t.Error("git.commitFiles without files committed")
+	}
+	if err := cli.Call(ctx, protocol.MethodGitCommitFiles, protocol.GitCommitParams{WorktreePath: repo, Message: "secret", Paths: []string{secret}}, nil); err == nil {
+		t.Error("git.commitFiles committed a file of the data folder")
 	}
 	if _, err := cli.GitCommit(ctx, protocol.GitCommitParams{WorktreePath: repo, Message: "all"}); err != nil {
 		t.Fatal(err)

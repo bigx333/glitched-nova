@@ -94,7 +94,7 @@ func (r *Runner) signingArgs(ctx context.Context, dir string) (settings []string
 		key = own("user.email") // As gpg finds one by itself.
 	}
 	if key == "" {
-		return nil, "", errors.New("nothing was committed: there is no key to sign with. Set one with \"git config --global user.signingkey\", or turn off \"Sign commits\" in Settings > Git. The changes are staged")
+		return nil, "", errors.New("nothing was committed: there is no key to sign with. Set one with \"git config --global user.signingkey\", or turn off \"Sign commits\" in Settings > Git")
 	}
 	settings = []string{"-c", "gpg.format=" + form, "-c", "gpg." + form + ".program=" + program, "-c", "user.signingkey=" + key}
 	if form == "openpgp" {
@@ -148,13 +148,24 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
 		return "", err
 	}
+	if err := r.runCommit(ctx, dir, message, o, env); err != nil {
+		if o.Sign {
+			err = fmt.Errorf("%w. The changes are staged", err)
+		}
+		return "", err
+	}
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+}
+
+// runCommit commits what the index of env has.
+func (r *Runner) runCommit(ctx context.Context, dir, message string, o CommitOptions, env map[string]string) error {
 	args := r.identityArgs(ctx, dir, o.By)
 	commit := []string{"commit", "-m", message}
 	run := ctx
 	if o.Sign {
 		settings, flag, err := r.signingArgs(ctx, dir)
 		if err != nil {
-			return "", err
+			return err
 		}
 		args, commit = append(args, settings...), append(commit, flag)
 		var cancel context.CancelFunc
@@ -163,9 +174,9 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 	}
 	if _, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...); err != nil {
 		if o.Sign {
-			return "", fmt.Errorf("nothing was committed, as it couldn't be signed; the changes are staged: %w", err)
+			return fmt.Errorf("nothing was committed, as it couldn't be signed: %w", err)
 		}
-		return "", err
+		return err
 	}
-	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+	return nil
 }
