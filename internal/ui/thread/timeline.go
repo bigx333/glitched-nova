@@ -49,6 +49,7 @@ const (
 	entrySetupProgress    = timeline.KindSetupProgress
 	entryReplyActions     = timeline.KindReplyActions
 	entryPlan             = timeline.KindPlan
+	entryAnswers          = timeline.KindAnswers
 )
 
 // chatViewState stores persistent per-thread timeline state using retained signals.
@@ -74,6 +75,7 @@ type chatViewState struct {
 	MarkdownRev        *ui.Signal[int]
 	NotifPreviews      state.PlainPreviewCache
 	History            *chat.History
+	Find               *chat.Find
 	OlderLoading       *ui.Signal[bool]
 	TocOpen            *ui.Signal[bool]
 	TocTab             *ui.Signal[string]
@@ -197,6 +199,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	ts.History = chat.NewHistory(st, threadID)
+	ts.Find = chat.NewFind(st, threadID)
 	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
@@ -331,6 +334,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		Top: theme.Space16, Bottom: timelineEnd, Side: theme.Space24, Gap: theme.Space16,
 	}
 
+	ts.Find.Place = place
+
 	stopActiveRun := func() { st.StopThread(threadRunCall(st), threadID) }
 
 	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
@@ -346,6 +351,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	// The user goes to the end, and not to a message that is still looked for.
 	toEnd := func() {
 		st.ClearPendingMessageJump(threadID)
+		place.Stay()
 		ts.FollowEnd.Set(true)
 		if l := ts.ListEl.Peek(); l != nil {
 			l.ScrollToEnd()
@@ -362,6 +368,27 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			rollbackCurrentThread("")
 		})
 		renderHistoryNotice(st, ts.History, threadID, func() bool { return len(entriesFn()) > 0 })
+		messages := func() *chat.JumpList {
+			list := ts.ListEl.Get()
+			if list == nil {
+				return nil
+			}
+			return &chat.JumpList{
+				Show: func(row int) {
+					ts.FollowEnd.Set(false)
+					place.Linked()
+					list.ScrollTo(row, mygostyle.Start)
+				},
+				Loading:  ts.OlderLoading.Get,
+				Older:    func() { loadOlderThreadHistory(st, ts, threadID, nil) },
+				OlderFor: func(done func(error)) { loadOlderThreadHistory(st, ts, threadID, done) },
+			}
+		}
+		renderChatFind(st, ts, entriesFn, messages, func() {
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
+			}
+		})
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
 		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).
@@ -381,21 +408,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
 						})
 					},
-					List: func() *chat.JumpList {
-						list := ts.ListEl.Get()
-						if list == nil {
-							return nil
-						}
-						return &chat.JumpList{
-							Show: func(row int) {
-								ts.FollowEnd.Set(false)
-								place.Linked()
-								list.ScrollTo(row, mygostyle.Start)
-							},
-							Loading: ts.OlderLoading.Get,
-							Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
-						}
-					},
+					List: messages,
 				}.Watch(st)
 				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
 					ui.Dynamic(func() {
@@ -580,6 +593,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						OnSubmit:   func(text string) { submitAs(text, "") },
 						OnSubmitAs: submitAs,
 						OnStop:     stopActiveRun,
+						OnEscape: func() bool {
+							open := ts.Find.Open.Peek()
+							ts.Find.Open.Set(false)
+							return open
+						},
 						OnCompact:  compactThread,
 						OnFork:     forkCurrentThread,
 						OnRollback: rollbackCurrentThread,
@@ -998,7 +1016,7 @@ func renderTimelineRow(
 				}
 				theme.Button("chat-earlier-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: label, Loading: loading, Disabled: loading}).
 					Label(label + " into the conversation"). // the message rail has one too
-					OnClick(func() { loadOlderThreadHistory(st, ts, threadID) })
+					OnClick(func() { loadOlderThreadHistory(st, ts, threadID, nil) })
 			})
 		})
 	case entryUserMessage:
@@ -1021,6 +1039,8 @@ func renderTimelineRow(
 		}
 	case entryPlan:
 		renderPlanCard(st, ts, threadID, entry.Key, entry.Items[0].ID)
+	case entryAnswers:
+		renderAnswersCard(entry.Key, entry.Items[0])
 	case entryVisual:
 		renderVisualEntry(st, ts, threadID, entry)
 	case entryImageGallery:
@@ -1038,9 +1058,9 @@ func renderTimelineRow(
 			theme.WaitingSign(state.WaitingForTitle, theme.Small.Spec().Size)
 		})
 	case entrySummaryCard:
-		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail)
+		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail, messageID(st, threadID, entry))
 	case entryErrorRow:
-		renderErrorRow(st, threadID, entry.Key, entry.MessageIdx, entry.Detail)
+		renderErrorRow(st, ts, threadID, entry.Key, entry.MessageIdx, entry.Detail)
 	case entrySetupProgress:
 		renderSetupProgressCard(st, threadID)
 	case entryReplyActions:
@@ -1341,23 +1361,14 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 					if m == nil {
 						return ""
 					}
-					body := strings.TrimSpace(m.Text)
-					if body == "" {
-						for _, pt := range m.Parts {
-							if t := strings.TrimSpace(pt.Text); t != "" {
-								body = t
-								break
-							}
-						}
-					}
-					return body
+					return timeline.BootstrapText(*m)
 				}
 				ui.Show(func() bool { return bodyFn() != "" }, func() {
 					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
 						Children(func() {
 							chatMarkdown(ts, true, func(o *markdown.Options) {
-								markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-" + key)
+								ts.mark(markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-"+key), key, chat.FindText)
 							})
 						})
 				})
@@ -1482,13 +1493,13 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						}
 						ui.Show(func() bool { return strings.TrimSpace(bodyFn()) != "" }, func() {
 							chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
-								markdown.View(func() string {
+								ts.mark(markdown.View(func() string {
 									body := bodyFn()
 									if ts != nil {
 										return ts.UserMarkdown.Text(msgID, body)
 									}
 									return body
-								}, mdOpts).Key("umsg-md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+								}, mdOpts).Key("umsg-md-"+msgID).Style(mygostyle.Width(mygostyle.Fill)), msgID, chat.FindText)
 							})
 						})
 
@@ -1869,7 +1880,7 @@ func renderAgentMessage(
 						return m.Reasoning
 					}
 					return ""
-				}, openSig, pFn)
+				}, openSig, pFn, func(el ui.Element) { ts.mark(el, msgID, chat.FindThinking) })
 			})
 
 			// Flat unboxed Markdown body. Stream parses incrementally as
@@ -1879,7 +1890,7 @@ func renderAgentMessage(
 				return m != nil && strings.TrimSpace(m.Text) != ""
 			}, func() {
 				chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
-					markdown.Stream(
+					ts.mark(markdown.Stream(
 						func() string {
 							if m := msgFn(); m != nil {
 								return m.Text
@@ -1894,7 +1905,7 @@ func renderAgentMessage(
 							return m.Text == mountedText
 						},
 						mdOpts,
-					).Key("md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+					).Key("md-"+msgID).Style(mygostyle.Width(mygostyle.Fill)), msgID, chat.FindText)
 				})
 			})
 
@@ -2027,7 +2038,7 @@ func renderRelativeTime(key string, atFn func() time.Time, pFn func() theme.Pale
 
 // renderThinking is the reasoning disclosure: one quiet row that opens to the
 // text beside a hairline.
-func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn func() theme.Palette) {
+func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn func() theme.Palette, mark func(ui.Element)) {
 	isOpen := func() bool { return open != nil && open.Get() }
 	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
 		hovered := ui.NewSignal(false)
@@ -2067,10 +2078,10 @@ func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn
 					mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 				).
 				Children(func() {
-					theme.Body.Apply(ui.Text(textFn)).Style(
+					mark(theme.Body.Apply(ui.Text(textFn)).Style(
 						mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
 						mygostyle.LineHeight(1.5),
-					)
+					))
 				})
 		})
 	})
@@ -2209,6 +2220,10 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
+// toolLineShown is how many characters of a tool call's title or argument show
+// at least in a narrow pane.
+const toolLineShown = 24
+
 // timelineEnd is the space under the last message.
 const timelineEnd float32 = 48
 
@@ -2290,7 +2305,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 			body.Children(func() {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(lineH), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-						theme.Label(theme.BodyStrong, title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+						ts.mark(theme.Label(theme.BodyStrong, title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true)), item.ID, chat.FindTitle)
 						switch {
 						case argPath >= 0:
 							path := item.InputSummary
@@ -2314,7 +2329,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 								OnHover(hovered.Set)
 							arg.OnClick(func() { openPath(path) })
 							arg.Children(func() {
-								theme.Mono.Apply(ui.Text(path)).Style(
+								ts.mark(theme.Mono.Apply(ui.Text(path)).Style(
 									mygostyle.TextColor(func() mygostyle.Color {
 										p := pFn()
 										if hovered.Get() {
@@ -2323,10 +2338,10 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 										return p.TextMuted
 									}),
 									mygostyle.SingleLine(true),
-								)
+								), item.ID, chat.FindArgument)
 							})
 						case item.InputSummary != "" && item.InputSummary != title:
-							theme.Label(theme.Mono, item.InputSummary, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+							ts.mark(theme.Label(theme.Mono, item.InputSummary, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0)), item.ID, chat.FindArgument)
 						}
 					})
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
@@ -2354,6 +2369,12 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						})
 					})
 				})
+
+				for _, cut := range []string{chat.FindTitle, chat.FindArgument} {
+					ts.find().Excerpt(item.ID, cut, toolLineShown, func(line func() string) ui.Element {
+						return theme.Mono.Apply(ui.Text(line)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true))
+					})
+				}
 
 				// Touched files, each opening in a file pane, or an image in the lightbox.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
@@ -2396,14 +2417,14 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 								if displayOut == "" {
 									displayOut = chat.NoOutputYet
 								}
-								outCol := p.TextSecondary
+								outCol, shows := p.TextSecondary, chat.FindOutput
 								if liveOut == "" && item.Error != "" {
-									outCol = p.DangerInk
+									outCol, shows = p.DangerInk, chat.FindError
 								}
-								theme.Label(theme.Mono, displayOut, outCol)
+								ts.mark(theme.Label(theme.Mono, displayOut, outCol), item.ID, shows)
 
 								if item.Error != "" && liveOut != "" {
-									theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk)
+									ts.mark(theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk), item.ID, chat.FindError)
 								}
 
 								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
@@ -2527,7 +2548,7 @@ func renderNotificationCard(
 								mygostyle.TextColor(func() mygostyle.Color { return pFn().Tone(tone).Ink }),
 							)
 						})
-					theme.Label(theme.BodyStrong, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+					ts.mark(theme.Label(theme.BodyStrong, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1)), item.ID, chat.FindTitle)
 				})
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
 					theme.TonalChip(tone, data.StatusLabel)
@@ -2546,7 +2567,7 @@ func renderNotificationCard(
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0, 0, theme.SizeCompact.Height()+theme.Space8), mygostyle.Gap(theme.Space8)).
 					Children(func() {
 						chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
-							markdown.View(data.FullBody, mdOpts).Key(key + "-md").Style(mygostyle.Width(mygostyle.Fill))
+							ts.mark(markdown.View(data.FullBody, mdOpts).Key(key+"-md").Style(mygostyle.Width(mygostyle.Fill)), item.ID, chat.FindText)
 						})
 
 						if data.Branch != "" || data.FromThreadID != "" {
@@ -2702,7 +2723,7 @@ func renderBackgroundMarker(key string, onStop func()) {
 		})
 }
 
-func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail string) {
+func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail, msgID string) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
 		if st != nil {
@@ -2788,14 +2809,14 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 					).
 					Children(func() {
 						chatMarkdown(ts, true, func(o *markdown.Options) {
-							markdown.View(detail, o).Key(key + "-md")
+							ts.mark(markdown.View(detail, o).Key(key+"-md"), msgID, chat.FindText)
 						})
 					})
 			})
 		})
 }
 
-func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail string) {
+func renderErrorRow(st *state.AppState, ts *chatViewState, threadID, key string, msgIdx int, detail string) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
 		if st != nil {
@@ -2831,7 +2852,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
 				theme.Icon("exclamationmark.triangle", theme.IconControl, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
-				theme.Label(theme.Body, detail, theme.Roles.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0))
+				ts.mark(theme.Label(theme.Body, detail, theme.Roles.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0)), ui.Untrack(msgIDFn), chat.FindError)
 			})
 			ui.Show(func() bool { return msgIDFn() != "" }, func() {
 				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).

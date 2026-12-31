@@ -118,8 +118,8 @@ func (e *Engine) planAnswered(ctx context.Context, as *activeSession, req protoc
 	item.Meta, _ = json.Marshal(protocol.PlanCall{Plan: req.Plan(), Decision: answer.Decision, Note: answer.Note})
 	item.UpdatedAt = e.nowFn()
 	shown := *item
+	_, _ = e.store.UpsertTurnItem(ctx, shown) // With the lock, so that no older state overwrites a newer one.
 	as.mu.Unlock()
-	_, _ = e.store.UpsertTurnItem(ctx, shown)
 	e.publishToolActivity(ctx, shown.RunID, shown, shown.UpdatedAt)
 }
 

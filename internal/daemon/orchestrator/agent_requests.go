@@ -77,17 +77,18 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	e.publishRequest(ctx, req, protocol.HintInsert, now)
 }
 
+const questionNotStored = "Nova couldn't store this question, so it was answered with no."
+
 // refuseAgentRequest tells the agent no when its question can't be shown to
 // anybody: it would wait for good.
 func (e *Engine) refuseAgentRequest(ctx context.Context, as *activeSession, req protocol.RuntimeRequest, cause error) {
 	log.Printf("orchestrator: store request of thread %s: %v", as.threadID, cause)
-	const why = "Nova couldn't store this question, so it was answered with no."
-	e.deliverRequestResolution(ctx, as.threadID, req.ID, protocol.RuntimeRequestResolution{Decision: "deny", Note: why})
+	e.deliverRequestResolution(ctx, as.threadID, req.ID, protocol.RuntimeRequestResolution{Decision: "deny", Note: questionNotStored})
 	e.handleProviderEvent(ctx, as, provider.AgentEvent{
 		Kind: provider.EventToolCallUpdate,
 		ToolCallUpdate: &provider.ToolCallUpdateEvent{
 			ItemID: "request_" + req.ID, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseFailed,
-			ToolName: req.ToolName, Title: req.Title, Error: why + " (" + cause.Error() + ")",
+			ToolName: req.ToolName, Title: req.Title, Error: questionNotStored + " (" + cause.Error() + ")",
 		},
 	})
 }

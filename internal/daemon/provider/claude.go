@@ -2928,7 +2928,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	// Honor in-session "Always allow" standing allowlist for regular tools.
 	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") && !cr.SuppressAlwaysAllow &&
 		cr.ToolName != "" &&
-		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
+		!strings.EqualFold(cr.ToolName, protocol.ToolAskUser) &&
 		!strings.EqualFold(cr.ToolName, protocol.ToolExitPlan) {
 		s.stateMu.Lock()
 		alwaysOK := s.allowedTools[cr.ToolName] || s.allowAll && !cr.NeedsUser ||
@@ -2955,7 +2955,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	}
 
 	kind := protocol.RequestKindPermission
-	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, "AskUserQuestion") {
+	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, protocol.ToolAskUser) {
 		kind = protocol.RequestKindClarify
 	} else if cr.Subtype == "env_request" {
 		kind = protocol.RequestKindEnvRequest
