@@ -1035,6 +1035,9 @@ type codexSession struct {
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
 	// runUsage sums the per-response deltas of Codex turn usageTurnID.
 	usageTotal        *protocol.TokenUsage
+	contextTokens     int64 // in the context, as last told
+	compactingFrom    int64 // contextTokens as a compaction began
+	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
 	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
@@ -2442,7 +2445,12 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		})
 
 	case "thread/compacted": // What older versions send.
-		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+		s.stateMu.Lock()
+		told, before := s.compactItems, s.contextTokens
+		s.stateMu.Unlock()
+		if !told {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
+		}
 
 	case "item/completed":
 		var p struct {
@@ -2451,7 +2459,12 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+			s.stateMu.Lock()
+			s.compactItems = true
+			before := cmp.Or(s.compactingFrom, s.contextTokens)
+			s.compactingFrom = 0
+			s.stateMu.Unlock()
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
 			return
 		}
 		s.handleItemCompleted(params, rawLine)
@@ -2555,6 +2568,13 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 	}
 	it := wrapper.Item
 	if it.ID == "" {
+		return
+	}
+	if it.Type == "contextCompaction" {
+		s.stateMu.Lock()
+		s.compactItems, s.compactingFrom = true, s.contextTokens
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventCompacting})
 		return
 	}
 	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" {
@@ -2828,6 +2848,11 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		}
 	}
 
+	if ctxTokens.TotalTokens > 0 {
+		s.stateMu.Lock()
+		s.contextTokens = ctxTokens.TotalTokens
+		s.stateMu.Unlock()
+	}
 	var ctxUsage *protocol.ContextUsage
 	if p.TokenUsage.ModelContextWindow > 0 && ctxTokens.TotalTokens > 0 {
 		ctxUsage = &protocol.ContextUsage{

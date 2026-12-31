@@ -387,6 +387,7 @@ type activeSession struct {
 	splitBeforeOutput   bool
 	streamingBlock      string
 	interleavedAt       time.Time
+	compaction          compactionNote
 	splitSteers         map[string]bool
 	notificationSteers  map[string]bool
 	pendingSteerID      string
@@ -2440,7 +2441,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	_ = e.store.UpdateThreadCacheExpires(ctx, thread.ID, nil)
 	ended()
 	unlock = e.threadLocks.Lock(p.ThreadID)
-	return e.noteCompaction(ctx, commandID, p, out.context)
+	return e.noteCompaction(ctx, commandID, p, out)
 }
 
 // askedCompactionTimeout is the most a compaction may take. Long
@@ -2449,22 +2450,19 @@ const askedCompactionTimeout = 10 * time.Minute
 
 // noteCompaction puts the note into the chat, with how full the context is
 // now, as the agent says.
-func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, usage *protocol.ContextUsage) error {
+func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, out compactOutcome) error {
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
 	}
 	now := e.nowFn()
 	msgID := uuid.NewString()
-	note := "Context compacted"
-	if strings.TrimSpace(p.Instructions) != "" {
-		note = "Context compacted: " + strings.TrimSpace(p.Instructions)
-	}
-	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: "compact", Text: note}})
+	note := protocol.CompactionText(out.before, out.after, false, p.Instructions)
+	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: protocol.PartCompact, Text: note}})
 
 	cu := thread.ContextUsage
-	if usage != nil {
-		cu = usage
+	if out.context != nil {
+		cu = out.context
 	}
 	if cu == nil {
 		cu = &protocol.ContextUsage{LimitTokens: 200000}
@@ -4474,6 +4472,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
 
+	case provider.EventCompacting:
+		e.noteTurnCompacts(ctx, as, now)
+
+	case provider.EventCompacted:
+		e.noteTurnCompacted(ctx, as, ev.Compacted, now)
+
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)
 
@@ -5112,6 +5116,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		openReqs = append(openReqs, rq)
 	}
 
+	compaction := as.compaction
+	as.compaction = compactionNote{}
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5247,6 +5253,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
 	stored()
+
+	e.dropCompactionNote(ctx, as.threadID, compaction)
 
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone

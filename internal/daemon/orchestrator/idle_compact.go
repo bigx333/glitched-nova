@@ -558,6 +558,8 @@ type compactOutcome struct {
 	compacted bool // the agent said that it has compacted
 	problem   string
 	context   *protocol.ContextUsage
+
+	before, after int64 // tokens, or 0 if the agent doesn't say
 }
 
 // compactConversation has the agent compact the conversation sessionID, in a
@@ -633,6 +635,9 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 					out.problem = ev.Compacted.Error
 				} else {
 					out.compacted = true
+					if ev.Compacted != nil {
+						out.before, out.after = ev.Compacted.Before, ev.Compacted.After
+					}
 				}
 			case provider.EventTurnCompleted:
 				out.completed = true

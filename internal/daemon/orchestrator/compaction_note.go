@@ -1,0 +1,89 @@
+package orchestrator
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+// compactionNote is the message about a compaction that runs within a turn.
+type compactionNote struct{ messageID, runID string }
+
+// noteTurnCompacts puts a message into the chat where the agent has begun to
+// compact its conversation by itself. What it writes afterwards goes below.
+func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at time.Time) {
+	as.mu.Lock()
+	runID, open := as.activeRunID, as.compaction
+	as.mu.Unlock()
+	if runID == "" || open.runID == runID {
+		return
+	}
+	if msg, ok := e.insertCompactionNote(ctx, as, runID, "streaming", "", at); ok {
+		as.mu.Lock()
+		as.compaction = compactionNote{messageID: msg.ID, runID: runID}
+		as.mu.Unlock()
+	}
+}
+
+// noteTurnCompacted says how that went.
+func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *provider.CompactedEvent, at time.Time) {
+	if how == nil {
+		return
+	}
+	as.mu.Lock()
+	runID, open := as.activeRunID, as.compaction
+	as.compaction = compactionNote{}
+	as.mu.Unlock()
+	if runID == "" {
+		return
+	}
+	text := protocol.CompactionText(how.Before, how.After, how.Error != "", how.Error)
+	if open.runID != runID { // Its beginning wasn't told.
+		e.insertCompactionNote(ctx, as, runID, "complete", text, at)
+		return
+	}
+	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE messages SET status = 'complete', text = ?, updated_at = ? WHERE id = ?`,
+		Args: []any{text, at.UnixNano(), open.messageID},
+	}})
+	if err != nil {
+		log.Printf("orchestrator: the end of a compaction was not saved on thread %s: %v", as.threadID, err)
+		return
+	}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, open.messageID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
+}
+
+func (e *Engine) insertCompactionNote(ctx context.Context, as *activeSession, runID, status, text string, at time.Time) (protocol.Message, bool) {
+	msg, err := e.store.CreateMessage(ctx, protocol.Message{
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Role:      protocol.RoleSystem,
+		Status:    status,
+		Text:      text,
+		Parts:     []protocol.ContentPart{{Type: protocol.PartCompact}},
+		CreatedAt: at,
+	})
+	if err != nil {
+		log.Printf("orchestrator: a compaction was not noted on thread %s: %v", as.threadID, err)
+		return msg, false
+	}
+	e.markItemInterleaved(as.threadID, runID, at)
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
+	return msg, true
+}
+
+// dropCompactionNote removes the message about a compaction that was still going
+// on as its turn ended.
+func (e *Engine) dropCompactionNote(ctx context.Context, threadID string, note compactionNote) {
+	if note.messageID == "" {
+		return
+	}
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{note.messageID}}}); err == nil {
+		e.EmitHint(ctx, protocol.TableMessages, protocol.HintDelete, note.messageID, protocol.HintScopes{ThreadID: threadID, RunID: note.runID})
+	}
+}

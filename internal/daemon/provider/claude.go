@@ -2330,10 +2330,18 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 	case "status":
 		// The turn of a compaction that failed may still end as a success.
 		var frame struct {
-			Result string `json:"compact_result"`
-			Error  string `json:"compact_error"`
+			ParentToolUseID string `json:"parent_tool_use_id"`
+			Status          string `json:"status"`
+			Result          string `json:"compact_result"`
+			Error           string `json:"compact_error"`
 		}
-		if json.Unmarshal(raw, &frame) == nil && frame.Result == "failed" {
+		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
+			return
+		}
+		if frame.Status == "compacting" {
+			s.emit(AgentEvent{Kind: EventCompacting})
+		}
+		if frame.Result == "failed" {
 			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: cmp.Or(strings.TrimSpace(frame.Error), "Claude Code gives no reason")}})
 		}
 	case "steered", "steer_ack":
@@ -3525,13 +3533,14 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 	var frame struct {
 		ParentToolUseID string `json:"parent_tool_use_id"`
 		Meta            struct {
+			PreTokens  int64 `json:"pre_tokens"`
 			PostTokens int64 `json:"post_tokens"`
 		} `json:"compact_metadata"`
 	}
 	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 		return
 	}
-	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: frame.Meta.PreTokens, After: frame.Meta.PostTokens}})
 	if frame.Meta.PostTokens <= 0 {
 		s.stateMu.Lock()
 		s.liveSegments = nil

@@ -213,6 +213,9 @@ type Compacter interface {
 // why it couldn't.
 type CompactedEvent struct {
 	Error string `json:"error,omitempty"`
+	// The tokens in the context before and after, or 0 if the agent doesn't say.
+	Before int64 `json:"before,omitempty"`
+	After  int64 `json:"after,omitempty"`
 }
 
 // AgentEventKind discriminates normalized provider session stream events.
@@ -233,6 +236,7 @@ const (
 	EventError              AgentEventKind = "error"
 	EventHeartbeat          AgentEventKind = "heartbeat"
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
+	EventCompacting         AgentEventKind = "compacting" // It begins to; an EventCompacted follows.
 	EventCompacted          AgentEventKind = "compacted"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"

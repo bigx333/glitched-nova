@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +92,57 @@ func TestClaudeCompactsOnRequest(t *testing.T) {
 		}
 		if raw, _ := os.ReadFile(log); !strings.Contains(string(raw), "/compact keep the plan") {
 			t.Errorf("Claude Code was sent %s", raw)
+		}
+	}
+}
+
+// While a turn runs, the agents tell of their own compactions when they begin and
+// when they end, with the size if they know it. Those of their subagents don't count.
+func TestAgentsTellOfTheirOwnCompactions(t *testing.T) {
+	claude := func(lines ...string) []AgentEvent {
+		s := newContextTestClaudeSession(SessionRequest{})
+		claudeInit(s, "claude-opus-5-5")
+		drainEvents(s.events)
+		for _, l := range lines {
+			s.handleLine([]byte(l))
+		}
+		return drainEvents(s.events)
+	}
+	codex := func(frames ...[2]string) []AgentEvent {
+		s := newFrameCodexSession()
+		for _, f := range frames {
+			s.handleNotification(f[0], json.RawMessage(f[1]), []byte(f[1]))
+		}
+		return drainEvents(s.events)
+	}
+	usage := [2]string{"thread/tokenUsage/updated", `{"threadId":"own","turnId":"t","tokenUsage":{"last":{"inputTokens":239000,"outputTokens":1000,"totalTokens":240000},"modelContextWindow":272000}}`}
+	begins := [2]string{"item/started", `{"threadId":"own","turnId":"t","item":{"type":"contextCompaction","id":"c"}}`}
+	ends := [2]string{"item/completed", `{"threadId":"own","turnId":"t","item":{"type":"contextCompaction","id":"c"}}`}
+	older := [2]string{"thread/compacted", `{"threadId":"own","turnId":"t"}`}
+	const starts, boundary = `{"type":"system","subtype":"status","status":"compacting","session_id":"s"}`, `{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":367000,"post_tokens":21000}}`
+	inSubagent := strings.NewReplacer(`"session_id":"s"`, `"session_id":"s","parent_tool_use_id":"toolu_1"`)
+	for name, tc := range map[string]struct {
+		events []AgentEvent
+		want   []CompactedEvent // of zero for one that begins
+	}{
+		"Claude Code":               {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s"}`, boundary), []CompactedEvent{{}, {Before: 367_000, After: 21_000}}},
+		"Claude Code, failed":       {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"too short","session_id":"s"}`), []CompactedEvent{{}, {Error: "too short"}}},
+		"Claude Code's subagent":    {claude(inSubagent.Replace(starts), inSubagent.Replace(boundary)), nil},
+		"Codex":                     {codex(usage, begins, ends, older), []CompactedEvent{{}, {Before: 240_000}}},
+		"Codex, older":              {codex(usage, older), []CompactedEvent{{Before: 240_000}}},
+		"Codex, before it says how": {codex(begins, ends), []CompactedEvent{{}, {}}},
+	} {
+		var got []CompactedEvent
+		for _, ev := range tc.events {
+			switch ev.Kind {
+			case EventCompacting:
+				got = append(got, CompactedEvent{})
+			case EventCompacted:
+				got = append(got, *ev.Compacted)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s tells %+v, want %+v", name, got, tc.want)
 		}
 	}
 }
