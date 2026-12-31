@@ -141,6 +141,11 @@ func (e *Engine) InterruptSteer(ctx context.Context, threadID, messageID string)
 		// Not delivered (send failed, or a no-op such as an archived thread):
 		// hand the steer back so the message is not lost.
 		pending := e.restoreSteer(ctx, threadID, steerID, runID, sm)
+		if !pending && endNotStored(err) {
+			defer e.threadLocks.Lock(threadID)()
+			e.sendsNext(threadID, "qm_"+steerID)
+			e.sendAskedLocked(context.WithoutCancel(ctx), threadID) // The end may be stored by now.
+		}
 		return protocol.MessageInterruptSteerResult{StillPending: pending}, err
 	}
 	return protocol.MessageInterruptSteerResult{MessageSendResult: res}, nil
