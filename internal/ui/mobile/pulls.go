@@ -317,7 +317,10 @@ func renderPullRow(it pullItem, open func()) {
 					diffMark(it.add, it.del)
 				})
 				if it.conflicts != "" {
-					Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Label: it.conflicts})
+					// A row, so that the chip is as wide as its text.
+					ui.Row().Style(style.Width(style.Fill)).Children(func() {
+						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Label: it.conflicts})
+					})
 				}
 				if it.labels != "" {
 					Label(Meta, it.labels, style.Color{}).Style(style.SingleLine(true))

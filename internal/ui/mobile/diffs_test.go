@@ -17,13 +17,15 @@ import (
 // diffsHub has the changes of a thread, and notes what it was asked to do.
 type diffsHub struct {
 	*mockMobileBackend
-	files []protocol.DiffFile
-	top   string // the repository
-	in    string // the thread's folder in it
-	asked []protocol.GitDiffParams
-	done  []any
-	fail  map[string]error // by method
-	turns int              // how many, 2 if 0
+	files  []protocol.DiffFile
+	top    string // the repository
+	in     string // the thread's folder in it
+	asked  []protocol.GitDiffParams
+	done   []any
+	fail   map[string]error // by method
+	turns  int              // how many, 2 if 0
+	status protocol.GitStatus
+	draft  protocol.PullDraft
 }
 
 func (h *diffsHub) Call(ctx context.Context, method string, params, result any) error {
@@ -34,6 +36,10 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 	case protocol.GitDiffParams:
 		h.asked = append(h.asked, p)
 		return copyJSON(protocol.GitDiffResult{Files: h.files, Top: h.top, Folder: h.in}, result)
+	case protocol.GitStatusParams:
+		return copyJSON(h.status, result)
+	case protocol.PullDraftParams:
+		return copyJSON(h.draft, result)
 	case protocol.GitCommitParams:
 		h.done, h.files = append(h.done, p), nil
 		return copyJSON(protocol.GitCommitResult{SHA: "0123456789"}, result)

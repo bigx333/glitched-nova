@@ -619,6 +619,12 @@ func pullScenes() []mobileScene {
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
 		scene("files", pullPlace(first, pullFiles), nil)
+		conflicting := func(g *mobileGallery) {
+			g.st.Backend.(*phonePullHub).pulls[0].Mergeable, g.st.Pulls[0].Mergeable = "CONFLICTING", "CONFLICTING"
+			g.st.Touch(state.DomainData)
+		}
+		scene("conflicts-list", "", conflicting)
+		scene("conflicts", first, func(g *mobileGallery) { conflicting(g); scroll(1500)(g) })
 		scene("new", pullPlace("", pullNew), nil)
 		scene("file", pullPlace(first, pullFile+phonePullFiles()[0].Path), nil)
 		if w != galWidth {
@@ -651,7 +657,7 @@ func pullScenes() []mobileScene {
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("merge", first, func(g *mobileGallery) {
-			g.st.AskHere("Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
+			perHub(g.sh, newPullsUI).AskMerge(g.st, first)
 		})
 	}
 	return out
@@ -732,7 +738,9 @@ func diffsScenes() []mobileScene {
 	for _, w := range []float32{320, galWidth, 430} {
 		scene := func(name, file string, then func(*mobileGallery, *diffsHub, *diffsUI)) {
 			out = append(out, mobileScene{name: fmt.Sprintf("diffs-%s-%.0f", name, w), setup: func(g *mobileGallery) {
-				hub := &diffsHub{mockMobileBackend: g.be, files: phoneDiffFiles(), fail: make(map[string]error)}
+				hub := &diffsHub{mockMobileBackend: g.be, files: phoneDiffFiles(), fail: make(map[string]error),
+					status: protocol.GitStatus{Unpushed: 2, Modified: []string{"a", "b", "c"}},
+					draft:  protocol.PullDraft{Branch: "feat/place", Base: "main", Title: "Keep the place in the list", Body: "- Measure it once\n- Keep the place when a row grows", Local: true, Known: true, Commits: 2, Uncommitted: 3}}
 				g.st.Backend = hub
 				g.tt.Resize(w, galHeight)
 				g.sh.openPage(diffsPage, galChat+file)
@@ -770,7 +778,10 @@ func diffsScenes() []mobileScene {
 			sheet(diffsNote, 336)(g, h, d)
 		})
 		scene("commit", "", sheet(diffsCommit, 336))
-		scene("pr", "", sheet(diffsPR, 336))
+		scene("pr", "", func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			d.of(galChat).SuggestPR(g.st, g.st.RunAsync, galChat)
+			sheet(diffsPR, 336)(g, h, d)
+		})
 		out = append(out, mobileScene{name: fmt.Sprintf("diffs-card-%.0f", w), setup: func(g *mobileGallery) {
 			g.tt.Resize(w, galHeight)
 			paths := []string{"/srv/work/README.md", "/srv/work/internal/ui/mobile/a_file_with_a_really_long_name_that_wraps_test.go", "/tmp/notes.txt"}

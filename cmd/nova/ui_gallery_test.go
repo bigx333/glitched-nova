@@ -174,6 +174,28 @@ func galleryScenes() []galleryScene {
 		}},
 		{name: "issue-detail", setup: nav(state.Route{Kind: state.RouteIssueDetail, ID: galleryIssueID})},
 		{name: "pulls", setup: nav(state.Route{Kind: state.RoutePulls})},
+		{name: "pull-conflicts", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "glitched/hub-relay#58"})
+			g.settle()
+			g.tt.Wheel(ui.Point{X: 700, Y: 600}, 0, 2000, true, 0)
+		}},
+		{name: "pull-merge", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: galleryPullID})
+			g.settle()
+			g.tt.Wheel(ui.Point{X: 700, Y: 600}, 0, 900, true, 0)
+			g.settle()
+			g.clickPrefix("Squash & Merge")
+		}},
+		{name: "pull-new", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RoutePulls})
+			g.settle()
+			g.clickPrefix("New PR")
+		}},
+		{name: "chat-diffs-pr", setup: func(g *gallery) {
+			openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")(g)
+			g.settle()
+			g.clickAccessPrefix("Open PR")
+		}},
 		{name: "pull-detail", setup: nav(state.Route{Kind: state.RoutePullDetail, ID: galleryPullID})},
 		{name: "automations", setup: nav(state.Route{Kind: state.RouteAutomations})},
 		{name: "automation-detail", setup: nav(state.Route{Kind: state.RouteAutomationDetail, ID: galleryAutomationID})},
