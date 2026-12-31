@@ -100,3 +100,25 @@ func TestRollbackQuestion(t *testing.T) {
 		t.Errorf("%+v", m)
 	}
 }
+
+// Both apps ask with this question. It says why the files stay, and the message can
+// still be sent.
+func TestEditSaysThatFilesAreOfAnotherFolder(t *testing.T) {
+	const why = "These files belong to /old, where this thread worked then. Move the thread back there to roll them back."
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"another folder": {protocol.NewRPCError(protocol.ErrCodePrecondition, why, false), why + "\n\nIf you send it, the files stay as they are now."},
+		"unknown":        {fmt.Errorf("git broke"), "Nova can't tell which files changed since this message: git broke\n\nIf you send it, the files stay as they are now."},
+	} {
+		st, sent := rollbackState(&rollbackHub{}), false
+		st.askBeforeEdit(rollbackAsk{threadID: "th-1", messageID: "m", send: func(back *protocol.ThreadRollbackParams) { sent = back == nil }}, protocol.ThreadRollbackPreview{}, tc.err)
+		if m := st.Modal; m == nil || m.Title != "Send without restoring files?" || m.Body != tc.want {
+			t.Fatalf("%s: %+v", name, m)
+		}
+		if st.Modal.OnConfirm(); !sent {
+			t.Errorf("%s: the message wasn't sent", name)
+		}
+	}
+}
