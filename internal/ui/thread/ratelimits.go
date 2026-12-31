@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/usage"
@@ -46,9 +47,9 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 }
 
 // LimitNotice calls draw while the thread's provider refuses requests to its
-// model for a usage limit, with a text that says so. The desktop and the phone
-// both show it above the composer.
-func LimitNotice(st *state.AppState, threadID string, draw func(text string)) {
+// model for a usage limit, with a text that says so, and while the thread rests after
+// a run that ended at one. The desktop and the phone both show it above the composer.
+func LimitNotice(st *state.AppState, threadID string, draw func(n chat.LimitNotice)) {
 	c := ui.Current()
 	rev := ui.NewSignal(0)
 	ui.Dynamic(func() {
@@ -61,11 +62,18 @@ func LimitNotice(st *state.AppState, threadID string, draw func(text string)) {
 		if !ok {
 			return
 		}
+		now := nowFn()
+		if n, ok := chat.LimitOf(st, threadID, usage.ProviderName(target.providerID), now, usage.ResetTime); ok {
+			if at := target.thread.LastRunLimit.ResetsAt; at != nil && at.After(now) {
+				ui.OnCleanup(c.After(at.Sub(now), func() { rev.Set(rev.Peek() + 1) }))
+			}
+			draw(n)
+			return
+		}
 		rl, ok := st.RateLimitsFor(target.hostID, target.providerID)
 		if !ok {
 			return
 		}
-		now := nowFn()
 		w, rejected := rl.RejectedWindow(now, target.modelID)
 		if !rejected {
 			return
@@ -81,29 +89,36 @@ func LimitNotice(st *state.AppState, threadID string, draw func(text string)) {
 		if willAutoResume(st, target.thread, w, now) {
 			text += " · will resume automatically"
 		}
-		draw(text)
+		draw(chat.LimitNotice{Text: text})
 	})
 }
 
 func renderRateLimitBanner(st *state.AppState, threadID string) {
-	LimitNotice(st, threadID, func(text string) {
-		danger := threadPalette(st).Tone(theme.ToneDanger)
+	LimitNotice(st, threadID, func(n chat.LimitNotice) {
+		tone, icon := threadPalette(st).Tone(theme.ToneDanger), "exclamationmark.octagon"
+		if n.Reset {
+			tone, icon = threadPalette(st).Tone(theme.ToneNeutral), "arrow.clockwise"
+		}
 		ui.Row().Key("limit-banner-"+threadID).
-			Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Gap(theme.Space8), s.Radius(theme.CardRadius), s.Align(s.Center), s.Background(danger.Soft)).
-			Label(text).
+			Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Gap(theme.Space8), s.Radius(theme.CardRadius), s.Align(s.Center), s.Background(tone.Soft)).
+			Label(n.Text).
 			Children(func() {
-				theme.Icon("exclamationmark.octagon", theme.IconControl, danger.Solid)
-				theme.Label(theme.Body, text, danger.Ink).Style(s.Grow(1))
+				theme.Icon(icon, theme.IconControl, tone.Solid).Style(s.NoShrink(true))
+				theme.Label(theme.Body, n.Text, tone.Ink).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0))
+				if n.Button != "" {
+					theme.Button("limit-button-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: n.Button}).
+						OnClick(func() { n.Press(st.RunBackend) })
+				}
 			})
 	})
 }
 
-// willAutoResume reports whether the hub will send "continue" to th when w
-// resets: auto-resume is on, w has a known reset, and th is stopped on a
+// willAutoResume reports whether a hub that doesn't tell of LastRunLimit will send
+// "continue" to th when w resets: auto-resume is on, w has a known reset, and th is stopped on a
 // failed run whose error reads as a usage limit. The hub also accepts a
 // rejection reported during the run, which the UI cannot see, so this may
 // stay silent on a resume that does happen but never promises one that
-// won't (see the server's limitResumeTarget).
+// won't.
 func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimitWindow, now time.Time) bool {
 	return st.Preferences.AutoResumeAfterLimitEnabled() && w.ResetsAt != nil &&
 		w.ResetsAt.Sub(now) <= protocol.LimitResumeMaxWait &&

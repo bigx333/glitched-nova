@@ -189,6 +189,52 @@ func TestServer_AutoResumeCanBeDisabled(t *testing.T) {
 	}
 }
 
+// An app chooses for one run. It can be behind, and is told so.
+func TestServer_LimitResetChoice(t *testing.T) {
+	ctx := t.Context()
+	reset := time.Now().Add(time.Hour)
+	used := 100.0
+	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError, Limits: &provider.RateLimitUpdate{
+		ProviderID: provider.MockDriverID,
+		Windows:    []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}},
+	}}))
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Limited", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Do the work"}); err != nil {
+		t.Fatal(err)
+	}
+	limit := func() protocol.RunLimit {
+		t.Helper()
+		waitFor(t, func() bool {
+			got, err := cli.ThreadGet(ctx, th.ID)
+			return err == nil && got.LastRunLimit != nil
+		}, "the thread doesn't tell of its limit")
+		got, err := cli.ThreadGet(ctx, th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got.LastRunLimit
+	}
+	before := limit()
+	if before.Then != protocol.LimitContinues {
+		t.Fatalf("the limit is %+v", before)
+	}
+	for goOn, want := range map[bool]protocol.LimitThen{false: protocol.LimitWaits, true: protocol.LimitContinues} {
+		if err := cli.Call(ctx, protocol.MethodThreadAtLimitReset, protocol.ThreadAtLimitResetParams{ThreadID: th.ID, RunID: before.RunID, Continue: goOn}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := limit().Then; got != want {
+			t.Errorf("after the choice %v it is %q", goOn, got)
+		}
+	}
+	if err := cli.Call(ctx, protocol.MethodThreadAtLimitReset, protocol.ThreadAtLimitResetParams{ThreadID: th.ID, RunID: "another"}, nil); err == nil {
+		t.Error("a choice for another run is taken")
+	}
+}
+
 func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
 	_, sent, send := limitResumeFixture(t, nil, limitHitError)
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")

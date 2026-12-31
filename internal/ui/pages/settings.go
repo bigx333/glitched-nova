@@ -880,7 +880,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes.",
+			"When a run stops because a Claude or Codex subscription limit was reached, continue that chat once the limit resets, with the same account and model. You can choose otherwise in each chat.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			pal,

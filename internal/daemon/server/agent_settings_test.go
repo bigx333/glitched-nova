@@ -177,7 +177,7 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.set(t, "settings.json", `{"autoCompactWindow":300000}`)
-	if _, err := b.hub.Store().UpdatePreferences(t.Context(), []byte(`{"compactBeforeExpire":false}`)); err != nil {
+	if _, err := b.hub.Store().UpdatePreferences(t.Context(), []byte(`{"compactBeforeExpire":false,"autoResumeAfterLimit":false}`)); err != nil {
 		t.Fatal(err)
 	}
 	const at300k = `{"autoCompactWindow":300000}`
@@ -186,6 +186,9 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 	}
 	if b.box.Engine().IdleCompactionEnabled() {
 		t.Error("the sandbox still compacts idle threads")
+	}
+	if prefs, err := b.box.Store().GetPreferences(t.Context()); err != nil || prefs.AutoResumeAfterLimitEnabled() {
+		t.Errorf("the sandbox still continues chats after a usage limit, %v", err)
 	}
 	if _, err := b.boxCLI.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"keepAwake":false}`)}); err != nil || b.box.Engine().IdleCompactionEnabled() {
 		t.Errorf("another preference of the sandbox undid that: %v", err)
