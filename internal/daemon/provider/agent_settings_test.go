@@ -274,3 +274,19 @@ done
 		})
 	}
 }
+
+func TestTheHubsChoicesGoOverTheSandboxsOwn(t *testing.T) {
+	own := protocol.AppPreferences{KeepAwake: true, GlobalInstructions: "own", CaptainPrompt: "own", CrewPrompt: "own", PromptSuggestions: new(true)}
+	if got := (*NovaChoices)(nil).Over(own); !reflect.DeepEqual(got, own) {
+		t.Errorf("without a word of the hub: %+v", got)
+	}
+	got := (&NovaChoices{PromptSuggestions: new(false), AutoResumeAfterLimit: new(false), GlobalInstructions: new("hub's"), CaptainPrompt: new("")}).Over(own)
+	want := own
+	want.PromptSuggestions, want.AutoResumeAfterLimit, want.GlobalInstructions, want.CaptainPrompt = new(false), new(false), "hub's", ""
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if !own.PromptSuggestionsEnabled() || own.GlobalInstructions != "own" {
+		t.Errorf("the sandbox's own changed: %+v", own)
+	}
+}

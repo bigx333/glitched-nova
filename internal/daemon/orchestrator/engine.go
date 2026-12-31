@@ -172,6 +172,7 @@ type Engine struct {
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
+	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -288,6 +289,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -611,6 +613,35 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 // Every turn and compaction asks, so it must not take long.
 func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model string) provider.AgentSettings) {
 	e.hubSettings.Store(&ask)
+}
+
+// SetHubChoices has over put what the user chose on the hub in place of a sandbox's
+// own preferences, as last heard.
+func (e *Engine) SetHubChoices(over func(own protocol.AppPreferences) protocol.AppPreferences) {
+	e.hubChoices.Store(&over)
+}
+
+// agentPreferences are the preferences that hold for agents here.
+func (e *Engine) agentPreferences(ctx context.Context) protocol.AppPreferences {
+	prefs, _ := e.store.GetPreferences(ctx)
+	if over := e.hubChoices.Load(); over != nil {
+		prefs = (*over)(prefs)
+	}
+	return prefs
+}
+
+// SecretsEver is every secret that a thread here has held, and whether the vault
+// could read them all.
+func (e *Engine) SecretsEver() (values []string, all bool) {
+	all = true
+	if e.vault != nil {
+		held := e.vault.HeldByAll()
+		values, all = slices.Clone(held.Values), held.Complete
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		values = slices.AppendSeq(values, maps.Values((*extra)()))
+	}
+	return values, all
 }
 
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
@@ -2148,6 +2179,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
 					return protocol.RuntimeRequest{}, false, fmt.Errorf("save thread secrets: %w", verr)
 				}
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
 						return protocol.RuntimeRequest{}, false, fmt.Errorf("save project secrets: %w", verr)
@@ -3931,13 +3964,11 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	var systemPrompt string
 	if isolated {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	}
 
 	var resumeID string
@@ -7357,7 +7388,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	if err != nil {
 		return protocol.ThreadContextPreviewResult{}, err
 	}
-	prefs, _ := e.store.GetPreferences(ctx)
+	prefs := e.agentPreferences(ctx)
 
 	cwd := strings.TrimSpace(thread.WorktreePath)
 	if cwd == "" && thread.ProjectID != "" {

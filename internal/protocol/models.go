@@ -1676,6 +1676,12 @@ type AppPreferences struct {
 	GlobalInstructions  string           `json:"globalInstructions"`
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`
+	// InstructionsOnSandboxes gives the three texts above to agents on the hub's
+	// sandboxes too. On unless set.
+	InstructionsOnSandboxes *bool `json:"instructionsOnSandboxes,omitempty"`
+	// HeldFromSandboxes are those that the hub gives to no sandbox. The hub works
+	// them out for whoever asks for the preferences, and stores none.
+	HeldFromSandboxes []HeldText `json:"heldFromSandboxes,omitempty"`
 	TitlePrompt         string           `json:"titlePrompt"`
 	CrewVMLimit         int              `json:"crewVmLimit,omitempty"` // see EffectiveCrewVMLimit
 	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
@@ -1770,6 +1776,18 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// HeldText is an instruction that may have a secret in it.
+type HeldText struct {
+	Name string `json:"name"` // as Settings has it
+	Why  string `json:"why"`  // a sentence, without the secret
+}
+
+// InstructionsOnSandboxesEnabled reports whether agents on the hub's sandboxes get
+// the user's instructions and prompts (defaults to true when unset).
+func (p AppPreferences) InstructionsOnSandboxesEnabled() bool {
+	return p.InstructionsOnSandboxes == nil || *p.InstructionsOnSandboxes
 }
 
 // WrittenTitlesEnabled reports whether a model writes the titles of new threads.
