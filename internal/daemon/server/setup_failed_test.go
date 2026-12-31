@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,28 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 	h.hub.FindOldNovadsForTest(t.Context())
 	if err := h.reconnect(); err != nil || h.sandboxMeta().SetupFailed || h.box.bootstraps() != before {
 		t.Errorf("set up again: %v", err)
+	}
+}
+
+// A setup can fail while a connection from before it is being made. That one must not
+// take the mark away with which the next use sets novad up.
+func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
+	h.box.afterTicket.Store(&fail)
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	if meta := h.sandboxMeta(); h.box.afterTicket.Load() != nil || !meta.NeedsBootstrap || !meta.SetupFailed {
+		t.Fatalf("the connection took the mark away: %+v", meta)
+	}
+	before := h.box.bootstraps()
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || h.box.bootstraps() != before+1 {
+		t.Errorf("its next use: %v, set up %d times", err, h.box.bootstraps()-before)
+	}
+	if meta := h.sandboxMeta(); meta.NeedsBootstrap || meta.SetupFailed {
+		t.Errorf("after that: %+v", meta)
 	}
 }
 
