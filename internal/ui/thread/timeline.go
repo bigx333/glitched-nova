@@ -313,7 +313,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		return m
 	})
 	allMemo := ui.NewMemoFunc(func() []timelineEntry {
-		st.TrackThreadMessages(threadID)
+		st.TrackThreadRows(threadID)
 		_ = threadMetaMemo.Get()
 		th, _ := st.KnownThread(threadID)
 		entries := timeline.Rows(st, threadID, th)
@@ -337,13 +337,13 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}, nil)
 	partOf := func(key string) func() timeline.Part {
 		var last timeline.Part // stays if the row goes
-		return func() timeline.Part {
+		return ui.NewMemo(func() timeline.Part {
 			entries := entriesFn()
 			if i := slices.IndexFunc(entries, func(e timelineEntry) bool { return e.Key == key }); i >= 0 {
 				last = entries[i].Part
 			}
 			return last
-		}
+		}).Get
 	}
 	place := &chat.Place{
 		Thread: threadID,
@@ -616,10 +616,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							if pl == nil {
 								return ""
 							}
-							if pl.Failed {
-								return "Setup failed — retry or dismiss above"
-							}
-							return "Setting up environment…"
+							return pl.ComposerPlaceholder()
 						},
 						OnSubmit:   func(text string) { submitAs(text, "") },
 						OnSubmitAs: submitAs,
@@ -1192,7 +1189,9 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 			p := pFn()
 
 			title := "Setting up workspace…"
-			if pl.Failed {
+			if pl.Waiting {
+				title = state.WaitingForHub
+			} else if pl.Failed {
 				title = "Setup failed"
 			} else if strings.TrimSpace(pl.HostLabel) != "" {
 				title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
@@ -1325,10 +1324,15 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 						theme.Button("setup-retry-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
 							OnClick(retryFn)
 					}
-					theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
-						OnClick(func() {
-							st.DismissLaunchToDraft(pendingID)
-						})
+					if pl.CanEditPrompt() {
+						theme.Button("setup-edit-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "square.and.pencil", Label: "Edit"}).
+							OnClick(func() { st.DismissLaunchToDraft(pendingID) })
+						theme.Button("setup-discard-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Discard"}).
+							OnClick(func() { st.DismissPendingLaunch(pendingID) })
+					} else {
+						theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
+							OnClick(func() { st.DismissLaunchToDraft(pendingID) })
+					}
 				})
 			}
 		})
@@ -2929,15 +2933,20 @@ func renderBackgroundMarker(st *state.AppState, threadID, key string, onStop fun
 	size := theme.Small.Spec().Size
 	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0)).Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-			theme.WaitingSign(state.BackgroundTitle, size)
+			chat.BackgroundSign(st, threadID, size)
 			if onStop != nil {
 				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}
 		})
-		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+		chat.BackgroundList(st, threadID, func(name, stopID string, took func() string) {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(theme.Space2, 0, theme.Space2, 16+theme.Space8)).Children(func() {
-				theme.Label(theme.Small, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				theme.Label(theme.Small, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1), mygostyle.Basis(0))
 				theme.Tabular(theme.Small.Apply(ui.Text(took))).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				if stopID != "" {
+					ghostAction(key+"-stop-"+stopID, "Stop "+name, "Stop", "", nil, func() {
+						st.StopBackground(threadRunCall(st), threadID, stopID)
+					}).Style(mygostyle.NoShrink(true))
+				}
 			})
 		})
 	})

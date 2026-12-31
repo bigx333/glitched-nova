@@ -351,6 +351,7 @@ type composerOptions struct {
 	Placeholder       string
 	PlaceholderFn     func() string
 	Room              func() float32 // how much taller it can get, if it isn't to outgrow its view
+	OnLaunch          func(text string) bool // keeps the draft until the launch is saved
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
@@ -1412,6 +1413,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if submitBlocked() {
 			return false
 		}
+		if opts.OnLaunch != nil {
+			if prompt, ok := CommandPrompt(trimmed, availableSlashCommands(st, opts)); ok {
+				trimmed = prompt
+			}
+			return opts.OnLaunch(protocol.ComposeMessageWithLinkedThreads(trimmed, cs.LinkedThreads.Peek()))
+		}
 		if !opts.KeepDraftOnSubmit {
 			clearInput()
 		}
@@ -1514,8 +1521,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return m
 		}, cs.AccessChangedAt.Get, reduceMotion, composerContour)
 
+		// The marked word may be the entire message. On a button press
+		// MyGo commits it on blur. Read the editor directly, as Enter
+		// does, even if the watch copying its Markdown to Draft hasn't run.
+		buttonDraft := func() string {
+			if cs.Editor.Focused() {
+				c.Blur()
+			}
+			return cs.editor.doc.Markdown()
+		}
 		draftedFn := func() bool {
-			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs) || st.EditKeepsFiles(opts.ThreadID)
+			return cs.editor.doc.Composing() || strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs) || st.EditKeepsFiles(opts.ThreadID)
 		}
 		editsFn := func() bool {
 			st.Track(state.DomainNav, state.DomainData)
@@ -2043,7 +2059,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								Tooltip(tip).
 								Label(label)
 							busyBtn.OnClick(func() {
-								submitAs(cs.Draft.Peek(), delivery)
+								submitAs(buttonDraft(), delivery)
 							})
 							busyBtn.Children(func() {
 								if delivery == "steer" {
@@ -2223,7 +2239,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							justSent = true
 							endGuard()
 							endGuard = c.After(composerStopGuard, func() { justSent = false })
-							submitNow(cs.Draft.Peek())
+							submitNow(buttonDraft())
 						})
 						sendBtn.Children(func() {
 							sendArrowIcon(func() style.Color {

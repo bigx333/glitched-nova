@@ -34,7 +34,10 @@ func TestPhonePlanCard(t *testing.T) {
 		if !shows("Wrap long lines") || !shows("Ready") || !shows(chat.PlanCarryOut) || shows("Allow once") {
 			t.Fatalf("the plan doesn't stand in the chat alone: %v %v %v %v", shows("Wrap long lines"), shows("Ready"), shows(chat.PlanCarryOut), shows("Allow once"))
 		}
-		chat.PlanChanges(st, req).Set(note)
+		if note != "" {
+			tapByLabel(t, tt, chat.PlanChangesName)
+			tt.Compose(note, len(note))
+		}
 		advanceFrames(tt, 200*time.Millisecond)
 		tapByLabel(t, tt, want.button)
 		var got []protocol.RequestResolveParams

@@ -5,8 +5,29 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
+
+// RedrawIn wakes the view when a reading expires, even if only the rings
+// are visible. Open details also update countdowns and poll the hub.
+func RedrawIn(st *state.AppState, now time.Time, shown []protocol.ProviderRateLimits, details bool) time.Duration {
+	var wait time.Duration
+	if details {
+		wait = st.RateLimitRefreshIn(now, shown...)
+	} else if d, ok := state.RateLimitNextChange(now, shown...); ok {
+		wait = max(d, time.Second)
+	}
+	for _, rl := range shown {
+		if rl.Unavailable == "" {
+			continue
+		}
+		if d := graceLeft(rl, now); d > 0 && (wait == 0 || d < wait) {
+			wait = d
+		}
+	}
+	return wait
+}
 
 // KeepCurrent keeps the usage that the calling view shows current. Views read
 // the returned tick to redraw for countdowns and resets. Hydration loads usage
@@ -62,7 +83,6 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 				return
 			}
 		}
-		accounts := Reporting(st)
 		if cur.open {
 			// Only poll on open, timer tick, activation, or reconnect, so that
 			// synchronous PollRateLimits completions on DomainData do not
@@ -70,9 +90,9 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 			if !prev.open || cur.tick != prev.tick || (cur.winActive && !prev.winActive) || (cur.connected && !prev.connected) || cur.hub != prev.hub {
 				st.PollRateLimits(now, cur.winActive, false)
 			}
-			schedule(st.RateLimitRefreshIn(now, accounts...))
-		} else if wait, ok := state.RateLimitNextChange(now, accounts...); ok {
-			schedule(max(wait, time.Second))
+		}
+		if wait := RedrawIn(st, now, Reporting(st), cur.open); wait > 0 {
+			schedule(wait)
 		}
 	})
 	return tick

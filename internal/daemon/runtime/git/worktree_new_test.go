@@ -207,6 +207,15 @@ esac
 	f.git(second, "config", "url.https://github.com/org/unrelated.insteadOf", "https://github.com/org/old")
 	f.git(second, "config", "remote.empty.url", "")
 	f.git(second, "config", "--add", "remote.empty.url", "https://github.com/org/new.git")
+	// Since Git 2.46, an empty address clears the ones before it, so there Git does
+	// fetch from the second one.
+	if strings.TrimSpace(f.git(second, "remote", "get-url", "empty")) != "" {
+		if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "empty" {
+			t.Errorf("the repository is at %q in %s (%v)", name, dir, err)
+		}
+		f.git(second, "remote", "remove", "empty")
+		f.git(second, "remote", "add", "empty", "https://gitlab.com/org/new.git")
+	}
 	f.git(f.repo, "remote", "remove", "folder")
 	if dir, name, err := f.m.RemoteOf(context.Background(), "", f.repo, second); err == nil {
 		t.Errorf("no repository is at %q in %s", name, dir)

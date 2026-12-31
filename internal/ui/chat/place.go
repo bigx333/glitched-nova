@@ -31,7 +31,7 @@ type Place struct {
 	// Top, Bottom and Side are the list's padding, and Gap is between its rows.
 	Top, Bottom, Side, Gap float32
 
-	st      *state.AppState
+	order   *ui.Memo[placeOrder]
 	rows    map[string]ui.Element
 	heights map[string]float32 // of the rows, as last laid out
 	room    *ui.Signal[float32]
@@ -48,6 +48,12 @@ type Place struct {
 	tries   int                 // to get it or back there, as rows come meanwhile
 	grew    string              // a row that grew above the part being read
 	list    placeList
+}
+
+// placeOrder changes with the list's keys, independently of row heights.
+type placeOrder struct {
+	index map[string]int
+	reply []string // from the prompt sent here to the end
 }
 
 // readerPlace is where a chat was before a search went through it.
@@ -67,7 +73,7 @@ type placeList struct {
 
 // HasRoom reports whether the thread's list ends with the row of RoomKey.
 func HasRoom(st *state.AppState, threadID string) bool {
-	st.TrackThreadMessages(threadID)
+	st.TrackThreadRows(threadID)
 	return st.PromptSentHere(threadID) != ""
 }
 
@@ -91,7 +97,20 @@ func (p *Place) Row(key string, fn func()) {
 // WatchPlace has p place the list, which follows its end. Call it as the list is
 // made.
 func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
-	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
+	p.rows, p.heights = map[string]ui.Element{}, map[string]float32{}
+	p.order = ui.NewMemoFunc(func() placeOrder {
+		keys := p.Keys()
+		order := placeOrder{index: make(map[string]int, len(keys))}
+		for i, key := range keys {
+			order.index[key] = i
+		}
+		if id := st.PromptSentHere(p.Thread); id != "" {
+			if i, ok := order.index[p.Prompt(id)]; ok {
+				order.reply = keys[i:]
+			}
+		}
+		return order
+	}, nil)
 	p.room, p.back, p.shown, p.left, p.kept = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false, false
 	p.away, p.want, p.list = nil, "", placeList{list.Visible, list.AtEnd, list.HoldPlace, func(row int, align style.Alignment) {
 		list.HoldPlace()
@@ -99,8 +118,7 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 	}, list.ScrollToEnd}
 	ui.OnCleanup(func() { p.away, p.list = nil, placeList{} })
 	if place := st.ChatPlaceOf(p.Thread); st.PendingMessageJumpFor(p.Thread) == "" {
-		keys := ui.Untrack(p.Keys)
-		if p.goBack(keys, place) {
+		if p.goBack(place) {
 			p.left, p.kept = true, true
 		} else if place != nil {
 			st.KeepChatPlace(p.Thread, nil) // Its rows are gone.
@@ -150,8 +168,9 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 			return 0, 0, false
 		}
 		top := p.shown[0]
-		i, el := slices.Index(ui.Untrack(p.Keys), top.Key), p.rows[top.Key]
-		if i < 0 || !el.Valid() {
+		i, ok := p.order.Peek().index[top.Key]
+		el := p.rows[top.Key]
+		if !ok || !el.Valid() {
 			return 0, 0, false
 		}
 		box := ui.Rect{W: view.W}
@@ -205,9 +224,10 @@ func (p *Place) Linked() { p.linked, p.away, p.want = true, nil, "" }
 
 // goBack scrolls to the first of rows that is still there, and reports whether
 // one is.
-func (p *Place) goBack(keys []string, rows []state.ChatPlaceRow) bool {
+func (p *Place) goBack(rows []state.ChatPlaceRow) bool {
+	index := p.order.Peek().index
 	for _, row := range rows {
-		if i := slices.Index(keys, row.Key); i >= 0 {
+		if i, ok := index[row.Key]; ok {
 			p.back, p.want, p.tries = &row, "", 0
 			p.list.scrollTo(i, style.Start)
 			return true
@@ -251,9 +271,9 @@ func (p *Place) seek() {
 	if key == "" {
 		return
 	}
-	i := slices.Index(ui.Untrack(p.Keys), key)
+	i, ok := p.order.Peek().index[key]
 	first, last := p.list.visible()
-	if there := p.back == nil && first <= i && i < last; there || i < 0 || p.tries == 10 {
+	if there := p.back == nil && first <= i && i < last; there || !ok || p.tries == 10 {
 		p.back, p.want = nil, ""
 		return
 	}
@@ -268,7 +288,7 @@ func (p *Place) Return() {
 		return
 	}
 	p.away, p.want, p.left = nil, "", was.left
-	if !p.goBack(ui.Untrack(p.Keys), was.rows) {
+	if !p.goBack(was.rows) {
 		p.list.toEnd()
 	}
 }
@@ -343,16 +363,11 @@ func (p *Place) fit(h float32) bool {
 // used returns how much of h the prompt sent from here and what follows it take:
 // all of it if that isn't known, so that the list makes the rows.
 func (p *Place) used(h float32) (sum float32) {
-	prompt := p.st.PromptSentHere(p.Thread)
-	if prompt == "" {
+	reply := p.order.Peek().reply
+	if len(reply) == 0 {
 		return h
 	}
-	keys := ui.Untrack(p.Keys)
-	i := slices.Index(keys, p.Prompt(prompt))
-	if i < 0 {
-		return h
-	}
-	for _, key := range keys[i:] {
+	for _, key := range reply {
 		if key == RoomKey {
 			continue
 		}

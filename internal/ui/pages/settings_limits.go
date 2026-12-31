@@ -82,7 +82,7 @@ func renderSubscriptionLimits(st *state.AppState, _ time.Time) {
 			shown = append(shown, card.limits)
 		}
 		// Redraw for countdowns, resets and the next poll, never every frame.
-		if d := st.RateLimitRefreshIn(now, shown...); d > 0 {
+		if d := usage.RedrawIn(st, now, shown, true); d > 0 {
 			cancel := c.After(d, func() {
 				rev.Set(rev.Peek() + 1)
 			})

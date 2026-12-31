@@ -174,14 +174,25 @@ func TestPhoneDoesNotUseADisabledMachine(t *testing.T) {
 			t.Errorf("tab %d: %q", mode, tt.Texts())
 		}
 	}
-	// Another host doesn't get the project of this one.
+	// Browsing another host leaves this chat alone. Choosing scratch on it
+	// doesn't take the disabled machine's project along.
 	sh.DraftProjectID = "on-attic"
+	sh.ProjectSheetMode = 0
+	show()
 	tapByLabel(t, tt, hub)
+	if sh.DraftHostID != "attic" || sh.DraftProjectID != "on-attic" {
+		t.Fatal("browsing the hub moved the chat")
+	}
+	tapByLabel(t, tt, "Scratch workspace, Run without attaching a project directory")
 	if sh.DraftHostID != "" || sh.DraftProjectID != "" {
 		t.Errorf("the chat is on %q in %q", sh.DraftHostID, sh.DraftProjectID)
 	}
-	sh.DraftHostID = "attic"
+	show()
 	// Its own chat still says where it is.
+	sh.DraftHostID = "attic"
+	sh.ProjectSheetMode = 3
+	sh.ProjectSheetOpen = true
+	sh.projectSheetSig.Set(true)
 	st.Threads = append(st.Threads, protocol.Thread{ID: "there", HostID: "attic", Title: "There"})
 	sh.ActiveThreadID = "there"
 	show()
