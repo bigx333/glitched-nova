@@ -1363,6 +1363,33 @@ func (b *captainCreateMockBackend) UpdateSettings(_ context.Context, prefs proto
 	return prefs, nil
 }
 
+func TestSandboxDeleteDialogShowsWorkingChats(t *testing.T) {
+	st := seedTestState()
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
+	t.Cleanup(tt.Close)
+	for _, tc := range []struct {
+		preview protocol.SandboxDeletePreview
+		warning string
+	}{
+		{protocol.SandboxDeletePreview{SandboxID: "box", Name: "Atlas", Copy: protocol.SandboxCopyCurrent, WorkingThreads: 1}, "1 chat is still working and will be stopped"},
+		{protocol.SandboxDeletePreview{SandboxID: "box", Name: "Atlas", Copy: protocol.SandboxCopyFailed, WorkingUnknown: true}, "Nova can't tell whether any chats are still working"},
+	} {
+		var answer protocol.ThreadDeleteParams
+		st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{tc.preview}, func(p protocol.ThreadDeleteParams) { answer = p })
+		tt.Frame()
+		if !tt.HasText(tc.warning) {
+			t.Fatalf("missing %q in %q", tc.warning, tt.Texts())
+		}
+		if err := tt.Click("Delete Sandbox Too"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if answer.DeleteSandbox || !slices.Equal(answer.Agreed, []string{tc.preview.AgreeID()}) {
+			t.Fatalf("answer = %+v", answer)
+		}
+	}
+}
+
 func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	mb := &captainCreateMockBackend{}
 	st := seedTestState()

@@ -89,6 +89,10 @@ func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool)
 	return s.sandboxDeleteLocks.TryLock(sandboxID)
 }
 
+func (s *Server) WaitingForDelete(sandboxID string) int {
+	return s.sandboxDeleteLocks.Waiting(sandboxID)
+}
+
 // WaitForAccountsForTest is what a run does before its session starts.
 func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
 	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")
@@ -362,6 +366,13 @@ func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) erro
 	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
 }
 
+// ForkForTest lets the test cancel the request as soon as boot starts.
+func (s *Server) ForkForTest(ctx context.Context, p protocol.SandboxForkParams) error {
+	raw, _ := json.Marshal(p)
+	_, err := s.handleSandboxRPC(ctx, protocol.Request{Method: protocol.MethodSandboxFork, Params: raw})
+	return err
+}
+
 // CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
 // until its block ran out or, if inTime, until just before.
 func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {
@@ -376,6 +387,14 @@ func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) 
 // LockLifecycle stands in for a start, wake or stop of a sandbox.
 func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
 	return s.sandboxLifecycleLocks.Lock(sandboxID)
+}
+
+func (s *Server) LifecycleLocked(sandboxID string) bool {
+	if unlock, ok := s.sandboxLifecycleLocks.TryLock(sandboxID); ok {
+		unlock()
+		return false
+	}
+	return true
 }
 
 // WaitingForLifecycle counts the calls that wait for LockLifecycle.
