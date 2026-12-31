@@ -2855,7 +2855,7 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 					eb.coalesce[key] = len(eb.pending)
 					return false
 				}
-				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Reasoning != nil {
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Reasoning != nil && prev.Reasoning.SameThought(d.Reasoning) {
 					if (prev.Reasoning.Offset == nil && d.Reasoning.Offset == nil) || (prev.Reasoning.Offset != nil && d.Reasoning.Offset != nil && *prev.Reasoning.Offset+len(prev.Reasoning.Delta) == *d.Reasoning.Offset) {
 						cp := *prev
 						rcp := *prev.Reasoning

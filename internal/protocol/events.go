@@ -229,6 +229,11 @@ type TextDelta struct {
 	Offset *int `json:"offset,omitempty"`
 }
 
+// SameThought reports whether two pieces, one after the other, are of one block.
+func (d *ReasoningDelta) SameThought(next *ReasoningDelta) bool {
+	return d.Thought == nil || next.Thought == nil || *d.Thought == *next.Thought
+}
+
 // ReasoningDelta streams incremental reasoning / thinking text.
 type ReasoningDelta struct {
 	MessageID string `json:"messageId"`

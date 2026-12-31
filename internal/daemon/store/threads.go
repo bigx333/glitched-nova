@@ -2281,18 +2281,23 @@ func (s *Store) CreateMessage(ctx context.Context, msg protocol.Message) (protoc
 		return protocol.Message{}, err
 	}
 
+	thoughts, err := thoughtsJSON(msg.Thoughts)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+
 	nowNS := timeToInt64(msg.CreatedAt)
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO messages (
 				id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
-				model_id, usage_json, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+				model_id, usage_json, created_at, updated_at, thoughts_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				msg.ID, msg.ThreadID, msg.RunID, string(msg.Role), msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON,
 				msg.ParentMessageID, msg.EditOfMessageID, versionGroupID, versionIdx, msg.BranchID,
-				msg.ModelID, usageJSON, nowNS, timeToInt64(msg.UpdatedAt),
+				msg.ModelID, usageJSON, nowNS, timeToInt64(msg.UpdatedAt), thoughts,
 			},
 		},
 		{

@@ -52,6 +52,16 @@ func (r *chatRows) add(key string, row chatRow) {
 
 func messageRowKey(messageID string) string { return "m-" + messageID }
 
+// entryRowKey is the key of the row that shows a message, or a part of one. The
+// first one has the same key whatever it shows, so that a message that ends in an
+// error stays the same row.
+func entryRowKey(messageID string, e timeline.Entry) string {
+	if (e.Kind == timeline.KindAgentMessage || e.Kind == timeline.KindThinking) && !e.Part.First {
+		return messageRowKey(messageID) + "/" + e.Key
+	}
+	return messageRowKey(messageID)
+}
+
 // buildChatRows returns the rows of a thread's chat, its groups of tool calls
 // closed. It keeps opened, the calls of the open groups, as calls join a group
 // or leave it to show as visuals.
@@ -77,14 +87,12 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			left = nil
 		}
 		switch e.Kind {
-		case timeline.KindUserMessage, timeline.KindCaptainBootstrap, timeline.KindAgentMessage, timeline.KindSummaryCard, timeline.KindErrorRow:
+		case timeline.KindUserMessage, timeline.KindCaptainBootstrap, timeline.KindAgentMessage, timeline.KindThinking, timeline.KindSummaryCard, timeline.KindErrorRow:
 			key := msgs[e.MessageIdx].ID
 			if key == "" {
 				key = fmt.Sprintf("msg-%d", e.MessageIdx)
 			}
-			// One key for a message whatever it shows, so that one that ends
-			// in an error stays the same row.
-			add(messageRowKey(key), chatRow{msgKey: key})
+			add(entryRowKey(key, e), chatRow{msgKey: key, entry: e})
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
@@ -213,8 +221,9 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				// The gap above a row is its own: the calls of a group have none.
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
 					if row.entry.Kind == timeline.KindWaitingMarker && len(row.entry.Items) == 0 {
-						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
-							theme.WorkingSign(row.entry.Title, "", typeScale[Meta].Size)
+						writes := chat.WritesText(st, threadID)
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(24), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							ui.Show(func() bool { return !writes() }, func() { theme.WorkingSign(row.entry.Title, "", typeScale[Meta].Size) })
 						})
 						return
 					}
@@ -242,7 +251,13 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						return
 					}
 					if row.msgKey != "" {
-						renderMessageItem(st, s, threadID, row.msgKey)
+						last := row.entry // stays if the row goes
+						renderMessageItem(st, s, threadID, row.msgKey, func() timeline.Entry {
+							if now, ok := rows.Get().byKey[k]; ok {
+								last = now.entry
+							}
+							return last
+						})
 						return
 					}
 					entry := func() timeline.Entry { return rows.Get().byKey[k].entry }

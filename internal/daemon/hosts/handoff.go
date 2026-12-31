@@ -315,6 +315,7 @@ func MoveThreadToHost(
 				Status:    firstNonEmpty(msg.Status, "complete"),
 				Text:      movedText(msg),
 				Reasoning: msg.Reasoning,
+				Thoughts:  msg.Thoughts,
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
 			}); merr != nil {

@@ -144,3 +144,6 @@ func (s *AppState) ReadMessagesAgain(threadID string) {
 
 // TextGaps counts how often text of threadID turned out to be missing or wrong.
 func (s *AppState) TextGaps(threadID string) uint64 { return s.textGaps[threadID] }
+
+// TextPieces counts the pieces of the agent's replies that came for threadID.
+func (s *AppState) TextPieces(threadID string) uint64 { return s.textPieces[threadID] }

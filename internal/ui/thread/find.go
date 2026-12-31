@@ -44,23 +44,26 @@ func (ts *chatViewState) findOpens(p chat.FindPart) []*ui.Signal[bool] {
 		return []*ui.Signal[bool]{ts.bootstrapOpen(p.Of)}
 	case entrySummaryCard:
 		return []*ui.Signal[bool]{ts.summaryOpen(p.Entry.Key)}
-	case entryAgentMessage:
-		if p.In == chat.FindThinking {
-			return []*ui.Signal[bool]{ts.reasonOpen(p.Of)}
-		}
+	case entryThinking:
+		return []*ui.Signal[bool]{ts.reasonOpen(p.Entry.Key)}
 	case entryNotificationCard:
 		if p.In == chat.FindText {
 			return []*ui.Signal[bool]{ts.toolOutOpen(p.Of)}
 		}
 	case entryActivityCluster:
-		group := ts.clusterOpen(p.Entry.Key)
-		switch p.In {
-		case chat.FindTitle:
-			return []*ui.Signal[bool]{group}
-		case chat.FindOutput:
-			return []*ui.Signal[bool]{group, ts.toolOutOpen(p.Of), ts.toolOutOpen(p.Of + "/all")}
+		open := []*ui.Signal[bool]{ts.clusterOpen(p.Entry.Key)}
+		for _, call := range p.Under {
+			open = append(open, ts.toolOutOpen(call), ts.toolOutOpen(call+"/steps"))
 		}
-		return []*ui.Signal[bool]{group, ts.toolOutOpen(p.Of)}
+		switch p.In {
+		case chat.FindTitle, chat.FindText:
+			return open
+		case chat.FindThinking:
+			return append(open, ts.reasonOpen("thinking-"+p.Of))
+		case chat.FindOutput:
+			open = append(open, ts.toolOutOpen(p.Of+"/all"))
+		}
+		return append(open, ts.toolOutOpen(p.Of))
 	}
 	return nil
 }
@@ -103,8 +106,13 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 		for _, open := range ts.findOpens(p) {
 			set(open, true)
 		}
-		if p.Entry.Kind == entryActivityCluster && p.In != chat.FindTitle {
-			set(ts.toolOutOpen(p.Of+"/raw"), false) // The search is of the readable call.
+		if p.Entry.Kind == entryActivityCluster {
+			for _, call := range p.Under {
+				set(ts.toolOutOpen(call+"/raw"), false)
+			}
+			if p.In != chat.FindTitle {
+				set(ts.toolOutOpen(p.Of+"/raw"), false) // The search is of the readable call.
+			}
 		}
 		if changed == nil {
 			return nil
