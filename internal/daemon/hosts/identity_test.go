@@ -47,13 +47,22 @@ func TestAReplacedIdentityStays(t *testing.T) {
 	if err := mgr.CheckIdentity(box, "new"); err != nil {
 		t.Error(err)
 	}
-	// The same at any moment of the check.
-	for range 5000 {
+	// The same at any moment of a check, with many of them.
+	for range 30000 {
 		mgr.ReplaceIdentity(box, "old")
-		var both sync.WaitGroup
-		both.Go(func() { _ = mgr.CheckIdentity(box, "old") })
-		both.Go(func() { mgr.ReplaceIdentity(box, "new") })
-		both.Wait()
+		var checks sync.WaitGroup
+		started := make(chan struct{})
+		for range 8 {
+			checks.Go(func() {
+				<-started
+				for range 3 {
+					_ = mgr.CheckIdentity(box, "old")
+				}
+			})
+		}
+		close(started)
+		mgr.ReplaceIdentity(box, "new")
+		checks.Wait()
 		if err := mgr.CheckIdentity(box, "new"); err != nil {
 			t.Fatal(err)
 		}
