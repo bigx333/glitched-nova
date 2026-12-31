@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -219,7 +220,13 @@ func (s *AppState) wantHub() {
 // SentUnsent says that the hub has a message. Those behind it go out.
 func (s *AppState) SentUnsent(threadID, commandID string) {
 	if i := s.unsentAt(threadID, commandID); i >= 0 {
-		s.noteUnsent(threadID, slices.Delete(slices.Clone(s.UnsentMessages[threadID]), i, i+1))
+		msgs := slices.Delete(slices.Clone(s.UnsentMessages[threadID]), i, i+1)
+		for j := range msgs[:i] {
+			if msgs[j].NoAnswer { // Now it would come after a newer one, so the user says.
+				msgs[j].NoAnswer, msgs[j].Waiting = false, false
+			}
+		}
+		s.noteUnsent(threadID, msgs)
 	}
 	s.SendWaitingOf(threadID)
 }
@@ -229,6 +236,9 @@ func (s *AppState) SentUnsent(threadID, commandID string) {
 // message that may have arrived before still may have, whatever err says of the
 // last try.
 func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) string {
+	if msg.Sending && s.unsentAt(threadID, msg.CommandID) < 0 {
+		return "" // Its hub was removed meanwhile.
+	}
 	msg.MayHaveArrived = msg.MayHaveArrived || SendMayHaveArrived(err)
 	var refused *protocol.RPCError
 	byItself := msg.Waiting // so the thread may be on no screen
@@ -238,6 +248,8 @@ func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) str
 	} else {
 		// The app can take a dead connection for a live one for a while.
 		msg.NoAnswer = msg.link == s.outbox.links
+		// Only the copy of the app that keeps the list sends by itself.
+		msg.Waiting = s.outbox.closed == nil
 	}
 	s.SaveUnsentMessage(threadID, msg)
 	if _, shown := s.CrewThread(threadID); s.forThisHub(msg) && (s.ThreadDeleted(threadID) ||
@@ -342,7 +354,26 @@ func (s *AppState) threadsAreListed() {
 
 func (s *AppState) sendWaiting() {
 	for _, threadID := range slices.Sorted(maps.Keys(s.UnsentMessages)) {
-		s.SendWaitingOf(threadID)
+		if _, listed := s.CrewThread(threadID); listed || !slices.ContainsFunc(s.UnsentMessages[threadID], s.forThisHub) {
+			s.SendWaitingOf(threadID)
+			continue
+		}
+		// It may have been deleted while the app was away, or is only too old for
+		// the list.
+		hub, epoch := s.PinHub(), s.HubEpoch()
+		s.RunBackend(0, func(ctx context.Context) error {
+			_, err := hub.GetThread(ctx, threadID)
+			return err
+		}, func(err error) {
+			var no *protocol.RPCError
+			switch {
+			case epoch != s.HubEpoch():
+			case errors.As(err, &no) && no.Code == protocol.ErrCodeNotFound:
+				s.returnUnsentOf(threadID)
+			default:
+				s.SendWaitingOf(threadID)
+			}
+		})
 	}
 }
 
@@ -375,6 +406,8 @@ func (s *AppState) SendWaitingOf(threadID string) {
 	msg.Sending, msg.link = true, s.outbox.links // It still counts as waiting for those written meanwhile.
 	// First on disk, or a restart would take one that arrived for one to edit.
 	if err := s.changeUnsent(threadID, msgs); err != nil {
+		msg.Sending, msg.Waiting, msg.Reason = false, false, err.Error()
+		s.noteUnsent(threadID, msgs)
 		s.PushToast(ToastError, "Message not sent"+s.inThread(threadID), err.Error())
 		return
 	}

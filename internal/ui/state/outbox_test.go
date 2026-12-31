@@ -18,6 +18,7 @@ var errLineCut = errors.New("daemon connection lost")
 type onceHub struct {
 	BaseBackend
 	calls int
+	gone  bool // it has no thread anymore
 	ids   []string
 	took  []protocol.MessageSendParams
 	// before and after run as a call comes in, and as its answer goes out. An error
@@ -41,6 +42,13 @@ func (h *onceHub) SendMessage(_ context.Context, p protocol.MessageSendParams) (
 		}
 	}
 	return protocol.MessageSendResult{Message: &protocol.Message{ID: "m-" + p.CommandID, Text: p.Text}, Run: &protocol.Run{ID: "r"}}, nil
+}
+
+func (h *onceHub) GetThread(_ context.Context, id string) (protocol.Thread, error) {
+	if h.gone {
+		return protocol.Thread{}, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread not found", false)
+	}
+	return protocol.Thread{ID: id}, nil
 }
 
 func (h *onceHub) texts() (out []string) {
@@ -364,6 +372,14 @@ func TestMessagesOfADeletedThreadGoToANewOne(t *testing.T) {
 	st.SetConnection(ConnConnected)
 	st.ShowThreads(nil)
 	check(t, st, "one")
+
+	// The same with one that waits for the user.
+	hub, d = &onceHub{gone: true}, &device{}
+	st = d.open(t, hub)
+	st.SaveUnsentMessage("th", UnsentMessage{CommandID: "c", Text: "refused", HubID: "a", Reason: "no"})
+	st.SetConnection(ConnConnected)
+	st.ShowThreads(nil)
+	check(t, st, "refused")
 }
 
 // A message that can't be kept isn't said to wait.
@@ -381,12 +397,11 @@ func TestMessageThatCannotBeKept(t *testing.T) {
 		t.Error("a message was taken back that a restart would send")
 	}
 	connect(st)
-	if hub.calls != 0 {
-		t.Error("sent without a note of it")
+	if hub.calls != 0 || !st.UnsentActions("th", st.Unsent("th")[0].CommandID).Again || st.UnsentReason("th") != "no space left" {
+		t.Errorf("%d calls without a note, waiting %+v", hub.calls, st.Unsent("th"))
 	}
 	d.err = nil
-	st.SetConnection(ConnReconnecting)
-	connect(st)
+	st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: "th"}, st.Unsent("th")[0].CommandID, false)
 	wantTexts(t, hub.texts(), "two")
 
 	// Another copy of the app has the list: this one sends, and keeps nothing.
@@ -399,6 +414,47 @@ func TestMessageThatCannotBeKept(t *testing.T) {
 	connect(other)
 	post(other, "th", "three")
 	wantTexts(t, hub.texts(), "two", "three")
+	hub.before = func(protocol.MessageSendParams) error { return context.DeadlineExceeded }
+	post(other, "th", "four")
+	hub.before = nil
+	other.SetConnection(ConnReconnecting)
+	connect(other)
+	wantTexts(t, hub.texts(), "two", "three")
+	if got := unsentTexts(other, "th"); len(got) != 1 || !other.UnsentActions("th", other.Unsent("th")[0].CommandID).Again {
+		t.Errorf("the other copy shows %q", got)
+	}
+}
+
+// A message that got no answer doesn't go out by itself after a newer one.
+func TestUnansweredMessageThatANewerOnePassed(t *testing.T) {
+	hub, d := &onceHub{}, &device{}
+	st := d.open(t, hub)
+	connect(st)
+	hub.before = func(protocol.MessageSendParams) error { return context.DeadlineExceeded }
+	post(st, "th", "one")
+	hub.before = nil
+	post(st, "th", "two")
+	st.SetConnection(ConnReconnecting)
+	connect(st)
+	wantTexts(t, hub.texts(), "two")
+	if a := st.UnsentActions("th", st.Unsent("th")[0].CommandID); !a.Again || !st.Unsent("th")[0].MayHaveArrived {
+		t.Errorf("actions %+v", a)
+	}
+}
+
+func TestLateFailureOfAMessageForARemovedHub(t *testing.T) {
+	hub, d := &onceHub{}, &device{}
+	st := d.open(t, hub)
+	connect(st)
+	hub.before = func(protocol.MessageSendParams) error {
+		st.SwitchToHub(HubProfileView{ID: "b"})
+		st.ForgetHubUnsent("a")
+		return errLineCut
+	}
+	post(st, "th", "one")
+	if len(st.UnsentMessages) != 0 || string(d.file) != "{}" || len(st.Toasts) != 0 {
+		t.Errorf("left %+v, file %s, toasts %+v", st.UnsentMessages, d.file, st.Toasts)
+	}
 }
 
 func TestEditAWaitingMessage(t *testing.T) {

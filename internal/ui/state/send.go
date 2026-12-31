@@ -378,7 +378,7 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 				}
 			}()
 			if err != nil {
-				msg := UnsentMessage{CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID}
+				msg := UnsentMessage{CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, Sending: true}
 				if i := s.unsentAt(threadID, params.CommandID); i >= 0 {
 					msg = s.UnsentMessages[threadID][i]
 				}
@@ -388,7 +388,7 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 			}
 		}
 		if s.HubEpoch() != epoch {
-			if err != nil && giveBack {
+			if detail != "" && giveBack {
 				s.PushToast(ToastError, "Failed to send message", "It waits in its thread on the hub you left.")
 			}
 			return
