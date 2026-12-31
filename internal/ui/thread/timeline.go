@@ -1363,6 +1363,11 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 		}
 	}
 
+	waitingFn := func() bool {
+		m := msgFn()
+		return m != nil && m.SteerPending
+	}
+
 	// Right-aligned card bubble, its actions below. The time stays; the
 	// actions show while the message is hovered or holds the focus.
 	hovered := ui.NewSignal(false)
@@ -1409,13 +1414,13 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						mygostyle.Padding(theme.Space8, theme.Space16),
 						mygostyle.Gap(theme.Space6),
 						mygostyle.Background(func() mygostyle.Color {
-							p := pFn()
-							return p.Card.Mix(p.Accent, 0.094)
+							fill, _ := BubbleColors(pFn(), waitingFn())
+							return fill
 						}),
 						mygostyle.BorderWidth(theme.HairlineWidth),
 						mygostyle.BorderColor(func() mygostyle.Color {
-							p := pFn()
-							return p.Border.Mix(p.Accent.Alpha(0.38), 0.55)
+							_, border := BubbleColors(pFn(), waitingFn())
+							return border
 						}),
 						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
 					).
@@ -1550,13 +1555,6 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						})
 					})
 
-				ui.Show(func() bool {
-					m := msgFn()
-					return m != nil && m.SteerPending
-				}, func() {
-					renderPendingSteer(st, threadID, msgID)
-				})
-
 				// Right-aligned strip below the bubble: actions, versions, time.
 				ui.Row().Key("umsg-actions-"+msgID).
 					Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
@@ -1634,7 +1632,8 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							versionStep("ver-next-", chat.NextVersion, "chevron.right", activeVer+1)
 						})
 
-						ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6)).Children(func() {
+						ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(func() {
+							WaitingClock(waitingFn, 12)
 							renderRelativeTime("umsg-time-"+msgID, func() time.Time {
 								if m := msgFn(); m != nil {
 									return m.CreatedAt
@@ -1840,7 +1839,7 @@ func renderAgentMessage(
 			// deltas arrive and settles smoothly when streaming completes.
 			ui.Show(func() bool {
 				m := msgFn()
-				return m != nil && m.Text != ""
+				return m != nil && strings.TrimSpace(m.Text) != ""
 			}, func() {
 				chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
 					markdown.Stream(
@@ -1908,51 +1907,67 @@ func renderAgentMessage(
 
 			// Footer: whether it was stopped, the model and time, then the actions,
 			// which show while the message is hovered or holds the focus.
-			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
-				ui.Dynamic(func() {
-					m := msgFn()
-					if m == nil {
-						return
-					}
-					p := pFn()
-					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-						if m.Status == "aborted" {
-							theme.TonalChip(theme.ToneWarning, "Stopped")
+			// Reasoning alone has none.
+			answered := func() bool {
+				m := msgFn()
+				return m != nil && timeline.HasAnswer(st, threadID, *m)
+			}
+			footed := func() bool {
+				m := msgFn()
+				return m != nil && m.Status == "aborted" || answered()
+			}
+			ui.Show(footed, func() {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
+					ui.Dynamic(func() {
+						m := msgFn()
+						if m == nil {
+							return
 						}
-						if m.ModelID != "" {
-							theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))
-						}
+						p := pFn()
+						ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
+							if m.Status == "aborted" {
+								theme.TonalChip(theme.ToneWarning, "Stopped")
+							}
+							if m.ModelID != "" && answered() {
+								theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))
+							}
+						})
 					})
-				})
-				renderRelativeTime("amsg-time-"+msgID, func() time.Time { return AgentMessageTime(msgFn()) }, pFn)
+					renderRelativeTime("amsg-time-"+msgID, func() time.Time {
+						if !answered() {
+							return time.Time{}
+						}
+						return AgentMessageTime(st, threadID, msgFn())
+					}, pFn)
 
-				ui.Show(func() bool {
-					m := msgFn()
-					return m != nil && slices.Contains(chat.Actions(threadID, *m), chat.Copy)
-				}, func() {
-					copyFn := func() {
-						m := ui.Untrack(msgFn)
-						if m == nil {
-							return
-						}
-						c.Clipboard().SetText(m.Text)
-						if ts != nil {
-							ts.CopiedMsgID.Set(msgID)
-						}
-						st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-					}
-					ui.Show(func() bool { return ts != nil && ts.CopiedMsgID.Get() == msgID }, func() {
-						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copied", "checkmark", func() mygostyle.Color { return pFn().SuccessInk }, copyFn), revealFn)
+					ui.Show(func() bool {
+						m := msgFn()
+						return m != nil && slices.Contains(chat.Actions(threadID, *m), chat.Copy)
 					}, func() {
-						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", string(chat.Copy), "doc.on.doc", nil, copyFn), revealFn)
-					})
-					hoverReveal(ghostAction("amsg-quote-"+msgID, "Add message to chat", string(chat.AddToChat), "text.quote", nil, func() {
-						m := ui.Untrack(msgFn)
-						if m == nil {
-							return
+						copyFn := func() {
+							m := ui.Untrack(msgFn)
+							if m == nil {
+								return
+							}
+							c.Clipboard().SetText(m.Text)
+							if ts != nil {
+								ts.CopiedMsgID.Set(msgID)
+							}
+							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
 						}
-						st.AddToChat(threadID, m.Text)
-					}), revealFn)
+						ui.Show(func() bool { return ts != nil && ts.CopiedMsgID.Get() == msgID }, func() {
+							hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copied", "checkmark", func() mygostyle.Color { return pFn().SuccessInk }, copyFn), revealFn)
+						}, func() {
+							hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", string(chat.Copy), "doc.on.doc", nil, copyFn), revealFn)
+						})
+						hoverReveal(ghostAction("amsg-quote-"+msgID, "Add message to chat", string(chat.AddToChat), "text.quote", nil, func() {
+							m := ui.Untrack(msgFn)
+							if m == nil {
+								return
+							}
+							st.AddToChat(threadID, m.Text)
+						}), revealFn)
+					})
 				})
 			})
 		})
@@ -2834,59 +2849,4 @@ func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDeliv
 		params.Speed = cs.Speed.Peek()
 	}
 	return params
-}
-
-// PendingSteerNote is shown under a steered message the agent has not taken
-// yet: providers such as Claude hold a steer until the current tool call ends.
-const PendingSteerNote = "Waiting for the agent's current step to finish"
-
-// renderPendingSteer marks a steered message the provider has not taken yet
-// and offers to interrupt the running turn to deliver it now.
-func renderPendingSteer(st *state.AppState, threadID, msgID string) {
-	ui.Row().Key("umsg-steer-pending-"+msgID).
-		Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6)).
-		Children(func() {
-			theme.Icon("clock", 12, mygostyle.Palette.TextMuted)
-			theme.Label(theme.Small, PendingSteerNote, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
-			theme.Button("umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
-				Variant: theme.ButtonDangerCharged,
-				Size:    theme.SizeCompact,
-				Icon:    "bolt",
-				Label:   "Interrupt now",
-			}).OnClick(func() {
-				InterruptPendingSteer(st, threadID, msgID)
-			})
-		})
-}
-
-// InterruptPendingSteer interrupts the running turn and delivers the pending
-// steered message msgID as the next turn.
-func InterruptPendingSteer(st *state.AppState, threadID, msgID string) {
-	if st == nil || threadID == "" || msgID == "" {
-		return
-	}
-	setSteerPending(st, threadID, msgID, false)
-	var res protocol.MessageInterruptSteerResult
-	st.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
-			ThreadID:  threadID,
-			MessageID: msgID,
-		}, &res)
-	}, func(err error) {
-		if res.StillPending || err != nil {
-			// The hub could not take the steer back or the RPC failed; keep it pending.
-			setSteerPending(st, threadID, msgID, true)
-		}
-		if err != nil {
-			st.PushToast(state.ToastError, "Interrupt failed", err.Error())
-		}
-	})
-}
-
-func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
-	msgs := st.ActiveMessages[threadID]
-	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
-		msgs[i].SteerPending = pending
-		st.Touch(state.DomainMessages)
-	}
 }

@@ -26,68 +26,38 @@ func providerPlan(st *state.AppState, prov protocol.ProviderInfo) string {
 }
 
 type limitsCard struct {
-	hostID     string
-	providerID string
-	plan       string
-	// limits is the account's latest usage; seen is false before any.
+	plan   string
 	limits protocol.ProviderRateLimits
-	seen   bool
 }
 
-// subscriptionLimitCards lists the local Claude/Codex providers (whether or
-// not usage was seen yet) plus any provider account a remote host reported.
-// An account that several hosts use has one card.
+// subscriptionLimitCards lists the accounts of the usage icons and, besides,
+// Claude and Codex if they are installed here but not signed in.
 func subscriptionLimitCards(st *state.AppState) []limitsCard {
 	var cards []limitsCard
-	seen := make(map[string]bool)
+	listed := make(map[string]bool)
+	add := func(rl protocol.ProviderRateLimits, plan string) {
+		listed[rl.ProviderID] = listed[rl.ProviderID] || !st.IsRemoteHost(rl.HostID)
+		cards = append(cards, limitsCard{limits: rl, plan: plan})
+	}
+	plans := make(map[string]string)
 	for _, prov := range st.Providers {
-		if !usage.SupportsLimits(prov.ID) || !prov.Available {
-			continue
-		}
-		key := state.RateLimitKey(prov.HostID, prov.ID)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		cards = append(cards, limitsCard{hostID: prov.HostID, providerID: prov.ID, plan: providerPlan(st, prov)})
-	}
-	for _, rl := range st.RateLimitsForHost("local") {
-		if key := state.RateLimitKey("", rl.ProviderID); !seen[key] {
-			seen[key] = true
-			cards = append(cards, limitsCard{providerID: rl.ProviderID, plan: rl.PlanLabel})
+		if !st.IsRemoteHost(prov.HostID) {
+			plans[prov.ID] = providerPlan(st, prov)
 		}
 	}
-	for _, h := range st.Hosts {
-		if !st.IsRemoteHost(h.ID) {
-			continue
+	for _, rl := range usage.Reporting(st) {
+		plan := rl.PlanLabel
+		if plan == "" && rl.PoolAccountID == "" && !st.IsRemoteHost(rl.HostID) {
+			plan = plans[rl.ProviderID]
 		}
-		for _, rl := range st.RateLimitsForHost(h.ID) {
-			if key := state.RateLimitKey(h.ID, rl.ProviderID); !seen[key] {
-				seen[key] = true
-				cards = append(cards, limitsCard{hostID: h.ID, providerID: rl.ProviderID, plan: rl.PlanLabel})
-			}
-		}
+		add(rl, plan)
 	}
-	var reported []protocol.ProviderRateLimits
-	for _, card := range cards {
-		if rl, ok := st.RateLimitsFor(card.hostID, card.providerID); ok {
-			reported = append(reported, rl)
+	for _, prov := range st.Providers {
+		if usage.SupportsLimits(prov.ID) && prov.Available && !st.IsRemoteHost(prov.HostID) && !listed[prov.ID] {
+			add(protocol.ProviderRateLimits{ProviderID: prov.ID, HostID: "local"}, plans[prov.ID])
 		}
 	}
-	latest := make(map[string]protocol.ProviderRateLimits)
-	for _, rl := range usage.OnePerAccount(reported) {
-		latest[state.RateLimitKey(rl.HostID, rl.ProviderID)] = rl
-	}
-	out := cards[:0]
-	for _, card := range cards {
-		if _, ok := st.RateLimitsFor(card.hostID, card.providerID); ok {
-			if card.limits, card.seen = latest[state.RateLimitKey(card.hostID, card.providerID)]; !card.seen {
-				continue // Shown on the card of another host.
-			}
-		}
-		out = append(out, card)
-	}
-	return out
+	return cards
 }
 
 // renderSubscriptionLimits renders a card per provider account with a bar
@@ -109,9 +79,7 @@ func renderSubscriptionLimits(st *state.AppState, _ time.Time) {
 		}
 		shown := make([]protocol.ProviderRateLimits, 0, len(cards))
 		for _, card := range cards {
-			if card.seen {
-				shown = append(shown, card.limits)
-			}
+			shown = append(shown, card.limits)
 		}
 		// Redraw for countdowns, resets and the next poll, never every frame.
 		if d := st.RateLimitRefreshIn(now, shown...); d > 0 {
@@ -128,26 +96,22 @@ func renderSubscriptionLimits(st *state.AppState, _ time.Time) {
 		})
 		ui.Row().Key("usage-limits-card").Style(s.Width(s.Fill), s.Gap(theme.Space12), s.Wrap(true), s.Align(s.Start)).Children(func() {
 			for _, card := range cards {
-				key := "usage-limits-" + state.RateLimitKey(card.hostID, card.providerID)
-				rl, ok := card.limits, card.seen
-				plan := card.plan
-				if plan == "" && ok {
-					plan = rl.PlanLabel
-				}
+				rl, plan := card.limits, card.plan
+				key := "usage-limits-" + state.UsageKey(rl)
 				setSurface(ui.Column().Key(key)).
 					Style(s.Grow(1), s.Basis(260), s.Padding(theme.Space16), s.Gap(theme.Space12)).
 					Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-							name := usage.AccountName(st, protocol.ProviderRateLimits{ProviderID: card.providerID, HostID: card.hostID})
+							name := usage.AccountName(st, rl)
 							theme.Label(theme.BodyStrong, name, s.Color{}).Style(s.SingleLine(true))
 							if plan != "" {
 								theme.NeutralChip(plan)
 							}
 						})
-						if ok && len(rl.Windows) > 0 {
+						if len(rl.Windows) > 0 {
 							usage.WindowRows(key, p, rl, now)
 						}
-						theme.Label(theme.Small, usage.StatusLine(rl, ok, now), p.TextMuted)
+						theme.Label(theme.Small, usage.StatusLine(rl, true, now), p.TextMuted)
 					})
 			}
 		})

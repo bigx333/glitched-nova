@@ -693,3 +693,39 @@ func TestSidebarUsageOnRemoteHubNamesTheHub(t *testing.T) {
 	mustUsageIcon(t, tt, hubIcon)
 	mustUsageIcon(t, tt, "Codex · VPS usage limits")
 }
+
+// A pooled Claude login keeps its icon when its usage can't be read, and the
+// details say why. Two accounts of a provider are told apart.
+func TestSidebarUsageShowsEveryPooledAccount(t *testing.T) {
+	pooled := func(id, name string, number int) protocol.ProviderRateLimits {
+		rl := usageLimits("claude", 42, 7)
+		rl.PoolAccountID, rl.AccountKey, rl.AccountName, rl.AccountNumber = id, id, name, number
+		return rl
+	}
+	one, two := pooled("p1", "work@example.com", 1), pooled("p2", "home@example.com", 2)
+	one.Windows, one.UpdatedAt, one.Unavailable = nil, nil, "Anthropic refused to show this account's usage (HTTP 403). Sign in to it again in Settings → Account pool."
+	st, tt, pal, _ := usageFooter(t, state.NavBottom, one)
+	const first, second = "Claude Code · work@example.com usage limits", "Claude Code · home@example.com usage limits"
+	tip, r := mustUsageIcon(t, tt, first)
+	if tip != "Claude Code · work@example.com · usage not known" {
+		t.Errorf("tooltip %q", tip)
+	}
+	if badge := (ui.Rect{X: r.X + r.W - 10, Y: r.Y + r.H - 10, W: 8, H: 8}); iconHas(tt, badge, pal.Text) {
+		t.Error("the only account has a number")
+	}
+	if err := tt.Click(first); err != nil {
+		t.Fatal(err)
+	}
+	settleFrame(tt)
+	for _, want := range []string{"Claude Code usage", "work@example.com", one.Unavailable} {
+		if !tt.HasText(want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	st.UpsertRateLimits(two)
+	settleFrame(tt)
+	mustUsageIcon(t, tt, second)
+	if !tt.HasText("Account 1 · work@example.com") {
+		t.Errorf("the open details don't say which account: %q", tt.Texts())
+	}
+}
