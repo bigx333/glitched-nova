@@ -1990,7 +1990,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID), pauseEdited(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -2708,6 +2708,9 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	if target == nil {
 		return protocol.MessageSendResult{}, store.ErrNotFound
+	}
+	if target.EditID != "" {
+		return protocol.MessageSendResult{}, protocol.NewRPCError(protocol.ErrCodeConflict, "This message is being edited. Save or cancel the edit first.", false)
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
@@ -5895,19 +5898,16 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 					return
 				}
-				if queue, _ := e.store.ListQueuedMessages(ctx, threadID); len(queue) > 0 {
+				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
+				if len(queue) > 0 && queue[0].EditID == "" {
 					next = &queue[0]
 				} else {
+					if len(queue) > 0 {
+						e.holdForEdit(ctx, queue[0])
+					}
 					told = e.startNewsTurnLocked(ctx, threadID, false)
 				}
 			}
-		}
-		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		gone := func() {
-			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-				ProjectID: projectID,
-				ThreadID:  threadID,
-			})
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5916,21 +5916,29 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		if next == nil {
 			return
 		}
-		var attIDs []string
-		for _, a := range next.Attachments {
-			attIDs = append(attIDs, a.ID)
-		}
-		p := queuedSendParams(*next, attIDs, "auto")
-		if internal {
-			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
-				gone()
-			}
-			return
-		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
+		e.sendQueuedLocked(ctx, projectID, *next)
+	}()
+}
+
+// sendQueuedLocked sends the next message of a queue whose thread has no turn.
+func (e *Engine) sendQueuedLocked(ctx context.Context, projectID string, next protocol.QueuedMessage) {
+	gone := func() {
+		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+			ProjectID: projectID,
+			ThreadID:  next.ThreadID,
+		})
+	}
+	attIDs := attachmentIDs(next.Attachments)
+	p := queuedSendParams(next, attIDs, "auto")
+	if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+		if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), next.ThreadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
 			gone()
 		}
-	}()
+		return
+	}
+	if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
+		gone()
+	}
 }
 
 // drainAfterProviderTurn drains the queue after a provider-started turn ended

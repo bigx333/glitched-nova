@@ -844,6 +844,11 @@ type QueuedMessage struct {
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
 
+	// EditID names the edit that keeps the message from being sent.
+	EditID string `json:"editId,omitempty"`
+	// EditDue says that it would have been sent if it weren't for the edit.
+	EditDue bool `json:"-"`
+
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
 	// StartedBy is for the run that the message starts.
