@@ -112,11 +112,11 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 	s.ConfirmLosses("", "", what, ask, nil, protocol.ThreadDeleteParams{}, do)
 }
 
-func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview) (title, body, label string, how protocol.ThreadDeleteParams) {
+// sandboxQuestion asks about sandboxes. how has the earlier yeses and the one to this.
+func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview, before protocol.ThreadDeleteParams) (title, body, label string, how protocol.ThreadDeleteParams) {
+	how.ID, how.Agreed = before.ID, before.Agreed
 	for _, p := range ask {
-		if p.SandboxID != "" {
-			how.Agreed = append(how.Agreed, p.AgreeID())
-		}
+		how.AgreeTo(p)
 		if p.OnlyRemove {
 			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
 		} else {

@@ -105,6 +105,98 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 	}
 }
 
+// subagentBeyond has a machine start a subagent of its thread on a further one,
+// with a file that is only there. It returns the file.
+func subagentBeyond(t *testing.T, on *server.Server, parentID string) (file string) {
+	t.Helper()
+	ctx := t.Context()
+	third := startTestServer(t)
+	cli := newConnectedClient(t, on, on.Tokens().Full, protocol.ScopeFull)
+	host, err := cli.HostAdd(ctx, protocol.HostAddParams{Name: "third", Transport: protocol.HostTransportDirect, HTTPURL: third.URL(), WSURL: third.WSURL(), Token: third.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := third.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "third", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := cli.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parentID, Title: "Beyond", Prompt: "inspect", HostID: host.ID, ProjectID: proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cli.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parentID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var th protocol.Thread
+	eventually(t, 8*time.Second, func() bool {
+		th, _ = third.Store().GetThread(ctx, got.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "the subagent beyond did not settle")
+	file = filepath.Join(th.WorktreePath, "beyond.go")
+	if err := os.WriteFile(file, []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// A subagent on another machine has one on a third. The question names its work
+// and where that is.
+func TestDeletingAThreadAsksForWorkBeyondTheNextMachine(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	there, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: here.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect", HostID: host.ID, ProjectID: there.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var th protocol.Thread
+	eventually(t, 8*time.Second, func() bool {
+		th, _ = peer.Store().GetThread(ctx, got.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "the subagent did not settle")
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "there.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beyond := subagentBeyond(t, peer, th.ID)
+
+	_, err = user.ThreadDelete(ctx, parent.ID)
+	losses := protocol.WorkLossesToConfirm(err)
+	if len(losses) != 2 || losses[0].Machine != "worker" || losses[1].Machine != "third" {
+		t.Fatalf("got %v, want the work on both machines", err)
+	}
+	if _, err := os.Stat(beyond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(beyond); !os.IsNotExist(err) {
+		t.Fatalf("the work beyond is still there: %v", err)
+	}
+}
+
 func TestWorktreeDeletePreview(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -170,6 +262,7 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var onBox []string
 	for range 2 {
 		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect", HostID: box.Host.ID, ProjectID: there.ID})
 		if err != nil {
@@ -190,16 +283,28 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(th.WorktreePath, "mine.go"), []byte("package x\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		onBox = append(onBox, th.ID)
 	}
+	beyond := subagentBeyond(t, peer, onBox[0]) // A yes to the sandbox isn't one to this.
 	var goes protocol.ThreadDeletePreviewResult
-	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &goes); err != nil || len(goes.Sandboxes) != 1 || len(goes.Losses) != 0 {
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &goes); err != nil || len(goes.Sandboxes) != 1 || len(goes.Losses) != 1 || goes.Losses[0].Machine != "third" {
 		t.Fatalf("the preview has %+v, %v", goes, err)
 	}
 	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, DeleteSandbox: true, AllowHistoryLoss: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 || adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("a yes for another sandbox: %v", err)
 	}
-	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{goes.Sandboxes[0].AgreeID()}}); err != nil {
+	box0 := goes.Sandboxes[0].AgreeID()
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{box0}}); len(protocol.WorkLossesToConfirm(err)) != 1 || adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("a yes to the sandbox alone: %v", err)
+	}
+	if _, err := os.Stat(beyond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{box0, goes.Losses[0].ID}}); err != nil {
 		t.Fatalf("asked again: %v", err)
+	}
+	if _, err := os.Stat(beyond); !os.IsNotExist(err) {
+		t.Fatalf("the work beyond is still there: %v", err)
 	}
 	if n := adapter.deleteCalls.Load(); n != 1 {
 		t.Fatalf("the sandbox was deleted %d times", n)

@@ -47,9 +47,8 @@ func (s *AppState) ConfirmLosses(title, base, what string, sandboxes []protocol.
 	label := "Delete"
 	how.Agreed = slices.Clone(how.Agreed)
 	if len(sandboxes) > 0 {
-		heading, body, button, yes := sandboxQuestion(what, sandboxes)
+		heading, body, button, yes := sandboxQuestion(what, sandboxes, how)
 		title, label, parts = cmp.Or(title, heading), button, append(parts, body)
-		yes.ID, yes.Agreed = how.ID, append(how.Agreed, yes.Agreed...)
 		how = yes
 	}
 	if len(losses) > 0 {

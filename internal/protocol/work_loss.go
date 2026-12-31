@@ -17,9 +17,11 @@ type WorkLoss struct {
 	// ID stands for this folder with exactly these files and commits. A caller
 	// confirms with it, so work that came later isn't covered. It is empty if
 	// nothing would be lost.
-	ID     string `json:"id,omitempty"`
-	Path   string `json:"path"`
-	Branch string `json:"branch,omitempty"`
+	ID   string `json:"id,omitempty"`
+	Path string `json:"path"`
+	// Machine is where the folder is, or empty if on the one that was asked.
+	Machine string `json:"machine,omitempty"`
+	Branch  string `json:"branch,omitempty"`
 
 	// The lists have the first WorkLossNames, and the counts are of all.
 	Changed      []string `json:"changed,omitempty"` // not committed
@@ -143,7 +145,11 @@ func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 func DescribeWorkLosses(losses []WorkLoss) string {
 	var parts []string
 	for _, l := range losses {
-		parts = append(parts, l.Path+":\n"+l.Consequences())
+		where := l.Path
+		if l.Machine != "" {
+			where += " on " + l.Machine
+		}
+		parts = append(parts, where+":\n"+l.Consequences())
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -182,4 +188,27 @@ func JoinNeedsConfirm(sandboxes, work error) error {
 		WorkLossNeedsConfirm
 	}{SandboxDeleteNeedsConfirm{SandboxDeletesToConfirm(a)}, WorkLossNeedsConfirm{WorkLossesToConfirm(b)}})
 	return e
+}
+
+// Add adds what other has and r lacks.
+func (r *ThreadDeletePreviewResult) Add(other ThreadDeletePreviewResult) {
+	for _, l := range other.Losses {
+		if l.ID != "" && !slices.ContainsFunc(r.Losses, func(have WorkLoss) bool { return have.ID == l.ID }) {
+			r.Losses = append(r.Losses, l)
+		}
+	}
+	for _, p := range other.Sandboxes {
+		if p.SandboxID == "" || !slices.ContainsFunc(r.Sandboxes, func(have SandboxDeletePreview) bool { return have.SandboxID == p.SandboxID }) {
+			r.Sandboxes = append(r.Sandboxes, p)
+		}
+	}
+}
+
+// From is r as a machine told it, to pass on: its own folders get its name.
+func (r ThreadDeletePreviewResult) From(machine string) ThreadDeletePreviewResult {
+	r.Losses = slices.Clone(r.Losses)
+	for i := range r.Losses {
+		r.Losses[i].Machine = cmp.Or(r.Losses[i].Machine, machine, "another machine")
+	}
+	return r
 }

@@ -46,3 +46,25 @@ func TestAYesIsForOneSandbox(t *testing.T) {
 		t.Error("an app without IDs passes for one with them")
 	}
 }
+
+// The last answer about a sandbox is the one that counts.
+func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
+	a, b := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}, SandboxDeletePreview{SandboxID: "b", Copy: SandboxCopyCurrent}
+	p := ThreadDeleteParams{Agreed: []string{"work"}}
+	p.AgreeTo(a)
+	p.AgreeTo(b)
+	removable := a
+	removable.OnlyRemove = true
+	p.AgreeTo(removable)
+	if yes, _ := p.AgreesTo(a); yes {
+		t.Error("the old yes to deleting it still counts")
+	}
+	for _, still := range []SandboxDeletePreview{removable, b} {
+		if yes, _ := p.AgreesTo(still); !yes {
+			t.Errorf("no yes to %+v in %v", still, p.Agreed)
+		}
+	}
+	if p.Agreed[0] != "work" {
+		t.Errorf("the yes to the work is gone: %v", p.Agreed)
+	}
+}

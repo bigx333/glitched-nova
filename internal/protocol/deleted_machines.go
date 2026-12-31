@@ -80,6 +80,19 @@ func (p SandboxDeletePreview) AgreeID() string {
 	return agreeSandbox + "delete:" + p.SandboxID
 }
 
+// AgreeTo adds the user's yes to what p says. It replaces an earlier one about
+// the same sandbox, of which something else was said then.
+func (d *ThreadDeleteParams) AgreeTo(p SandboxDeletePreview) {
+	if p.SandboxID == "" {
+		return
+	}
+	d.Agreed = slices.DeleteFunc(slices.Clone(d.Agreed), func(id string) bool {
+		_, of, _ := strings.Cut(id, ":")
+		return strings.HasPrefix(id, agreeSandbox) && of == p.SandboxID
+	})
+	d.Agreed = append(d.Agreed, p.AgreeID())
+}
+
 // AgreesTo reports whether the user agreed to what p says. byID is false if the
 // app only has the fields that aren't of one sandbox.
 func (d ThreadDeleteParams) AgreesTo(p SandboxDeletePreview) (yes, byID bool) {

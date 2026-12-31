@@ -3050,15 +3050,11 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
-	sandboxes, err := s.subagentSandboxes(ctx, p.ID)
+	goes, err := s.deletionPreview(ctx, []string{p.ID})
 	if err != nil {
 		return err
 	}
-	losses, err := s.workLosses(ctx, p.ID)
-	if err != nil {
-		return err
-	}
-	if err := protocol.JoinNeedsConfirm(errUnlessConfirmed(p, sandboxes...), errUnlessAgreed(p, losses)); err != nil {
+	if err := errUnlessAgreedToAll(p, goes); err != nil {
 		return err
 	}
 	s.untrackNewbornCaptain(p.ID)
