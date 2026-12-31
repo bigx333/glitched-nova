@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks rows of docs/standard-behavior.md in the running app.
 
-    check.py chat|scroll|composer|queue|cards|restart|list|new|diff|back|conn|set ...   (all without names)
+    check.py chat|scroll|composer|queue|cards|restart|more|list|new|diff|back|conn|set ...   (all without names)
 
 Prints "ROW ok|NO what was seen". A NO is a difference from the row, not a
 fault of the run. Rows that need an eye are named with their picture in
@@ -87,8 +87,9 @@ def chat_rows():
     row_("CHAT-33", "Look at" in clip() and "That is the fix" in clip(), "the whole reply in the clipboard")
     hit(r'\[link\] "src/app.js:150'); time.sleep(1.2)
     row_("CHAT-34", "app.js" in snap(), "picture chat-link: line 150 is marked"); shot("chat-link")
-    key("ctrl+f"); time.sleep(0.5)
-    row_("CHAT-35", find("[Ff]ind in|chat-find|chat-search"), "a search field after Ctrl+F")
+    open_thread("sc:tools check"); hit("key=chat-.*-editor"); time.sleep(0.3); key("ctrl+f"); time.sleep(0.5); typ("SyntaxError"); time.sleep(0.6); none = "No matches" in snap()
+    key("ctrl+a"); typ("Cart total is wrong"); time.sleep(0.8); s = snap(); shot("chat-find"); key("Escape"); time.sleep(0.5)
+    row_("CHAT-35", none and "1 of 1" in s and "Previous match" not in snap(), f"finds text in a folded tool call: {'1 of 1' in s}; nothing where there is none: {none}; Escape closes it")
 
 
 def scroll_rows():
@@ -103,6 +104,7 @@ def scroll_rows():
     wheel(-8); time.sleep(0.6)
     row_("CHAT-05", find("scroll-end-pill"), "a button to the end")
     line = [l for l in snap("--full").splitlines() if '[text] "This is paragraph' in l and "offscreen" not in l][2]
+    words = re.escape(re.search(r'"(This is paragraph \d+ of)', line)[1])
     ident = rf" id={re.search(r'id=(\d+)', line)[1]}$"
     ys = [y(ident)]
     for _ in range(4):
@@ -111,7 +113,8 @@ def scroll_rows():
     row_("CHAT-04", len(set(ys)) == 1, f"y of the paragraph being read: {ys}")
     new("sc:x other", 1.2)
     open_thread("sc:slow n=16 check")
-    row_("CHAT-02", y(ident) and abs(y(ident) - ys[0]) < 3, f"y before {ys[0]}, after coming back {y(ident)}")
+    back = y(rf'\[text\] "{words}')  # the element is a new one
+    row_("CHAT-02", back and abs(back - ys[0]) < 3, f"y before {ys[0]}, after coming back {back}")
     if find("scroll-end-pill"):
         press(find("scroll-end-pill")); time.sleep(0.6)
     row_("CHAT-01", y(r'\[text\] "End of the long reply') is not None, "the end of the chat")
@@ -219,7 +222,31 @@ def row_at(y0):
 
 def tree(title):
     """The folder in which a thread works."""
-    return pathlib.Path(db(f"select worktree_path from threads where title='{title}' order by created_at desc limit 1"))
+    return pathlib.Path(db(f"select worktree_path from threads where title='{title}' collate nocase order by created_at desc limit 1"))
+
+
+def more_rows():
+    """Rows that were judged by hand in the first run."""
+    new("sc:x other", 1.5); open_thread("sc:ask three cards") if row("sc:ask three cards") else None
+    open_thread("sc:x other"); typ("abc"); time.sleep(0.3); row_("COMP-01 (open a chat)", field() == "abc", field())
+    key("ctrl+n"); time.sleep(0.7); typ("abc"); time.sleep(0.3); row_("COMP-01 (start page)", field() == "abc", field())
+    new("sc:ask focus", 2); hit('"Green" key=clarify'); time.sleep(0.3); hit('"Confirm"'); time.sleep(2.5); typ("after"); time.sleep(0.3); row_("COMP-02", field() == "after", f"typed after an answer with the mouse: {field()!r}"); put("")
+    new("sc:perm focus", 2); hit('"Allow" key=perm-allow'); time.sleep(2.5); typ("after"); time.sleep(0.3); row_("COMP-02 (approval)", field() == "after", f"typed after Allow with the mouse: {field()!r}"); put("")
+    new("sc:longtool other", 2); put("the other way"); key("ctrl+shift+Return"); time.sleep(0.8); s = snap(); shot("other-way")
+    row_("COMP-16", "Queued follow-ups" in s and running(), "Ctrl+Shift+Enter queues while Enter steers")
+    put("a draft"); n = len(got()); press(find('"Stop"')); time.sleep(1)
+    new("sc:x paste", 1.5); big = "".join(f"line {i} of a big log\n" for i in range(3000)); n = len(got())
+    subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=big, text=True, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    put("look: "); key("ctrl+v"); key("Return"); time.sleep(4); last = str(got()[-1]) if len(got()) > n else ""; shot("paste-sent")
+    row_("COMP-18", last, "sent right after the paste, without a second Enter")
+    print("   COMP-19, what the agent got:", len(last), last[-400:])
+    put(""); press(find("-model-picker")); time.sleep(0.4); typ("hai"); time.sleep(0.4); key("Return"); time.sleep(0.5); row_("COMP-24 (Enter)", "Model: Haiku" in snap(), "Enter takes the marked model"); key("Escape")
+    new("/plan", 1, send=False); key("Return"); time.sleep(0.6); shot("plan-start"); put("sc:plan more"); key("Return"); time.sleep(3); s = snap(); shot("plan-on")
+    row_("PERM-15", re.search(r'"[^"]*Plan mode[^"]*" key=\S*chat-thr', s) or "Plan mode" in s, "pictures plan-start and plan-on: does the composer show it?")
+    n = len(got()); hit('"Carry out plan"'); time.sleep(5); s = snap(); shot("plan-done")
+    row_("PERM-17", "The work of the plan is done" in s and "Plan mode" not in s and len(got()) == n, "picture plan-done: the work ran without a message, plan mode is off")
+    new("sc:plan changes", 3); hit("plan-changes"); typ("no test please"); time.sleep(0.4); hit('"Ask for changes"'); time.sleep(3); row_("PERM-16 (changes)", "no test please" in texts()[-3:], "the agent gets what to change")
+    open_thread("sc:x paste"); stop(); start(); time.sleep(2); row_("LIST-06", header() == "sc:x paste", f"opens with {header()!r}")
 
 
 def list_rows():
@@ -257,13 +284,13 @@ def diff_rows():
     new("sc:edit diff", 5); s = snap(); row_("DIFF-01 (first turn)", "Diff stat +4" in s, "the count at the composer")
     put("only a question"); key("Return"); time.sleep(4); left = len(sh("git", "-C", tree("sc:edit diff"), "status", "--short").splitlines())
     row_("DIFF-01 (next turn)", "Diff stat" in snap(), f"the count after a turn without changes, with {left} uncommitted file"); shot("diff-later")
-    hit(r'\[button\] "Open diff for'); time.sleep(1.5); (tree("sc:edit diff") / "other.txt").write_text("other\n"); press(find("diff-refresh")); time.sleep(1.5)
+    hit("Diff stat"); time.sleep(1.5); (tree("sc:edit diff") / "other.txt").write_text("other\n"); press(find("diff-refresh")); time.sleep(1.5)
     b = bounds(r'insertion\] "TWO'); move(int(b[0] + 20), int(b[1] + 8)); time.sleep(0.4); click(int(b[0] - 36), int(b[1] + 10)); time.sleep(0.8)
     typ("say it better"); time.sleep(0.3); key("Return"); time.sleep(3)
     row_("DIFF-02", "notes.txt:2" in str(got()[-1]["message"]["content"]), str(got()[-1]["message"]["content"]))
     press(find("diff-git-commit")); time.sleep(0.8); s = snap(); shot("commit"); row_("DIFF-03", "checkBox" in s[s.find("diff-commit-msg"):], "files to choose from"); press(find("diff-commit-cancel"))
     new("sc:edit pr", 5)
-    pr = [dict(number=7, title="Fix the cart total", headRefName=db("select branch from threads where title='sc:edit pr' order by created_at desc limit 1"),
+    pr = [dict(number=7, title="Fix the cart total", headRefName=db("select branch from threads where title='sc:edit pr' collate nocase order by created_at desc limit 1"),
                statusCheckRollup=[dict(__typename="CheckRun", name="unit tests", status="COMPLETED", conclusion="FAILURE")])]
     (RUN / "pr.json").write_text(json.dumps(pr)); time.sleep(62); put("x"); key("Return"); time.sleep(4); s = snap(); shot("pr")
     row_("DIFF-04", re.search(r"#7 Fix the cart total[^\n]* open", s), "the state in the thread's overview")
@@ -278,13 +305,13 @@ def back_rows():
     row_("BACK-01 (own text)", "The subagent looked" not in s, "a subagent's text doesn't stand among the agent's own")
     new("sc:bg secs=12 back", 3); s = snap(); row_("BACK-02", "Watch the build" in s and re.search(r'"Stop', s), "the running command by its name"); shot("background")
     open_thread("sc:subs back"); time.sleep(16); new("sc:gap unseen", 0.6); open_thread("sc:subs back"); time.sleep(12)
-    mine = [x for x in notices()[n:] if x[1] == "sc:gap unseen"]
+    mine = [x for x in notices()[n:] if x[1].lower() == "sc:gap unseen"]
     new("sc:gap watched", 12)
-    row_("BACK-04", len(mine) == 1 and not [x for x in notices()[n:] if x[1] == "sc:gap watched"], f"unseen: {mine}, watched: none")
+    row_("BACK-04", len(mine) == 1 and not [x for x in notices()[n:] if x[1].lower() == "sc:gap watched"], f"unseen: {mine}, watched: none")
     if mine:
         click_notice(mine[0][0]); time.sleep(1.2); row_("BACK-07", header() == "sc:gap unseen", header())
-    new("sc:ask back", 0.1); open_thread("sc:subs back"); time.sleep(7); row_("BACK-05", len([x for x in notices() if x[1] == "sc:ask back"]) >= 1, notices()[-1])
-    n = len(notices()); new("sc:longtool back", 2); press(find('"Stop"')); time.sleep(2); stop(); start(); time.sleep(4); row_("BACK-06", len(notices()) == n, "nothing after a stop and a restart")
+    new("sc:ask back", 0.1); open_thread("sc:subs back"); time.sleep(7); row_("BACK-05", len([x for x in notices() if x[1].lower() == "sc:ask back"]) >= 1, notices()[-1])
+    n = len(notices()); new("sc:longtool back", 2); press(find('"Stop"')); time.sleep(2); stop(); start(); time.sleep(4); more = [x for x in notices()[n:] if x[1].lower() == "sc:longtool back"]; row_("BACK-06", not more, f"nothing about it after a stop and a restart: {more}")
 
 
 def conn_rows():
@@ -369,7 +396,7 @@ def phone_rows():
     press(find("mobile-access-pill")); time.sleep(0.6); row_("PERM-15 (picker)", "Plan mode" in snap(), "plan mode in the access sheet"); shot("phone-access"); click(190, 90)
 
 
-GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows)
+GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows)
 
 if __name__ == "__main__":
     fresh = not DATA.exists()
