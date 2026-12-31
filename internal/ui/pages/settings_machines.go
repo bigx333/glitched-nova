@@ -1078,7 +1078,7 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 									return
 								}
 								if activeWakeKey != "" {
-									st.SetBoatWaking(activeWakeKey, false)
+									defer st.FinishMachineWake(activeWakeKey, err)
 								}
 								if err != nil {
 									ss.devicesRev.Set(ss.devicesRev.Peek() + 1)

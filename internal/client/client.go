@@ -387,6 +387,13 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 	}
 }
 
+// CanSend reports whether a call can go out on the current connection.
+func (c *Client) CanSend() bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.sendsLocked()
+}
+
 // sendsLocked reports whether the connection still sends. One that was given up
 // doesn't, though its WebSocket may answer a ping until it closes a moment later.
 // It needs connMu.
@@ -494,6 +501,12 @@ func via(ctx context.Context, method string) []string {
 		return r.Passed[len(r.Passed)-1:]
 	}
 	return r.Passed
+}
+
+// ConnectionLost reports a broken link to a daemon. ErrNotSent distinguishes
+// a request still waiting to go out from one whose answer may have been lost.
+func ConnectionLost(err error) bool {
+	return errors.Is(err, ErrConnectionLost) || errors.Is(err, ErrClientClosed)
 }
 
 // ErrNotSent says that a request never went out, so it can't have done anything.

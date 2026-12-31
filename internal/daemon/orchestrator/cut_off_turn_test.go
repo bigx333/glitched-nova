@@ -197,11 +197,12 @@ func TestKilledTurnOfAThreadThatMoved(t *testing.T) {
 	r.recover()
 	r.StartEffectWorkers(ctx)
 	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "the end isn't stored")
-	for _, dir := range []string{other, r.dir} {
-		move(dir)
-		if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err == nil || !strings.Contains(err.Error(), "the latest turn has no checkpoint") {
-			t.Errorf("a rollback in %s changes %+v, %v", filepath.Base(dir), p.Files, err)
-		}
+	if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err == nil || !strings.Contains(err.Error(), "These files belong to "+r.dir+",") {
+		t.Errorf("a rollback in the other folder changes %+v, %v", p.Files, err)
+	}
+	move(r.dir)
+	if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err != nil || p.CheckpointID == "" || len(p.Files) != 0 {
+		t.Errorf("a rollback to the end of the turn changes %+v, %v", p.Files, err)
 	}
 }
 

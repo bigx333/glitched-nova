@@ -125,8 +125,28 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 	}
 	hub, run := s.OnHub(s.RunBackend)
 	host := s.threadHostID(threadID)
-	isBoat := host != "" && s.BoatHostStatus(host).Label != ""
-	asleep := isBoat && s.BoatHostStatus(host).DeferReads
+	machine := s.SandboxStatus(host)
+	if machine.IsDeleted() {
+		s.endRollback(threadID)
+		s.PushToast(ToastWarning, machine.Label, machine.Detail)
+		return
+	}
+	asleep := machine.DeferReads
+	h, _ := s.HostByID(host)
+	provider, _ := s.hostSandboxProvider(host, h)
+	boat := provider == protocol.SandboxProviderBoat
+	offerWake := func() {
+		s.AskHere("Machine is sleeping", "Wake this machine to see which files would change. You can cancel after the preview.", "Wake", false, func() {
+			if s.threadHostID(threadID) == host {
+				s.wakeMachine(host, func() { s.askToRollBack(a) })
+			}
+		})
+	}
+	if asleep && !boat {
+		s.endRollback(threadID)
+		offerWake()
+		return
+	}
 	var connected protocol.Host
 	var p protocol.ThreadRollbackPreview
 	run(s.MessageTimeout(threadID, RollbackTimeout), func(ctx context.Context) error {
@@ -142,7 +162,7 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID, BeforeMessageID: a.messageID}, &p)
 		}
 		err := ask()
-		if err != nil && isBoat && !asleep && strings.Contains(err.Error(), "Boat machine is asleep") {
+		if boat && err != nil && !asleep && strings.Contains(err.Error(), "machine is asleep") {
 			if err = wake(); err == nil {
 				err = ask()
 			}
@@ -152,6 +172,11 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 		s.endRollback(threadID)
 		if connected.ID != "" {
 			s.UpsertHost(connected)
+		}
+		// The machine may have stopped since the last host update.
+		if !boat && host != "" && err != nil && strings.Contains(err.Error(), "machine is asleep") {
+			offerWake()
+			return
 		}
 		if a.messageID != "" {
 			s.askBeforeEdit(a, p, err)
@@ -204,8 +229,12 @@ func (s *AppState) askBeforeEdit(a rollbackAsk, p protocol.ThreadRollbackPreview
 		a.send(nil) // An older Nova can't say, or there is nothing to restore.
 		return
 	case err != nil:
+		why := rpcMessage(err)
+		if rpcErr := (*protocol.RPCError)(nil); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodePrecondition {
+			why = "Nova can't tell which files changed since this message: " + why
+		}
 		m = &ModalState{Kind: "confirm", Title: "Send without restoring files?", ConfirmLabel: "Send",
-			Body:      "Nova can't tell which files changed since this message: " + rpcMessage(err) + "\n\nIf you send it, the files stay as they are now.",
+			Body:      why + "\n\nIf you send it, the files stay as they are now.",
 			OnConfirm: s.ifSameHub(func() { a.send(nil) })}
 	default:
 		m = RollbackQuestion(p, "the last checkpoint before this message, from "+p.CheckpointAt.Local().Format("Jan 2, 15:04"))

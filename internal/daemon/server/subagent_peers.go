@@ -17,7 +17,7 @@ import (
 // The public RPCs authorize the caller against its local tree. Only the hub
 // can import an external edge on a paired daemon. Do not put this method in
 // the agent allowlist or forward an arbitrary client-selected RPC through it.
-const methodSubagentPeer = "subagent.peer"
+const methodSubagentPeer = hosts.MethodSubagentPeer
 
 type peerSubagentRequest struct {
 	ID            string
@@ -203,6 +203,27 @@ func (s *Server) peerSubagentSnapshot(ctx context.Context, id string, result any
 	return r, nil
 }
 
+// The peer has one wire method for commands, snapshots, diffs and receipts.
+// Only commands may start the machine or reset its idle timer.
+func (s *Server) callSubagentPeer(ctx context.Context, hostID string, p peerSubagentRequest, out any) error {
+	if p.Start == nil && p.Message == nil && p.Publish == nil && p.Stop == nil {
+		cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+		if err != nil {
+			return err
+		}
+		if cli == nil {
+			return hosts.ErrLocalHost
+		}
+		return cli.Call(ctx, methodSubagentPeer, p, out)
+	}
+	return s.proxyTypedRPC(ctx, hostID, methodSubagentPeer, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+		if p.Start != nil {
+			p.Draft.PermissionMode, err = s.startAccess(ctx, p.ID, p.Start.Placement)
+		}
+		return p, err
+	}), out)
+}
+
 func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p peerSubagentRequest) (peerSubagentResponse, error) {
 	unlock := s.subagentPeerLocks.Lock(t.ID)
 	defer unlock()
@@ -240,12 +261,7 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 			return r, err
 		}
 	}
-	if err := s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
-		if p.Start != nil {
-			p.Draft.PermissionMode, err = s.startAccess(ctx, t.ID, p.Start.Placement)
-		}
-		return p, err
-	}), &r); err != nil {
+	if err := s.callSubagentPeer(ctx, t.HostID, p, &r); err != nil {
 		// Clear the durable watch only on a definitive peer rejection. Leave
 		// ambiguous transport failures active so watchSubagentPeers reconciles,
 		// and so an earlier start whose answer was lost: it may run there.
@@ -271,7 +287,7 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 	// replay is harmless because the hub retained the report watermark.
 	if r.State.ReportAt != nil {
 		ack := peerSubagentRequest{ID: t.ID, ParentID: t.ParentThreadID, Acknowledge: r.State.ReportAt}
-		_ = s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, ack, nil)
+		_ = s.callSubagentPeer(ctx, t.HostID, ack, nil)
 	}
 	// The hub owns read/unread state once the snapshot has been committed.
 	// Refresh ReportAt before evaluating changes so a replayed, already-read

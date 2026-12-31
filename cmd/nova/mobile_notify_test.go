@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -316,6 +318,36 @@ func TestPhoneNotificationOpensItsThread(t *testing.T) {
 	st.ActiveHub.ID = "hub-2"
 	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "" || sh.ActiveTab != mobile.TabMore || sh.Page != (mobile.PageRef{Key: "settings/devices"}) || len(st.Toasts) != 1 {
 		t.Fatalf("on another hub: thread %q, tab %d, toasts %+v", sh.ActiveThreadID, sh.ActiveTab, st.Toasts)
+	}
+}
+
+func TestPhoneNotificationGroup(t *testing.T) {
+	question := notice.PushLink("th", "hub-1", true)
+	run := notice.PushLink("th", "hub-1", false)
+	for _, tc := range []struct {
+		name   string
+		links  []string
+		thread string
+	}{
+		{"same thread", []string{question, run, notice.ThreadLink("th", "hub-1")}, "th"},
+		{"other thread", []string{question, notice.PushLink("two", "hub-1", false)}, ""},
+		{"other hub", []string{run, notice.PushLink("th", "hub-2", false)}, ""},
+		{"one remaining", []string{run}, "th"},
+		{"last one dismissed", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakePhone(true, true)
+			st, sh := f.n.st, f.n.sh
+			sh.OpenThreadAt(st, "old", "")
+			data, _ := json.Marshal(tc.links)
+			link := phoneNotificationLink("nova.threads:" + string(data))
+			if !applyMobileDeepLink(link, st, sh) || sh.ActiveThreadID != tc.thread || tc.thread == "" && sh.ActiveTab != mobile.TabInbox {
+				t.Errorf("%s opened thread %q, tab %d", link, sh.ActiveThreadID, sh.ActiveTab)
+			}
+		})
+	}
+	if phoneNotificationLink(question) != question || phoneNotificationLink(phonePushTestLink) != phonePushTestLink {
+		t.Error("changed an individual notification")
 	}
 }
 

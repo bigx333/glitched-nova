@@ -2014,14 +2014,11 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint
 	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	const reply = `COALESCE((SELECT id FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '')`
-	// The folder of the turn, see NoteTurnFolder. Empty if the thread has another one by
-	// now, where a rollback would put its files. A turn that the provider began has no
+	// The folder of the turn, see NoteTurnFolder. A turn that the provider began has no
 	// start of its own: it goes on in the session of the last one.
 	const starts = `FROM effect_outbox e WHERE e.thread_id = runs.thread_id AND e.kind = '` + EffectTurnStart + `'`
 	const folder = `COALESCE((SELECT json_extract(s.payload_json, '$.folder') FROM effect_outbox s
-		JOIN threads t ON t.id = s.thread_id LEFT JOIN projects p ON p.id = t.project_id
-		WHERE s.id = COALESCE((SELECT MAX(e.id) ` + starts + ` AND json_extract(e.payload_json, '$.runId') = runs.id), (SELECT MAX(e.id) ` + starts + `))
-		AND json_extract(s.payload_json, '$.folder') = COALESCE(NULLIF(TRIM(t.worktree_path), ''), TRIM(p.root_path))), '')`
+		WHERE s.id = COALESCE((SELECT MAX(e.id) ` + starts + ` AND json_extract(e.payload_json, '$.runId') = runs.id), (SELECT MAX(e.id) ` + starts + `))), '')`
 	var res CommitResult
 	var aborted int64
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
@@ -3955,6 +3952,22 @@ func (s *Store) GetCheckpoint(ctx context.Context, id string) (protocol.Checkpoi
 	}
 	return scanCheckpoint(rows.Values[0]), nil
 }
+
+// CheckpointFolder returns the folder that a checkpoint is of, or "" if it isn't
+// known. The job that made it has it, see SetProjectFolder.
+func (s *Store) CheckpointFolder(ctx context.Context, cp protocol.Checkpoint) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+capturedFolder+` FROM effect_outbox WHERE thread_id = ? AND kind = ?
+		AND json_extract(payload_json, '$.runId') = ? AND json_extract(payload_json, '$.turnIndex') = ? ORDER BY id DESC LIMIT 1`,
+		cp.ThreadID, EffectCheckpointCapture, cp.RunID, cp.TurnIndex)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
+// capturedFolder is the folder that the job of a checkpoint captures. Older jobs only
+// have the path of the thread.
+const capturedFolder = `COALESCE(json_extract(payload_json, '$.folder'), json_extract(payload_json, '$.worktreePath'))`
 
 // ListCheckpoints returns all checkpoints for a thread ordered by turn_index ASC.
 func (s *Store) ListCheckpoints(ctx context.Context, threadID string) ([]protocol.Checkpoint, error) {

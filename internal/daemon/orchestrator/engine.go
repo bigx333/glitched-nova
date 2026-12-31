@@ -343,6 +343,7 @@ type activeSession struct {
 	permissionMode    protocol.PermissionMode
 	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
+	folder            string // cwd without links, as its process keeps it.
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
@@ -911,7 +912,7 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	// of its thread, and so before the turn that the thread goes on with. It has the
 	// folder as it is by then, also what others changed since the daemon died.
 	recovered, aborted, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted, func(run protocol.Run, folder string) *store.EffectInput {
-		return e.checkpointRequest(run.ThreadID, run.ID, run.Ordinal, folder, e.nowFn())
+		return e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: run.ThreadID, RunID: run.ID, TurnIndex: run.Ordinal, WorktreePath: folder, Folder: folder}, e.nowFn())
 	})
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
@@ -1275,6 +1276,8 @@ type checkpointCaptureEffectPayload struct {
 	RunID        string `json:"runId"`
 	TurnIndex    int    `json:"turnIndex"`
 	WorktreePath string `json:"worktreePath"`
+	// Folder is where WorktreePath led when the agent began to work there.
+	Folder string `json:"folder,omitempty"`
 }
 
 type titleGenerateEffectPayload struct {
@@ -3620,7 +3623,7 @@ func (e *Engine) dispatchTurnToSession(
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
 	if p.CwdOverride == "" {
-		_ = e.store.NoteTurnFolder(ctx, p.startID, as.cwd)
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
 	}
 	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
@@ -4211,6 +4214,7 @@ func (e *Engine) ensureSessionAttempt(
 	if err := e.mayStartAfterLimit(ctx, forRun, login); err != nil {
 		return nil, err
 	}
+	folder := git.RealPathOfGone(cwd)
 	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
@@ -4250,6 +4254,7 @@ func (e *Engine) ensureSessionAttempt(
 		permissionMode:    req.PermissionMode,
 		mayHaveFull:       req.MayHaveFull(),
 		cwd:               cwd,
+		folder:            folder,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
 		providerSessionID: sess.ProviderSessionID(),
@@ -5931,7 +5936,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 
 	if !isolatedWorktree {
-		update.Checkpoint = e.checkpointRequest(as.threadID, runID, turnOrdinal, as.cwd, now)
+		update.Checkpoint = e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: as.threadID, RunID: runID, TurnIndex: turnOrdinal, WorktreePath: as.cwd, Folder: as.folder}, now)
 	}
 
 	if !e.commitEnd(ctx, as, update, threadHint, turnEndDelta) {
@@ -6770,12 +6775,12 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 }
 
 // checkpointRequest has the thread's lane make a checkpoint of the folder after a turn.
-func (e *Engine) checkpointRequest(threadID, runID string, turnIndex int, folder string, now time.Time) *store.EffectInput {
-	if e.snapshots == nil || folder == "" {
+func (e *Engine) checkpointRequest(p checkpointCaptureEffectPayload, now time.Time) *store.EffectInput {
+	if e.snapshots == nil || p.WorktreePath == "" {
 		return nil
 	}
-	payload, _ := json.Marshal(checkpointCaptureEffectPayload{ThreadID: threadID, RunID: runID, TurnIndex: turnIndex, WorktreePath: folder})
-	return &store.EffectInput{ThreadID: threadID, Kind: EffectCheckpointCapture, Payload: payload, ReplaySafe: true, MaxAttempts: 3, AvailableAt: now}
+	payload, _ := json.Marshal(p)
+	return &store.EffectInput{ThreadID: p.ThreadID, Kind: EffectCheckpointCapture, Payload: payload, ReplaySafe: true, MaxAttempts: 3, AvailableAt: now}
 }
 
 var errNoCheckpoint = errors.New("no checkpoint for this workspace")
@@ -6784,9 +6789,10 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	if e.snapshots == nil || p.WorktreePath == "" {
 		return errNoCheckpoint
 	}
+	dir := cmp.Or(p.Folder, p.WorktreePath)
 	// Skip non-git workspaces cleanly.
 	if e.git != nil {
-		if _, err := e.git.CheckoutIdentity(ctx, p.WorktreePath); err != nil {
+		if _, err := e.git.CheckoutIdentity(ctx, dir); err != nil {
 			if git.IsNotRepo(err) {
 				return errNoCheckpoint
 			}
@@ -6800,7 +6806,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		ThreadID:     p.ThreadID,
 		RunID:        p.RunID,
 		TurnIndex:    p.TurnIndex,
-		WorktreePath: p.WorktreePath,
+		WorktreePath: dir,
 		Priority:     git.PriorityBackground,
 	})
 	if err != nil {
@@ -6824,7 +6830,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	}
 	if len(prevCPs) > 0 {
 		prev := prevCPs[len(prevCPs)-1]
-		usable := e.git == nil || e.git.SnapshotUsable(ctx, p.WorktreePath, prev.StorePath, prev.TreeSHA)
+		usable := e.git == nil || e.git.SnapshotUsable(ctx, dir, prev.StorePath, prev.TreeSHA)
 		if prev.TreeSHA != "" && usable {
 			fromSHA = prev.TreeSHA
 		}
@@ -6836,7 +6842,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	var diffStat protocol.DiffStat
 	var changedPaths []string
 	if fromSHA != "" && snapRes.Checkpoint.TreeSHA != "" && fromSHA != snapRes.Checkpoint.TreeSHA {
-		if bundle, derr := e.snapshots.DiffTrees(ctx, p.WorktreePath, objDirs, fromSHA, snapRes.Checkpoint.TreeSHA, ""); derr == nil {
+		if bundle, derr := e.snapshots.DiffTrees(ctx, dir, objDirs, fromSHA, snapRes.Checkpoint.TreeSHA, ""); derr == nil {
 			diffStat = bundle.Diff.DiffStat
 			for _, f := range bundle.Diff.Files {
 				changedPaths = append(changedPaths, f.Path)
