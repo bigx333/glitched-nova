@@ -41,7 +41,7 @@ func (s *Server) handleReplyActionCreate(ctx context.Context, req protocol.Reque
 			return nil, lerr
 		}
 		for i := len(msgs.Messages) - 1; i >= 0; i-- {
-			if m := msgs.Messages[i]; m.Role == protocol.RoleAssistant {
+			if m := msgs.Messages[i]; m.Role == protocol.RoleAssistant && (m.Status != "aborted" || m.Text != "") { // Not the note of a restart.
 				messageID = m.ID
 				runID = firstString(runID, m.RunID)
 				break

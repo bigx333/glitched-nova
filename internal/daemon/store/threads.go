@@ -1951,10 +1951,11 @@ func (s *Store) SetLocalHost(id string) { s.localHost = id }
 
 // ShowCutOff gives each run that was cut off and has yet to go on an answer that
 // ended with it, for the chat to say so under. It may have ended before the agent
-// wrote any, or after one that is whole. It returns the threads that got one.
+// wrote any, or after one that is whole. It returns the threads of all these runs, also
+// of those that got one before a start that didn't come to its end.
 func (s *Store) ShowCutOff(ctx context.Context) ([]string, error) {
 	const unseen = cutOffRun + ` AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = runs.id AND m.role = 'assistant' AND m.status = 'aborted')`
-	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runs WHERE `+unseen)
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runs WHERE `+cutOffRun)
 	if err != nil || len(rows.Values) == 0 {
 		return nil, err
 	}

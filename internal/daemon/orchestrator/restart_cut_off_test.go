@@ -437,6 +437,13 @@ func TestCutOffRunAlwaysShowsIt(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				// Until it is settled what becomes of the run, each start tells the apps of it.
+				if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = ''`}}); err != nil {
+					t.Fatal(err)
+				}
+				if threads, err := r.st.ShowCutOff(ctx); err != nil || !slices.Equal(threads, []string{r.th.ID}) {
+					t.Errorf("told of %q %v", threads, err)
+				}
 				list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
 				if err != nil {
 					t.Fatal(err)
