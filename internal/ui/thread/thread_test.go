@@ -5779,12 +5779,12 @@ func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
 	if err := tt.Click("Edit"); err != nil {
 		t.Fatalf("click Edit: %v", err)
 	}
-	if err := tt.Click("Save & Branch"); err != nil {
-		t.Fatalf("click Save & Branch: %v", err)
+	if err := tt.Click("Send edited message"); err != nil {
+		t.Fatalf("click Send edited message: %v", err)
 	}
 	msg := st.ActiveMessages[tid][0]
 	if msg.VersionCount != 2 || msg.Text != raw {
-		t.Fatalf("expected unchanged Edit draft to save the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
+		t.Fatalf("expected unchanged Edit draft to send the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
 	}
 }
 
@@ -6228,8 +6228,8 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		if err := tt.Click("Edit"); err != nil {
 			t.Fatalf("click Edit: %v", err)
 		}
-		if err := tt.Click("Save & Branch"); err != nil {
-			t.Fatalf("click Save & Branch: %v", err)
+		if err := tt.Click("Send edited message"); err != nil {
+			t.Fatalf("click Send edited message: %v", err)
 		}
 		tt.Frame()
 		msg = st.ActiveMessages[tid][0]

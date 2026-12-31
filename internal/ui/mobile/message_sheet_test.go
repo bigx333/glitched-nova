@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -105,7 +103,7 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 		advanceFrames(tt, time.Second)
 		holdByLabel(t, tt, text)
 		press(t, tt, action)
-		if action != "Edit" && sh.anySheetOpen() {
+		if sh.anySheetOpen() {
 			t.Fatalf("%s: still open", action)
 		}
 	}
@@ -129,306 +127,90 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 	}
 }
 
-// typeEdit replaces the text that is being edited, as the user does.
-func typeEdit(t *testing.T, tt *ui.Tester, sh *Shell, text string) {
-	t.Helper()
-	box, ok := tt.AccessByRole(ui.RoleTextField, "Message")
-	if !ok {
-		t.Fatal("no message is being edited")
-	}
-	tapRect(tt, box.Bounds)
-	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type(text)
-	advanceFrames(tt, time.Second)
-	if got := sh.message.page.Peek().draft.Text.Peek(); got != text {
-		t.Fatalf("typed %q, not %q", got, text)
-	}
-}
-
-// A text that is being edited survives the sheet; Cancel and saving end it.
+// A message is edited in the message box, which has the cursor. Leaving the chat
+// keeps the text; Cancel and sending bring the chat's own draft back.
 func TestEditingAMessageOnThePhone(t *testing.T) {
-	be, _, sh, tt := messagePhone(t)
-	edit := func() *messagePage {
-		t.Helper()
-		holdByLabel(t, tt, "Second try")
-		press(t, tt, "Edit")
-		return sh.message.page.Peek()
-	}
-	edit()
-	typeEdit(t, tt, sh, "Third try")
-	sh.message.open.Set(false)
-	advanceFrames(tt, time.Second)
-	if got := edit().draft.Text.Peek(); got != "Third try" {
-		t.Fatalf("the text is %q again", got)
-	}
-	press(t, tt, "Cancel")
-	pg := edit()
-	if got := pg.draft.Text.Peek(); got != "Second try" {
-		t.Fatalf("after Cancel the text is %q", got)
-	}
-	typeEdit(t, tt, sh, "  ")
-	_ = tt.Click("Save & Branch")
-	if !sh.anySheetOpen() || len(be.asked(protocol.MethodMessageEdit)) != 0 {
-		t.Fatal("saved nothing")
-	}
-	typeEdit(t, tt, sh, "Third try ")
-	press(t, tt, "Save & Branch")
-	if got := be.asked(protocol.MethodMessageEdit); len(got) != 1 || got[0].(protocol.MessageEditParams).Text != "Third try" || !tt.HasText("3/3") || sh.anySheetOpen() {
-		t.Fatalf("sent %+v; texts=%q", got, tt.Texts())
-	}
-}
-
-// What the user has typed stays when the message changes, and when the hub takes
-// an earlier text of it while the user types on.
-func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
-	_, st, sh, tt := messagePhone(t)
-	edit := func(shown string) *messagePage {
-		t.Helper()
-		holdByLabel(t, tt, shown)
-		press(t, tt, "Edit")
-		return sh.message.page.Peek()
-	}
-	dismiss := func() {
-		sh.message.open.Set(false)
-		advanceFrames(tt, time.Second)
-	}
-	edit("Second try")
-	typeEdit(t, tt, sh, "Mine")
-	dismiss()
-	st.ActiveMessages["th-1"][0].Text = "Elsewhere"
-	st.Touch(state.DomainMessages)
-	advanceFrames(tt, time.Second)
-	if got := edit("Elsewhere").draft.Text.Peek(); got != "Mine" {
-		t.Fatalf("Edit begins with %q", got)
-	}
-
-	hub := &slowHub{mockMobileBackend: st.Backend.(*mockMobileBackend)}
-	st.Backend = hub
-	hub.during = func() { // The user opens Edit again before the hub answers.
-		sh.message.open.Set(true)
-	}
-	press(t, tt, "Save & Branch")
-	typeEdit(t, tt, sh, "Mine, and more")
-	dismiss()
-	if got := edit("Mine").draft.Text.Peek(); got != "Mine, and more" {
-		t.Fatalf("after the save, Edit begins with %q", got)
-	}
-}
-
-// A draft stays also if it is the text from before the save under way.
-func TestDraftBackToTheOldTextStays(t *testing.T) {
-	_, st, sh, tt := messagePhone(t)
-	edit := func(shown string) string {
-		t.Helper()
-		holdByLabel(t, tt, shown)
-		press(t, tt, "Edit")
-		return sh.message.page.Peek().draft.Text.Peek()
-	}
-	dismiss := func() {
-		sh.message.open.Set(false)
-		advanceFrames(tt, time.Second)
-	}
-	edit("Second try")
-	typeEdit(t, tt, sh, "Mine")
-	dismiss()
-	var answer func()
-	chat.SaveDraft(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
-		answer = func() { done(work(context.Background())) }
-	}, "th-1", "u1")
-	st.Notify()
-	advanceFrames(tt, time.Second)
-	if got := edit("Mine"); got != "Mine" {
-		t.Errorf("during the save, Edit begins with %q", got)
-	}
-	typeEdit(t, tt, sh, "Second try")
-	dismiss()
-	if got := edit("Mine"); got != "Second try" {
-		t.Errorf("during the save, the draft became %q", got)
-	}
-	dismiss()
-	answer()
-	st.Notify()
-	advanceFrames(tt, time.Second)
-	if got := edit("Mine"); got != "Second try" {
-		t.Errorf("after the save, the draft became %q", got)
-	}
-}
-
-// One save of a message is under way at a time, which its sheet shows also when
-// it is opened again. The user can type on meanwhile, and that draft stays.
-func TestOneSaveOfAMessageAtATime(t *testing.T) {
 	be, st, sh, tt := messagePhone(t)
-	edit := func(shown string) string {
+	hold := func(shown string) {
 		t.Helper()
-		holdByLabel(t, tt, shown)
-		press(t, tt, "Edit")
-		return sh.message.page.Peek().draft.Text.Peek()
-	}
-	settle := func() {
-		st.Notify()
-		advanceFrames(tt, time.Second)
-	}
-	var answers []func(err error)
-	save := func() {
-		chat.SaveDraft(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
-			answers = append(answers, func(err error) {
-				if err == nil {
-					err = work(context.Background())
-				}
-				done(err)
-			})
-		}, "th-1", "u1")
-		sh.message.open.Set(false)
-		settle()
-	}
-	busy := func(want bool) {
-		t.Helper()
-		n, ok := tt.AccessNamed("Save & Branch")
-		if !ok || n.Disabled != want {
-			t.Fatalf("Save is there %v, busy %v, want %v", ok, n.Disabled, want)
-		}
-	}
-	edit("Second try")
-	typeEdit(t, tt, sh, "B")
-	busy(false)
-	save()
-
-	edit("B")
-	busy(true)
-	typeEdit(t, tt, sh, "C")
-	_ = tt.Click("Save & Branch")
-	save()
-	if len(answers) != 1 || len(be.asked(protocol.MethodMessageEdit)) != 0 {
-		t.Fatalf("%d saves at once", len(answers))
-	}
-	if got := edit("B"); got != "C" {
-		t.Fatalf("during the save, the draft became %q", got)
-	}
-	press(t, tt, "Cancel")
-	if got := edit("B"); got != "B" {
-		t.Fatalf("after Cancel, Edit begins with %q", got)
-	}
-	busy(true)
-	typeEdit(t, tt, sh, "D")
-	answers[0](nil)
-	settle()
-	busy(false)
-
-	save() // D, which the hub refuses.
-	edit("D")
-	busy(true)
-	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
-	be.messages["th-1"][0].Text = "B"
-	answers[1](errors.New("no"))
-	settle()
-	busy(false)
-	if got := sh.message.page.Peek().draft.Text.Peek(); got != "D" {
-		t.Fatalf("after the refusal, the draft is %q", got)
-	}
-	sh.message.open.Set(false)
-	settle()
-	if got := edit("B"); got != "D" {
-		t.Fatalf("after the refusal, Edit begins with %q", got)
-	}
-}
-
-// What the hub refuses to save is the draft again, also if the user has dropped
-// a later one meanwhile. What the user has typed since then wins.
-func TestRefusedSaveIsTheDraftAgain(t *testing.T) {
-	for since, want := range map[string]string{"": "B", "D": "D"} {
-		be, st, sh, tt := messagePhone(t)
-		be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
-		edit := func(shown string) string {
-			t.Helper()
-			st.Toasts = nil // The notice may cover the message.
-			st.Touch(state.DomainToasts)
-			advanceFrames(tt, time.Second)
-			holdByLabel(t, tt, shown)
-			press(t, tt, "Edit")
-			return sh.message.page.Peek().draft.Text.Peek()
-		}
-		dismiss := func() {
-			sh.message.open.Set(false)
-			st.Notify()
-			advanceFrames(tt, time.Second)
-		}
-		edit("Second try")
-		typeEdit(t, tt, sh, "B")
-		var refuse func()
-		chat.SaveDraft(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) {
-			refuse = func() { done(errors.New("no")) }
-		}, "th-1", "u1")
-		dismiss()
-		edit("B")
-		typeEdit(t, tt, sh, "C")
-		press(t, tt, "Cancel")
-		if since != "" {
-			edit("B")
-			typeEdit(t, tt, sh, since)
-			dismiss()
-		}
-		refuse()
-		dismiss()
-		for range 2 { // It stays until it is saved or cancelled.
-			if got := edit("Second try"); got != want {
-				t.Errorf("with %q typed since, Edit begins with %q, not %q", since, got, want)
-			}
-			dismiss()
-		}
-		edit("Second try")
-		press(t, tt, "Cancel")
-		if got := edit("Second try"); got != "Second try" {
-			t.Errorf("after Cancel, Edit begins with %q", got)
-		}
-	}
-}
-
-// slowHub does something before it answers an edit.
-type slowHub struct {
-	*mockMobileBackend
-	during func()
-}
-
-func (h *slowHub) Call(ctx context.Context, method string, params, result any) error {
-	if method == protocol.MethodMessageEdit {
-		h.during()
-	}
-	return h.mockMobileBackend.Call(ctx, method, params, result)
-}
-
-// The hub refuses an edit. The message is as before, and the text is still
-// there to send again.
-func TestRefusedEditKeepsItsText(t *testing.T) {
-	be, st, sh, tt := messagePhone(t)
-	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
-	save := func(shown, edited string) (began string) {
-		t.Helper()
-		st.Toasts = nil
+		st.Toasts = nil // The notice may cover the message.
 		st.Touch(state.DomainToasts)
 		advanceFrames(tt, time.Second)
 		holdByLabel(t, tt, shown)
 		press(t, tt, "Edit")
-		pg := sh.message.page.Peek()
-		began = pg.draft.Text.Peek()
-		typeEdit(t, tt, sh, edited)
-		press(t, tt, "Save & Branch")
-		return began
+		advanceFrames(tt, time.Second)
+		if sh.anySheetOpen() || !sh.ComposerEl.Focused() {
+			t.Fatalf("sheet open %v, message box focused %v", sh.anySheetOpen(), sh.ComposerEl.Focused())
+		}
 	}
-	be.refuse = &refusal{protocol.MethodMessageEdit, errors.New("no")}
-	save("Second try", "Third try")
-	if got := save("Second try", "Third try!"); got != "Third try" {
-		t.Fatalf("Edit begins with %q", got)
+	typed := func(text string) {
+		t.Helper()
+		sh.ComposerEl.Focus()
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(text)
+		advanceFrames(tt, time.Second)
 	}
-	be.refuse = nil
+	has := func(when, want string) {
+		t.Helper()
+		if box, _ := tt.AccessByRole(ui.RoleTextField, "Message"); box.Value != want || sh.DraftText != want {
+			t.Fatalf("%s: the message box has %q, the draft is %q, want %q", when, box.Value, sh.DraftText, want)
+		}
+	}
+	sh.setDraftText("My own")
+	hold("Second try")
+	has("after Edit", "Second try")
+	if !tt.HasText("Editing a sent message") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	tt.Type("!")
+	advanceFrames(tt, time.Second)
+	has("after typing at its end", "Second try!")
+	typed("Third try")
 	st.ActiveMessages["th-1"][0].Text = "Elsewhere" // Another app has edited it.
 	st.Touch(state.DomainMessages)
-	if got := save("Elsewhere", "Fourth try"); got != "Third try!" || !tt.HasText("Fourth try") {
-		t.Fatalf("Edit begins with %q; texts=%q", got, tt.Texts())
+	advanceFrames(tt, time.Second)
+	has("after the message changed", "Third try")
+	press(t, tt, "Cancel edit")
+	has("after Cancel", "My own")
+
+	hold("Elsewhere")
+	has("after Edit", "Elsewhere")
+	typed("  ")
+	_ = tt.Click("Send edited message")
+	if len(be.asked(protocol.MethodMessageEdit)) != 0 {
+		t.Fatal("sent nothing")
 	}
-	st.ActiveMessages["th-1"][0].Text = "Elsewhere again"
-	st.Touch(state.DomainMessages)
-	if got := save("Elsewhere again", "Fifth try"); got != "Elsewhere again" {
-		t.Fatalf("Edit begins with %q, which the hub has taken", got)
+	typed("Third try ")
+	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
+	be.refuse = &refusal{protocol.MethodMessageEdit, errors.New("no")}
+	press(t, tt, "Send edited message")
+	has("after the refusal", "Third try ")
+	if !tt.HasText("Elsewhere") {
+		t.Fatalf("the refused text shows: %q", tt.Texts())
+	}
+	be.refuse, be.messages = nil, nil
+	press(t, tt, "Send edited message")
+	has("after sending", "My own")
+	if got := be.asked(protocol.MethodMessageEdit); len(got) != 2 || got[1].(protocol.MessageEditParams).Text != "Third try" || !tt.HasText("3/3") {
+		t.Fatalf("sent %+v; texts=%q", got, tt.Texts())
+	}
+}
+
+// If files changed since the message, sending its edit asks whether they go back.
+func TestSendingAnEditAsksAboutFilesOnThePhone(t *testing.T) {
+	be, _, _, tt := messagePhone(t)
+	at := time.Now()
+	be.checkpointAt = &at
+	holdByLabel(t, tt, "Second try")
+	press(t, tt, "Edit")
+	press(t, tt, "Send edited message")
+	advanceFrames(tt, 2*time.Second)
+	if !tt.HasText("Restore 1 file too?") || len(be.asked(protocol.MethodMessageEdit)) != 0 {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	press(t, tt, "Keep files and send")
+	if len(be.asked(protocol.MethodMessageEdit)) != 1 || len(be.asked(protocol.MethodThreadRollback)) != 0 {
+		t.Fatalf("edits %+v, rollbacks %+v", be.asked(protocol.MethodMessageEdit), be.asked(protocol.MethodThreadRollback))
 	}
 }
 
@@ -480,11 +262,9 @@ func TestMessageSheetGoesByTheMessageNow(t *testing.T) {
 
 	_, st, sh, tt = messagePhone(t)
 	holdByLabel(t, tt, "Second try")
-	press(t, tt, "Edit")
-	typeEdit(t, tt, sh, "Third try")
 	st.ResetForHubSwitch()
 	advanceFrames(tt, time.Second)
-	if sh.anySheetOpen() || st.MessageEdits("th-1").Draft("u1").Edited {
+	if sh.anySheetOpen() {
 		t.Fatal("still open on another hub")
 	}
 }
