@@ -2,6 +2,7 @@ package state
 
 import (
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -36,5 +37,16 @@ func TestADraftWrittenBeforeTheHubIsKnownIsOfThatHub(t *testing.T) {
 	s.ActiveHub.ID = "hub-1"
 	if d := s.Draft("th-1"); d.Text != "early" {
 		t.Errorf("it has %+v", d)
+	}
+}
+
+// The hub forgets a launch a day after it is done.
+func TestADraftOfAForgottenLaunchGoesToNewThread(t *testing.T) {
+	s := NewAppState(nil)
+	s.ActiveHub.ID = "hub-1"
+	s.LoadDrafts(map[string]ComposerDraft{"hub-1 pending-1": {Text: "and then"}}, nil)
+	s.ApplyLaunches(nil, time.Now())
+	if project, ok := s.LeftNewThread(); !ok || project != "" || s.Draft(NewThreadChat("")).Text != "and then" {
+		t.Errorf("drafts %+v", s.Drafts())
 	}
 }

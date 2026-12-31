@@ -165,7 +165,7 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 		if there.Start != nil && (how == draftStays || cs.HostID.Peek() == from.host) {
 			cs.startWith(st, there.Start)
 		} else if there.Start != nil {
-			cs.runAs(st, there.Start) // The machine was chosen just now.
+			cs.runAs(there.Start) // The machine was chosen just now.
 		}
 		return
 	}
@@ -196,21 +196,15 @@ func (cs *composerState) startWith(st *state.AppState, p *protocol.ThreadCreateP
 		cs.pickScratch()
 		return
 	}
-	// A sandbox clones a project that has no folder on any machine.
-	host := st.NormalizeLaunchHostID(p.HostID)
-	ok := slices.ContainsFunc(st.ProjectsForHost(host), func(pr protocol.Project) bool { return pr.ID == p.ProjectID })
-	if !ok {
-		host, ok = st.LaunchHostOf(p.ProjectID, p.HostID)
-	}
-	if ok {
+	if host, ok := st.LaunchHostOf(p.ProjectID, st.NormalizeLaunchHostID(p.HostID)); ok {
 		cs.goToProjectOn(st, p.ProjectID, host)
-		cs.runAs(st, p)
+		cs.runAs(p)
 	}
 }
 
 // runAs sets the worktree and branch of p, which only mean something on its machine.
-func (cs *composerState) runAs(st *state.AppState, p *protocol.ThreadCreateParams) {
-	if p.WorktreeMode == "" || p.ProjectID == "" || st.NormalizeLaunchHostID(p.HostID) != cs.HostID.Peek() {
+func (cs *composerState) runAs(p *protocol.ThreadCreateParams) {
+	if p.WorktreeMode == "" || p.ProjectID == "" || p.HostID != cs.HostID.Peek() {
 		return
 	}
 	cs.RunOn.Set(p.WorktreeMode)

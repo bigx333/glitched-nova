@@ -261,6 +261,7 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 		return true
 	})
 	s.launchesListed = true
+	s.moveDrafts()
 	s.Touch(DomainThreads, DomainData)
 }
 
