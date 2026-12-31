@@ -3,6 +3,8 @@ package usage_test
 import (
 	"strings"
 	"testing"
+
+	"glitched-nova/internal/protocol"
 )
 
 // SET-03. The desktop popover and phone sheet share the same summary.
@@ -18,18 +20,29 @@ func TestUsagePairsEachLimitWithItsReset(t *testing.T) {
 	}
 }
 
-// SET-04. Missing readings must not look like an unused subscription.
-func TestUnreadableUsageKeepsTheAccountWithoutPercentages(t *testing.T) {
-	account := limits("local", "claude", 37, 71)
-	account.PoolAccountID, account.AccountName = "work", "work@example.com"
-	account.Unavailable = "Sign in again to see usage."
-	account.UpdatedAt = nil
-	for i := range account.Windows {
-		account.Windows[i].UsedPercent = nil
-	}
-	tt := renderSummary(t, newState(nil, account), account)
-	defer tt.Close()
-	if !tt.HasText(account.AccountName) || !tt.HasText(account.Unavailable) || tt.HasText("%") {
-		t.Fatalf("unavailable account shows %q", tt.Texts())
+// SET-04. An account with no previous readings should show the reason
+// usage is unavailable without suggesting that the subscription is unused.
+func TestUsageWithoutReadingsShowsAccountAndReason(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		windows []protocol.RateLimitWindow
+	}{
+		{"no windows", nil},
+		{"unknown percentages", []protocol.RateLimitWindow{
+			{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)"},
+			{ID: "seven_day", Kind: protocol.RateLimitWeekly, Label: "Weekly"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := protocol.ProviderRateLimits{
+				HostID: "local", ProviderID: "claude", PoolAccountID: "work", AccountName: "work@example.com",
+				Windows: tc.windows, Unavailable: "Sign in again to see usage.",
+			}
+			tt := renderSummary(t, newState(nil, account), account)
+			defer tt.Close()
+			if !tt.HasText(account.AccountName) || !tt.HasText(account.Unavailable) || tt.HasText("%") {
+				t.Fatalf("unavailable account shows %q", tt.Texts())
+			}
+		})
 	}
 }
