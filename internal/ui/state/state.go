@@ -3098,6 +3098,7 @@ func (s *AppState) syncThreadAttention(threadID string) bool {
 func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	found := s.updateThreadCopies(threadID, fn)
 	if found {
+		s.chatChanged(threadID)
 		s.Touch(DomainThreads)
 	}
 	return found
@@ -3909,6 +3910,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		case protocol.DeltaPromptSuggestion:
 			// SetPromptSuggestion already touches the target thread's messages.
 		case protocol.DeltaRunStart, protocol.DeltaRunEnd, protocol.DeltaTurnStart, protocol.DeltaTurnEnd:
+			s.chatChanged(d.ThreadID)
 			s.TouchThreadMessages(d.ThreadID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaRuntimeRequest:
@@ -3916,6 +3918,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 			if d.RuntimeRequest != nil && d.RuntimeRequest.Request.ThreadID != "" {
 				reqTID = d.RuntimeRequest.Request.ThreadID
 			}
+			s.chatChanged(reqTID)
 			s.TouchThreadMessages(reqTID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaGitChange:
@@ -4248,6 +4251,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		gc := d.GitChange
 		show := func(th *protocol.Thread) {
 			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+				s.chatChanged(th.ID)
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
@@ -4430,7 +4434,7 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	if !exists || strings.TrimSpace(sug.Text) == "" {
 		return "", "", false
 	}
-	th, found := s.FindThread(tid)
+	th, found := s.KnownThread(tid)
 	if !found || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
 		return "", "", false
 	}
