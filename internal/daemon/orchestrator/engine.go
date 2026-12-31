@@ -1996,16 +1996,21 @@ func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.
 
 // StopThread interrupts an in-flight turn (Teardown=false -> TurnControl.StopTurn)
 // or tears down the whole provider subprocess (Teardown=true -> TurnControl.Cancel).
-func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error {
+// Once a subagent's teardown returns without an error, the end of its run is stored.
+func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) (err error) {
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	var finish func(context.Context)
+	var ending string // The run whose end is waited for.
 	defer func() {
-		unlock()
+		unlock() // What ends the run may need the lock.
 		if finish != nil {
 			finish(ctx)
+		}
+		if err == nil && ending != "" {
+			err = e.awaitRunEnd(ctx, ending)
 		}
 	}()
 
@@ -2104,8 +2109,32 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if cold {
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
+	} else if p.Teardown && target.Subagent != nil {
+		ending = target.ActiveRunID
 	}
 	return backgroundErr
+}
+
+// awaitRunEnd waits until the end of a stopped run is stored, about as long as
+// a removed session keeps trying to.
+func (e *Engine) awaitRunEnd(ctx context.Context, runID string) error {
+	limit := time.NewTimer(e.lastTextLimit)
+	defer limit.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		run, err := e.store.GetRun(ctx, runID)
+		if err == nil && run.CompletedAt != nil || errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		select {
+		case <-tick.C:
+			continue
+		case <-ctx.Done():
+		case <-limit.C:
+		}
+		return protocol.NewRPCError(protocol.ErrCodePrecondition, "the subagent was told to stop, but the end of its run isn't saved yet", true)
+	}
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
@@ -6508,9 +6537,10 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
 		as.mu.Unlock()
 	}
-	if !hasTurn {
+	if !hasTurn && !e.retryingEnd(threadID) {
 		// No session has the thread's run, if it has one. Taking it away
-		// tells a turn whose session still starts not to begin.
+		// tells a turn whose session still starts not to begin. An end that
+		// is still to be stored does that itself.
 		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
 	}
 	if as != nil {
