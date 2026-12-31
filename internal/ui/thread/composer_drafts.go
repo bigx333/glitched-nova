@@ -10,8 +10,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// draftPlace is the chat whose draft a composer shows. An upload keeps the one
-// it was started in, so its file ends up there wherever the composer is by then.
+// draftPlace is the chat whose draft a composer shows.
 type draftPlace struct {
 	hub, chat string
 	host      string // that New thread was to run on, as last looked at
@@ -65,6 +64,7 @@ func (cs *composerState) takeDraft(st *state.AppState, chat string) state.Compos
 	cs.Draft = ui.NewSignal(d.Text)
 	cs.LinkedThreads = ui.NewSignalFunc(d.Links, slices.Equal)
 	cs.Attachments = ui.NewSignalFunc(composerFiles(d.Files), nil)
+	cs.uploads = ui.NewSignal(st.DraftUploads(cs.place.hub, chat))
 	cs.PendingCaretEnd = d.Text != ""
 	return d
 }
@@ -147,15 +147,15 @@ func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) 
 	return atts
 }
 
-// left reports whether the composer doesn't show the draft at place any more.
-func (cs *composerState) left(st *state.AppState, place *draftPlace) bool {
-	return place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.Key())
+// left reports whether the composer doesn't show the draft of u any more.
+func (cs *composerState) left(st *state.AppState, u *state.DraftUploads) bool {
+	return u.Chat != "" && (cs.gone || u != cs.uploads.Peek() || u.Hub != st.ActiveHub.Key())
 }
 
 // attach adds an uploaded file to the draft that it was picked for.
-func (cs *composerState) attach(st *state.AppState, place *draftPlace, a composerAttachment) {
-	if cs.left(st, place) {
-		st.AddToDraft(place.hub, place.chat, state.ComposerDraft{Files: []protocol.Attachment{a.file()}})
+func (cs *composerState) attach(st *state.AppState, u *state.DraftUploads, a composerAttachment) {
+	if u = st.UploadsNow(u); cs.left(st, u) {
+		st.AddToDraft(u.Hub, u.Chat, state.ComposerDraft{Files: []protocol.Attachment{a.file()}})
 		return
 	}
 	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
@@ -163,6 +163,14 @@ func (cs *composerState) attach(st *state.AppState, place *draftPlace, a compose
 	})
 	cs.AttachPathText.Set("")
 	cs.ShowAttachBar.Set(false)
+}
+
+// goTo shows the uploads of the draft at place, which is New thread's. What
+// waited to be sent was for where it was.
+func (cs *composerState) goTo(st *state.AppState, place *draftPlace) {
+	cs.uploads.Peek().Cancel()
+	cs.place = place
+	cs.uploads.Set(st.DraftUploads(place.hub, place.chat))
 }
 
 // moveDraft shows the draft of the chosen project's next new thread.
@@ -178,7 +186,7 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	there := st.Draft(to)
 	if how == draftStays || how == draftPicked && !there.Empty() {
 		// What is left is kept already, as it was before the choice.
-		cs.place = &draftPlace{hub: from.hub, chat: to}
+		cs.goTo(st, &draftPlace{hub: from.hub, chat: to})
 		cs.loadDraft(there)
 		if there.Start != nil && (how == draftStays || cs.HostID.Peek() == from.host) {
 			cs.startWith(st, there.Start)
@@ -190,6 +198,7 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	d := ui.Untrack(cs.unsent)
 	st.SetDraft(from.hub, from.chat, state.ComposerDraft{})
 	from.chat = to
+	cs.uploads.Set(st.MoveDraftUploads(cs.uploads.Peek(), to)) // The files on their way go along.
 	if !there.Empty() {
 		d = state.JoinComposerDrafts(there, d)
 		cs.loadDraft(d)

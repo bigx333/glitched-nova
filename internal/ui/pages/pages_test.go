@@ -5194,3 +5194,25 @@ func TestSandboxOffersOnlyWhatItsProviderCanDo(t *testing.T) {
 		}
 	}
 }
+
+func TestInstructionsOnSandboxesSayWhatIsHeldBack(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 3200)
+	t.Cleanup(tt.Close)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+	tt.Frame()
+	const held = "Crew prompt not sent to sandboxes. Line 3 has something that looks like a password or a key."
+	if !tt.HasText("Also use on sandboxes") || !tt.HasText(held) {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Also use instructions and prompts on sandboxes"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.Preferences.InstructionsOnSandboxesEnabled() || tt.HasText(held) {
+		t.Fatalf("turned off: on=%t texts=%q", st.Preferences.InstructionsOnSandboxesEnabled(), tt.Texts())
+	}
+}

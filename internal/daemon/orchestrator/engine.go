@@ -172,6 +172,7 @@ type Engine struct {
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
+	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -288,6 +289,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -613,6 +615,35 @@ func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model st
 	e.hubSettings.Store(&ask)
 }
 
+// SetHubChoices has over put what the user chose on the hub in place of a sandbox's
+// own preferences, as last heard.
+func (e *Engine) SetHubChoices(over func(own protocol.AppPreferences) protocol.AppPreferences) {
+	e.hubChoices.Store(&over)
+}
+
+// agentPreferences are the preferences that hold for agents here.
+func (e *Engine) agentPreferences(ctx context.Context) protocol.AppPreferences {
+	prefs, _ := e.store.GetPreferences(ctx)
+	if over := e.hubChoices.Load(); over != nil {
+		prefs = (*over)(prefs)
+	}
+	return prefs
+}
+
+// SecretsEver is every secret that a thread here has held, and whether the vault
+// could read them all.
+func (e *Engine) SecretsEver() (values []string, all bool) {
+	all = true
+	if e.vault != nil {
+		held := e.vault.HeldByAll()
+		values, all = slices.Clone(held.Values), held.Complete
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		values = slices.AppendSeq(values, maps.Values((*extra)()))
+	}
+	return values, all
+}
+
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
 	if ask := e.hubSettings.Load(); ask != nil {
 		return (*ask)(ctx, adapter.DriverID(), model)
@@ -821,7 +852,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
-	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
+	cut, err := e.store.ThreadsWithRuns(ctx)
+	if err != nil {
+		return report, fmt.Errorf("find active runs: %w", err)
+	}
+	aborted, err := e.store.AbortActiveRuns(ctx, protocol.RunErrorRestarted)
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
@@ -849,6 +884,15 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
+	}
+	if err := e.store.ClearLeftAttention(ctx); err != nil {
+		return report, fmt.Errorf("clear left attention: %w", err)
+	}
+	if err := e.store.SortCutOff(ctx); err != nil {
+		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
+	}
+	for _, id := range cut { // An app that has the chat learns by it that its end is new.
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -1336,6 +1380,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	if e.threadBusy(thread) {
+		if p.Continues != "" { // The thread has gone on without it.
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
@@ -1719,6 +1766,7 @@ func (e *Engine) startTurnLocked(
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
 		StartedBy:  p.StartedBy,
+		Continues:  p.Continues,
 	}
 
 	// The thread's settings aren't among them: they were stored if they were
@@ -1804,19 +1852,23 @@ func (e *Engine) startTurnLocked(
 	threadHintRaw, _ := json.Marshal(threadHint)
 	runDeltaRaw, _ := json.Marshal(runDelta)
 
+	var admit []sqlite.Statement
+	if run.Continues != "" {
+		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.send",
 		ThreadID:    thread.ID,
-		ProjectionStatements: append([]sqlite.Statement{
+		ProjectionStatements: slices.Concat(admit, []sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at, started_by
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
+					status, error, usage_json, started_at, completed_at, started_by, continues
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(), string(run.StartedBy),
+					string(run.Status), now.UnixNano(), string(run.StartedBy), run.Continues,
 				},
 			},
 			msgStmt,
@@ -1831,7 +1883,7 @@ func (e *Engine) startTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		}, projections...),
+		}, projections),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -1901,7 +1953,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -2131,6 +2183,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
 					return protocol.RuntimeRequest{}, false, fmt.Errorf("save thread secrets: %w", verr)
 				}
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
 						return protocol.RuntimeRequest{}, false, fmt.Errorf("save project secrets: %w", verr)
@@ -3914,13 +3968,11 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	var systemPrompt string
 	if isolated {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	}
 
 	var resumeID string
@@ -4983,7 +5035,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			if e.tryResumeFallback(as, nil, said) {
 				return
 			}
-			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
+			outcome, errMsg := e.whyTurnEnded(as, "error", ev.Error.Message)
+			e.settleTurnTerminal(ctx, as, outcome, errMsg, nil)
 		}
 
 	case provider.EventTurnCompleted:
@@ -5090,6 +5143,8 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 	switch {
 	case stopped && (outcome == "aborted" || outcome == "interrupted"):
 		return "interrupted", ""
+	case e.closed.Load() && (outcome == "aborted" || outcome == "interrupted" || outcome == "error"):
+		return "aborted", protocol.RunErrorRestarted // Shutdown ended the agent.
 	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
@@ -5375,7 +5430,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	// 3. Cancel any still-pending runtime requests for this run.
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
-		if err == nil && current.Status == protocol.RequestStatusPending {
+		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
 			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
@@ -7339,7 +7394,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	if err != nil {
 		return protocol.ThreadContextPreviewResult{}, err
 	}
-	prefs, _ := e.store.GetPreferences(ctx)
+	prefs := e.agentPreferences(ctx)
 
 	cwd := strings.TrimSpace(thread.WorktreePath)
 	if cwd == "" && thread.ProjectID != "" {

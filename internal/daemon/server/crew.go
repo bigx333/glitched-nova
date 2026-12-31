@@ -825,9 +825,14 @@ func (s *Server) wakeCrewVM(ctx context.Context, hostID string) (done func(), er
 // otherCrewOn reports whether the hub has more crew on a machine than threadID.
 // Those that are archived count only for whether it may be deleted.
 func (s *Server) otherCrewOn(ctx context.Context, hostID, threadID string, archived bool) bool {
+	return s.crewOnBeside(ctx, hostID, []string{threadID}, archived)
+}
+
+// crewOnBeside is otherCrewOn for several threads.
+func (s *Server) crewOnBeside(ctx context.Context, hostID string, threadIDs []string, archived bool) bool {
 	links, err := s.store.CrewLinksOn(ctx, hostID)
 	return err != nil || slices.ContainsFunc(links, func(l store.CrewLink) bool {
-		return l.ThreadID != threadID && (archived || !l.Archived)
+		return !slices.Contains(threadIDs, l.ThreadID) && (archived || !l.Archived)
 	})
 }
 

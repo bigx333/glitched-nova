@@ -52,7 +52,22 @@ func (e *Engine) PromptSuggestionsEnabled() bool {
 // live sessions supporting PromptSuggestionController, and when disabled cancels
 // all in-flight fallback predictors and clears cached suggestions.
 func (e *Engine) SetPromptSuggestionsEnabled(enabled bool) {
-	e.promptSuggestionsEnabled.Store(enabled)
+	e.SwitchPromptSuggestions(enabled)()
+}
+
+// SwitchPromptSuggestions is SetPromptSuggestionsEnabled for new sessions. The live
+// ones hear of it from tell, which waits for an agent that doesn't read.
+func (e *Engine) SwitchPromptSuggestions(enabled bool) (tell func()) {
+	if e.promptSuggestionsEnabled.Swap(enabled) == enabled {
+		return func() {}
+	}
+	return e.promptSuggestionsSwitched
+}
+
+func (e *Engine) promptSuggestionsSwitched() {
+	e.promptSugSwitch.Lock()
+	defer e.promptSugSwitch.Unlock()
+	enabled := e.promptSuggestionsEnabled.Load() // It may have changed again.
 
 	// Notify live provider sessions implementing PromptSuggestionController.
 	e.sessionsMu.Lock()

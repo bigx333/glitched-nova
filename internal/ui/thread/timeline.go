@@ -526,6 +526,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderArchivedBanner(st, threadID)
+						renderCutOffBanner(st, threadID)
 						renderRateLimitBanner(st, threadID)
 						renderSandboxGitHubBanner(st, threadID)
 					})
@@ -1701,7 +1702,7 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	postThreadMessage(st, cs, threadID, prompt, nil, false, false, "")
 }
 
-func deleteThread(st *state.AppState, th *protocol.Thread, threadID string) {
+func deleteThread(st *state.AppState, th *protocol.Thread, threadID string, how protocol.ThreadDeleteParams) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1717,7 +1718,8 @@ func deleteThread(st *state.AppState, th *protocol.Thread, threadID string) {
 	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
 		runBackendWithTimeout(st, timeout, work, done)
 	}
-	st.DeleteThread(run, threadID, func(err error) {
+	how.ID = threadID
+	st.DeleteThreadAsAgreed(run, how, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return
@@ -1801,7 +1803,7 @@ func renderThreadErrorBanner(
 					}
 					theme.Button("chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).
 						OnClick(func() {
-							deleteThread(st, th, threadID)
+							deleteThread(st, th, threadID, protocol.ThreadDeleteParams{})
 						})
 				})
 			})
@@ -1959,8 +1961,8 @@ func renderAgentMessage(
 						}
 						p := pFn()
 						ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-							if m.Status == "aborted" {
-								theme.TonalChip(theme.ToneWarning, "Stopped")
+							if why := chat.StoppedLabel(*m); why != "" {
+								theme.TonalChip(theme.ToneWarning, why)
 							}
 							if m.ModelID != "" && answered() {
 								theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))

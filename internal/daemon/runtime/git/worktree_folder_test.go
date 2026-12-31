@@ -96,7 +96,7 @@ func (f *folderRig) refused(err error, why string) {
 }
 
 func (f *folderRig) del(repo, rel string, force bool) error {
-	return f.m.Delete(context.Background(), repo, f.at(rel), force, true)
+	return f.m.Delete(context.Background(), repo, f.at(rel), DeleteOptions{Force: force, DeleteBranch: true})
 }
 
 // A folder is checked before it is taken, and made (150).

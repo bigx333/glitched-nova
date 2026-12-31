@@ -255,6 +255,7 @@ func (s *Server) wireGitHubAccess() {
 	s.pool.SetRelayHandler(hubRPCPrefix, s.serveHubRPC)
 	s.readAgentSettings = func() provider.AgentSettings { return provider.ReadAgentSettings(os.Getenv) }
 	s.engine.SetHubSettings(s.agentSettings)
+	s.engine.SetHubChoices(func(own protocol.AppPreferences) protocol.AppPreferences { return s.fromHub.current().Nova.Over(own) })
 	s.engine.SetExtraRedactions(s.githubTokens.values)
 }
 

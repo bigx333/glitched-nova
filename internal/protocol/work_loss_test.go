@@ -1,0 +1,89 @@
+package protocol
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// The dialog names every folder that a yes is for; only the error text is short.
+func TestEveryFolderIsNamed(t *testing.T) {
+	var losses []WorkLoss
+	for i := range 8 {
+		losses = append(losses, WorkLoss{ID: fmt.Sprint("id", i), Path: fmt.Sprintf("/work/folder-%d", i), Changed: []string{"a"}, ChangedCount: 1})
+	}
+	if text := DescribeWorkLosses(losses); !strings.Contains(text, "/work/folder-7") {
+		t.Errorf("the last folder is missing:\n%s", text)
+	}
+	err := NewWorkLossNeedsConfirm(losses...)
+	if text := err.Error(); strings.Contains(text, "folder-6") || !strings.Contains(text, "2 more folders") {
+		t.Errorf("got %s", text)
+	}
+	if got := WorkLossesToConfirm(err); len(got) != 8 {
+		t.Errorf("got %d of 8", len(got))
+	}
+}
+
+// A yes is for one sandbox, and for losing its messages only if that was asked.
+func TestAYesIsForOneSandbox(t *testing.T) {
+	saved := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}
+	unsaved, removed, other := saved, saved, saved
+	unsaved.Copy, removed.OnlyRemove, other.SandboxID = SandboxCopyFailed, true, "b"
+	for _, c := range []struct {
+		agreed, asked SandboxDeletePreview
+		want          bool
+	}{
+		{saved, saved, true}, {unsaved, unsaved, true}, {removed, removed, true},
+		{unsaved, saved, true}, // it could be copied after all
+		{saved, unsaved, false}, {saved, removed, false}, {removed, saved, false}, {saved, other, false},
+	} {
+		p := ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: true, Agreed: []string{"work", c.agreed.AgreeID()}}
+		if yes, byID := p.AgreesTo(c.asked); yes != c.want || !byID {
+			t.Errorf("%s for %s: %v, %v", c.agreed.AgreeID(), c.asked.AgreeID(), yes, byID)
+		}
+	}
+	if yes, byID := (ThreadDeleteParams{DeleteSandbox: true, Agreed: []string{"work"}}).AgreesTo(saved); yes || byID {
+		t.Error("an app without IDs passes for one with them")
+	}
+}
+
+// The last answer about a sandbox is the one that counts.
+func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
+	a, b := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}, SandboxDeletePreview{SandboxID: "b", Copy: SandboxCopyCurrent}
+	p := ThreadDeleteParams{Agreed: []string{"work"}}
+	p.AgreeTo(a)
+	p.AgreeTo(b)
+	removable := a
+	removable.OnlyRemove = true
+	p.AgreeTo(removable)
+	if yes, _ := p.AgreesTo(a); yes {
+		t.Error("the old yes to deleting it still counts")
+	}
+	for _, still := range []SandboxDeletePreview{removable, b} {
+		if yes, _ := p.AgreesTo(still); !yes {
+			t.Errorf("no yes to %+v in %v", still, p.Agreed)
+		}
+	}
+	if p.Agreed[0] != "work" {
+		t.Errorf("the yes to the work is gone: %v", p.Agreed)
+	}
+}
+
+func TestWorkLossFromKeepsWhereTheWorkIs(t *testing.T) {
+	box := SandboxDeletePreview{SandboxID: "sb", Name: "box"}
+	err := JoinNeedsConfirm(NewSandboxDeleteNeedsConfirm("lead", "hint", box), NewWorkLossNeedsConfirm(WorkLoss{ID: "a", Path: "/a"}, WorkLoss{ID: "b", Path: "/b", Machine: "third"}))
+	got := WorkLossFrom(err, "worker")
+	losses := WorkLossesToConfirm(got)
+	if len(losses) != 2 || losses[0].Machine != "worker" || losses[1].Machine != "third" {
+		t.Errorf("got %+v", losses)
+	}
+	if len(SandboxDeletesToConfirm(got)) != 1 || got.Error() != err.Error() {
+		t.Errorf("the rest changed: %v", got)
+	}
+	if WorkLossesToConfirm(err)[0].Machine != "" {
+		t.Error("it changed the original")
+	}
+	if other := NewRPCError(ErrCodeConflict, "no", false); WorkLossFrom(other, "worker") != error(other) {
+		t.Error("another error changed")
+	}
+}

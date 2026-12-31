@@ -102,6 +102,12 @@ func (e *Engine) closeUnanswered(ctx context.Context, id string) error {
 	return e.store.DismissRuntimeRequest(ctx, id)
 }
 
+// outlives reports whether an open question stays open although its agent ends:
+// the daemon ends, and the answer starts the thread again once it is back.
+func (e *Engine) outlives(req protocol.RuntimeRequest) bool {
+	return e.closed.Load() && req.Kind == protocol.RequestKindClarify
+}
+
 // closeAgentRequest closes a question that the agent no longer waits for, and
 // lets the thread go back to work if no other is open.
 func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name string, req protocol.RuntimeRequest, now time.Time) {
@@ -122,6 +128,9 @@ func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name 
 	current, err := e.store.GetRuntimeRequest(ctx, req.ID)
 	if err != nil || current.Status != protocol.RequestStatusPending {
 		return // answered
+	}
+	if e.outlives(current) {
+		return
 	}
 	_ = e.closeUnanswered(ctx, req.ID)
 	open, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})

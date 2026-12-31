@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/poolcli"
 	"glitched-nova/internal/protocol"
@@ -284,6 +285,12 @@ func serve(df daemonFlags, paths lifecycle.Paths, claim *lifecycle.Claim, stdout
 	sandboxGitHub, err := setUpSandboxGitHub(paths.DataDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "novad: GitHub access for this sandbox is off: %v\n", err)
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		if err := sandbox.CopyClaudeLogin(home); err != nil {
+			fmt.Fprintf(stderr, "novad: Claude Code's settings from the hub were not all copied: %v\n", err)
+		}
 	}
 
 	srv, err := server.New(server.Config{

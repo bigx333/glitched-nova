@@ -273,6 +273,20 @@ const (
 	MessageHeld   MessageWait = "held"   // The user has to do something first.
 )
 
+// RunErrorRestarted is the error of a run that was aborted because Nova ended.
+const RunErrorRestarted = "daemon restarted before run completed"
+
+// ContinueID is the command ID of the message that has a run which was cut off go
+// on. Whoever sends it, the hub or an app, it goes on once.
+func ContinueID(runID string) string { return "continue-" + runID }
+
+// ContinuesStopped is the Run.Continues of a run that was cut off and that the user
+// stopped before it went on.
+const ContinuesStopped = "stopped"
+
+// ContinuePrompt has the agent go on after its run was cut off.
+const ContinuePrompt = "Nova restarted while you were working, so your last turn was cut off. Check what is already done, then continue from there."
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -435,6 +449,9 @@ type Thread struct {
 	// LastRunStatus is that of the latest run, also while it goes on. It is blank
 	// for a thread that never ran, or if the hub can't tell.
 	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunCutOff is the ID of that run if it was cut off because Nova restarted on
+	// the thread's machine, and the user decides whether it goes on. See ContinueID.
+	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
@@ -509,6 +526,9 @@ type Run struct {
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
 	StartedBy         RunStarter  `json:"startedBy,omitempty"`
+	// Continues is the run that was cut off and that this one goes on with by itself,
+	// or, if this one was cut off too, why it doesn't go on by itself.
+	Continues string `json:"-"`
 	// Answer is how the agent's last words begin: those after its last tool call.
 	Answer string `json:"answer,omitempty"`
 }
@@ -550,6 +570,7 @@ type Message struct {
 	RunID           string           `json:"runId,omitempty"`
 	Role            MessageRole      `json:"role"`
 	Status          string           `json:"status"` // "streaming" | "complete" | "aborted" | "error"
+	CutOff          bool             `json:"cutOff,omitempty"` // Aborted because Nova restarted, not by the user.
 	Text            string           `json:"text"`
 	Reasoning       string           `json:"reasoning,omitempty"`
 	Parts           []ContentPart    `json:"parts,omitempty"`
@@ -1655,6 +1676,12 @@ type AppPreferences struct {
 	GlobalInstructions  string           `json:"globalInstructions"`
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`
+	// InstructionsOnSandboxes gives the three texts above to agents on the hub's
+	// sandboxes too. On unless set.
+	InstructionsOnSandboxes *bool `json:"instructionsOnSandboxes,omitempty"`
+	// HeldFromSandboxes are those that the hub gives to no sandbox. The hub works
+	// them out for whoever asks for the preferences, and stores none.
+	HeldFromSandboxes []HeldText `json:"heldFromSandboxes,omitempty"`
 	TitlePrompt         string           `json:"titlePrompt"`
 	CrewVMLimit         int              `json:"crewVmLimit,omitempty"` // see EffectiveCrewVMLimit
 	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
@@ -1749,6 +1776,18 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// HeldText is an instruction that may have a secret in it.
+type HeldText struct {
+	Name string `json:"name"` // as Settings has it
+	Why  string `json:"why"`  // a sentence, without the secret
+}
+
+// InstructionsOnSandboxesEnabled reports whether agents on the hub's sandboxes get
+// the user's instructions and prompts (defaults to true when unset).
+func (p AppPreferences) InstructionsOnSandboxesEnabled() bool {
+	return p.InstructionsOnSandboxes == nil || *p.InstructionsOnSandboxes
 }
 
 // WrittenTitlesEnabled reports whether a model writes the titles of new threads.
