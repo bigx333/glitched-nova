@@ -274,7 +274,7 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if status == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, w.runID, errMsg)
 	}
-	_ = e.store.UpdateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
+	_ = e.updateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if len(pending) > 0 {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)

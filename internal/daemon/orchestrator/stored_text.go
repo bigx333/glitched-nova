@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,28 +13,58 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// storeText stores the text of a reply, after those that couldn't be stored
-// before. One that is over is kept for the next time if it can't be: the session
-// has nothing else of it. Callers have lockText.
-func (e *Engine) storeText(ctx context.Context, as *activeSession, msg protocol.Message) error {
+// storeText stores the text of a reply, after those of its run that couldn't be
+// stored before. One that is over is kept until it is: nothing else has all of it.
+func (e *Engine) storeText(ctx context.Context, runID string, msg protocol.Message) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
 	}
-	as.mu.Lock()
 	if msg.Status != "streaming" && msg.ID != "" {
-		as.unstored = append(as.unstored, msg)
+		e.unstoredMu.Lock()
+		if e.unstored == nil {
+			e.unstored = make(map[string][]protocol.Message)
+		}
+		e.unstored[runID] = append(e.unstored[runID], msg)
+		e.unstoredMu.Unlock()
 	}
-	texts := as.unstored
-	as.mu.Unlock()
-	if msg.Status == "streaming" {
-		texts = append(texts[:len(texts):len(texts)], msg)
+	return e.withUnstored(runID, func(texts []protocol.Message) error {
+		if msg.Status == "streaming" {
+			texts = append(texts, msg)
+		}
+		return e.store.StoreTexts(ctx, texts)
+	})
+}
+
+// updateRunStatus stores how a run is, together with its texts that couldn't be
+// stored before. So whoever ends a run, it is never over with an old text.
+func (e *Engine) updateRunStatus(ctx context.Context, runID string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
+	if status == protocol.RunStatusRunning { // They go with its next text.
+		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt)
 	}
-	if err := e.store.StoreTexts(ctx, texts); err != nil {
+	return e.withUnstored(runID, func(texts []protocol.Message) error {
+		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt, texts...)
+	})
+}
+
+// withUnstored forgets the unstored texts of a run once save has stored them.
+func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) error) error {
+	e.unstoredMu.Lock()
+	texts := slices.Clone(e.unstored[runID])
+	e.unstoredMu.Unlock()
+	if err := save(slices.Clip(texts)); err != nil {
 		return err
 	}
-	as.mu.Lock()
-	as.unstored = nil
-	as.mu.Unlock()
+	if len(texts) == 0 {
+		return nil
+	}
+	e.unstoredMu.Lock()
+	defer e.unstoredMu.Unlock()
+	left := slices.DeleteFunc(e.unstored[runID], func(m protocol.Message) bool {
+		return slices.ContainsFunc(texts, func(t protocol.Message) bool { return t.ID == m.ID })
+	})
+	if e.unstored[runID] = left; len(left) == 0 {
+		delete(e.unstored, runID)
+	}
 	return nil
 }
 

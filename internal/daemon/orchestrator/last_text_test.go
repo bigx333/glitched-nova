@@ -190,3 +190,38 @@ func TestDaemonEndsWhileTheTextCantBeStored(t *testing.T) {
 		t.Errorf("after the restart: %q, %s", text, status)
 	}
 }
+
+// Others can end the run too, such as a stop of a subagent.
+func TestNobodyEndsARunWithoutItsText(t *testing.T) {
+	r := newLastTextRig(t)
+	run, _ := activeSessionState(r.eng, r.th.ID)
+	free := failWrites(t, r.st, finalTexts)
+	r.say("All of it.")
+	r.end()
+	waitUntil(t, 5*time.Second, func() bool { return r.eng.endUnstored(r.th.ID) }, "the text was stored")
+	stop := func() error {
+		now := time.Now()
+		return r.eng.updateRunStatus(t.Context(), run, protocol.RunStatusInterrupted, "", "", nil, &now)
+	}
+	if err := stop(); err == nil {
+		t.Error("the run ended without its text")
+	}
+	if _, status := r.chat(); status != protocol.RunStatusRunning {
+		t.Errorf("the run is %s", status)
+	}
+	if err := r.eng.RollbackThread(t.Context(), "", protocol.ThreadRollbackParams{ThreadID: r.th.ID, CheckpointID: "none"}); err == nil {
+		t.Error("a rollback went ahead")
+	}
+	free()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := r.chat(); text != "All of it.|" {
+		t.Errorf("the chat has %q", text)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		r.eng.unstoredMu.Lock()
+		defer r.eng.unstoredMu.Unlock()
+		return len(r.eng.unstored) == 0 && !r.eng.endUnstored(r.th.ID)
+	}, "a text is still kept")
+}
