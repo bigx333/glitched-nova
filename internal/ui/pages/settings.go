@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 type settingsPageState struct {
@@ -516,7 +517,7 @@ func settingsSectionSubtitle(section string) string {
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
 	case "threads":
-		return "Automatic title generation, idle archival policy, and subagent concurrency."
+		return "How threads open and get their titles."
 	case "git":
 		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
@@ -1750,6 +1751,7 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
 		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
+		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},
 	}
 }
 
@@ -2214,16 +2216,24 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			})
 		})
 
-		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
+		efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortXHigh, protocol.EffortMax}
+		var effortOpts []string // as the model picker names them
+		for _, e := range efforts {
+			effortOpts = append(effortOpts, thread.EffortLabel(e))
+		}
 		curEffSig := prefStringSignal(st, func() string {
-			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
+			return thread.EffortLabel(cmp.Or(st.Preferences.DefaultEffort, protocol.EffortMedium))
 		})
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
 			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
 				Style(style.Height(style.Auto)).
 				OnChange(func() {
-					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
+					i := slices.Index(effortOpts, curEffSig.Peek())
+					if i < 0 {
+						return
+					}
+					st.Preferences.DefaultEffort = efforts[i]
 					persistPrefs(st)
 				})
 		})
@@ -2244,6 +2254,22 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 					} else {
 						st.Preferences.BusyDelivery = ""
 					}
+					persistPrefs(st)
+				})
+		})
+
+		enterSig := prefIntSignal(st, func() int {
+			if st.Preferences.EnterNewLine {
+				return 1
+			}
+			return 0
+		})
+		settingRowItem("mod-enter-key", "Enter in the message field", "Shift+Enter does the other one.", "enter return shift send new line newline message keyboard", q, pal, func() {
+			setSegmented(enterSig, "Sends", "New line").
+				Key("set-enter-key").
+				Label("Enter in the message field").
+				OnChange(func() {
+					st.Preferences.EnterNewLine = enterSig.Peek() == 1
 					persistPrefs(st)
 				})
 		})
@@ -2638,6 +2664,33 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		}, &p.MarkdownOpts).Key("inst-preview-md").Style(style.Width(style.Fill))
 	})
 
+	setGroupTitle("Sandboxes", nil)
+	setCard("inst-sandboxes-card", func() {
+		settingRowItem("inst-sandboxes", "Also use on sandboxes", "Agents on your sandboxes get the global instructions and the Captain and Crew prompts too, and can read them. Don't put logins in these texts.", "instructions prompts sandbox secret password", q, pal, func() {
+			prefSwitch(st, "set-inst-sandboxes", "Also use instructions and prompts on sandboxes", func() bool {
+				return st.Preferences.InstructionsOnSandboxesEnabled()
+			}, func(v bool) {
+				st.Preferences.InstructionsOnSandboxes = &v
+			})
+		})
+		ui.Dynamic(func() {
+			st.Track(state.DomainData)
+			if !st.Preferences.InstructionsOnSandboxesEnabled() {
+				return
+			}
+			for _, held := range st.Preferences.HeldFromSandboxes {
+				ui.Row().Key("inst-held-"+held.Name).
+					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space8)).
+					Children(func() {
+						ink := func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }
+						theme.Icon("exclamationmark.triangle", theme.IconControl, ink())
+						theme.Small.Apply(ui.Text(held.Name+" not sent to sandboxes. "+held.Why)).
+							Style(style.TextColor(ink), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+			}
+		})
+	})
+
 	setGroupTitle("Captain & Crew prompts", nil)
 
 	renderPromptPreviewBox := func(boxKey, mdKey string, text func() string, emptyNote string) {
@@ -2785,6 +2838,13 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
+			})
+		})
+		settingRowItem("th-titles", "Write thread titles", "A small model of the thread's own provider writes a short title from the first message of a new thread. Titles that you give are kept. When off, the title is the start of the message.", "title name rename thread automatic model haiku", q, pal, func() {
+			prefSwitch(st, "set-written-titles", "Write thread titles", func() bool {
+				return st.Preferences.WrittenTitlesEnabled()
+			}, func(v bool) {
+				st.Preferences.WrittenTitles = &v
 			})
 		})
 	})

@@ -398,7 +398,7 @@ func MoveThreadToHost(
 
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
-		if aerr := archiveSource(ctx, localStore, runs, srcClient, srcThread.ID, lastMessageID(srcMessages)); isConflict(aerr) {
+		if aerr := archiveSource(ctx, localStore, runs, srcClient, srcThread.ID, protocol.LastMessageID(srcMessages)); isConflict(aerr) {
 			warnings = append(warnings, "the old thread stays active, because it was used or has work left")
 		} else if aerr != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to archive the old thread: %v", aerr))
@@ -542,13 +542,6 @@ func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, 
 	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active. The new one %s, and you can archive it: %v", named, cause), false)
 }
 
-func lastMessageID(msgs []protocol.Message) string {
-	if len(msgs) == 0 {
-		return ""
-	}
-	return msgs[len(msgs)-1].ID
-}
-
 // LocalRuns stops threads of this machine and tells whether they run.
 type LocalRuns interface {
 	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
@@ -583,7 +576,7 @@ func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns,
 	// An older machine doesn't look for itself.
 	if now, _, err := loadSourceMessages(ctx, nil, srcClient, threadID); err != nil {
 		return err
-	} else if lastMessageID(now) != last {
+	} else if protocol.LastMessageID(now) != last {
 		return changed
 	}
 	now, err := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: threadID, Value: true, IfLastMessage: &last})

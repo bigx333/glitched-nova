@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -98,6 +99,7 @@ func messageKinds() []messageKind {
 		{"compaction", addMessage(protocol.Message{Role: system, Text: "A long summary"}), []string{"Context compacted"}},
 		{"compaction by the agent", addMessage(protocol.Message{Role: agent, Text: "A long summary", Parts: []protocol.ContentPart{{Type: "compact"}}}), []string{"Context compacted"}},
 		{"compaction with its size", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(367_000, 21_400, false, ""), Parts: compactPart}), []string{"Context compacted · 367K → 21.4K tokens"}},
+		{"compaction before the cache expired", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.IdleCompactionText(367_000, 21_400, ""), Parts: compactPart}), []string{"Compacted while idle · 367K → 21.4K tokens"}},
 		{"compaction that failed", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(0, 0, true, "too short"), Parts: compactPart}), []string{protocol.NotCompacted}},
 		{"moved from another machine", addMessage(protocol.Message{Role: system, Text: "## Thread Handoff Context\n- **Branch:** `main`"}), []string{"Moved from another machine"}},
 		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},
@@ -107,6 +109,7 @@ func messageKinds() []messageKind {
 		{"visual error", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", Phase: protocol.TurnPhaseFailed, Error: "The page is too big"}), []string{"The page is too big"}},
 		{"html visual", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", OutputPreview: `{"kind":"html_visual","title":"Build size","fileUrl":"file:///tmp/none.html"}`}), []string{"Build size"}},
 		{"running subagent", addItem(protocol.TurnItem{Kind: protocol.TurnItemSubagent, Title: "Looking around", Phase: protocol.TurnPhaseRunning}), []string{"Looking around"}},
+		{"plan", addItem(protocol.TurnItem{Kind: protocol.TurnItemToolCall, ToolName: protocol.ToolExitPlan, Meta: json.RawMessage(`{"plan":"Wrap long lines","planDecision":"allow"}`)}), []string{"Wrap long lines", "Approved"}},
 		{"queued", addQueued(protocol.QueuedMessage{Mode: "queue", Text: "Later text"}), []string{"Later text"}},
 		{"waiting for the machine", addQueued(protocol.QueuedMessage{Mode: protocol.QueuedMessageModeWaiting, Text: "Later text"}), []string{"Waiting for the machine to wake (1)", "Later text"}},
 		{"not delivered", addQueued(protocol.QueuedMessage{Mode: protocol.QueuedMessageModeWaiting, Text: "Later text", Error: "out of credits"}), []string{"Not delivered (1)", "out of credits", "Later text", "Retry"}},

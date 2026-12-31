@@ -252,6 +252,8 @@ type ToolActivityDelta struct {
 	Error       string         `json:"error,omitempty"`
 	DurationMs  int64          `json:"durationMs,omitempty"`
 	TouchedPath []string       `json:"touchedPaths,omitempty"`
+	// Meta is that of the TurnItem, if the call has one.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // CommandOutputDelta streams live stdout/stderr from CommandOutputHub (bypassing SQLite).

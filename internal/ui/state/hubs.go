@@ -192,7 +192,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
-	s.Threads = nil
+	s.Threads, s.ThreadsListed, s.still = nil, false, stillRows{}
 	s.Archived = ArchivedThreads{}
 	s.Subagents = nil
 	s.ActiveReplyActions = make(map[string][]protocol.ReplyAction)
@@ -207,6 +207,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.boatWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
+	s.chatPlaces, s.promptsBefore = nil, nil
 	s.turnEndedMessages = nil
 	s.sendingMessages = nil
 	s.earlierThan = nil
@@ -277,6 +278,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.settingPicks = nil
 	s.keepUnansweredIssueEdits()
 	s.pendingChatQuotes = nil
+	s.addedProject, s.projectAdded = "", false
 	s.ProvidersLoaded = false
 	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0
 	s.ProvidersLoading = false
@@ -313,6 +315,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.Sidebar.SettingsSearch = ""
 
+	s.reopened = nil
 	s.ClosedTabs = nil
 	s.Tabs = nil
 	s.ActiveTabID = ""

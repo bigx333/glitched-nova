@@ -108,6 +108,13 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	}
+	st.WatchUncommitted(shellRunCall(st), func() string {
+		st.Track(state.DomainNav)
+		if r := st.ActiveRoute(); r.Kind == state.RouteThread {
+			return r.ID
+		}
+		return ""
+	})
 	ui.Watch(func() themeConfig {
 		st.Track(state.DomainTheme)
 		mode := st.ThemeMode
@@ -138,6 +145,7 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 
 	c.Root().Style(s.Background(func() s.Color { return pal.Get().Chrome }))
 
+	st.Typing = c.FocusTakesText
 	root := ui.Column().Key("nova-shell-root").
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Chrome }))
 	theme.NoteGPU(root)

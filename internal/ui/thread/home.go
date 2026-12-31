@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -70,14 +71,15 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		Branch:          ui.NewSignal(snap.Branch),
 	}
 	cs.initSignals()
-	left, ok := "", false
+	var start *protocol.ThreadCreateParams
 	if preHost == "" && projID == "" {
-		left, ok = st.LeftNewThread()
+		start = st.NewThreadStart()
+		st.TakeAddedProject()
 	}
-	if ok {
-		cs.resume(cs.takeDraft(st, state.NewThreadChat(left)), left)
+	if start != nil {
+		cs.resume(cs.takeDraft(st, state.NewThreadChat(start.ProjectID)), start)
 	} else if d := cs.takeDraft(st, state.NewThreadChat(snap.ProjectID)); d.Start != nil && (preHost == "" || st.NormalizeLaunchHostID(d.Start.HostID) == snap.HostID) {
-		cs.resume(d, snap.ProjectID)
+		cs.resume(d, nil)
 	}
 	draft, anns := quotesIntoDraft(withPrompt(hydrated, cs.Draft.Peek()), quotes)
 	cs.Draft, cs.mountAnnotations = ui.NewSignal(draft), anns
@@ -122,13 +124,12 @@ func HomeView(st *state.AppState) ui.Element {
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
-	if cs.Draft.Peek() != "" {
-		c.Post(func() {
-			if cs.Editor.Valid() {
-				cs.Editor.Focus()
-			}
-		})
+	takeKeyboard := func() {
+		if cs.Editor.Valid() && st.ConsumeComposerFocus("") {
+			cs.Editor.Focus()
+		}
 	}
+	c.Post(takeKeyboard)
 	// Trigger remote host provider load once after mount if needed.
 	if hid := cs.HostID.Peek(); hid != "" {
 		c.Post(func() { ensureHostProvidersLoaded(st, cs, hid) })
@@ -143,7 +144,7 @@ func HomeView(st *state.AppState) ui.Element {
 	}
 	ui.Watch(func() homeSyncKey {
 		return homeSyncKey{
-			ver:    st.Track(state.DomainNav, state.DomainData, state.DomainThreads),
+			ver:    st.Track(state.DomainNav, state.DomainData, state.DomainThreads, state.DomainModal, state.DomainPalette),
 			hostID: cs.HostID.Get(),
 			projID: cs.ProjectID.Get(),
 			skip:   cs.SkipProjectSetup.Get(),
@@ -156,8 +157,8 @@ func HomeView(st *state.AppState) ui.Element {
 			// What was typed stays with the hub it was typed for.
 			left, _ := st.LeftNewThread()
 			d := st.Draft(state.NewThreadChat(left))
-			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
-			cs.resume(d, left)
+			cs.goTo(st, &draftPlace{hub: hub, chat: state.NewThreadChat(left)})
+			cs.resume(d, &protocol.ThreadCreateParams{ProjectID: left})
 			cs.loadDraft(d)
 		}
 		cs.takeArrived(st) // before the draft goes to another project
@@ -170,6 +171,9 @@ func HomeView(st *state.AppState) ui.Element {
 		if _, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok && hydrated != "" && cs.place.chat != state.NewThreadChat(projID) {
 			cs.goToProject(st, projID)
 			cs.pendingStart, how = nil, draftStays
+		}
+		if added := st.TakeAddedProject(); added != "" {
+			cs.goToProject(st, added)
 		}
 		if cs.SkipProjectSetup.Peek() {
 			cs.pendingStart = nil // Work without a project was chosen meanwhile.
@@ -192,7 +196,11 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.UserPickedBranch = false
 		}
 		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup.Peek() {
-			cs.ProjectID.Set(hostProjects[0].ID)
+			next := hostProjects[0].ID
+			if start := st.NewThreadStart(); start != nil && slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == start.ProjectID }) {
+				next = start.ProjectID
+			}
+			cs.ProjectID.Set(next)
 			cs.UserPickedBranch = false
 			how = draftJoins
 		}
@@ -211,6 +219,7 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.editor.caretToEnd()
 			cs.Editor.Focus()
 		}
+		takeKeyboard()
 	})
 	cs.keepDraft(c, st)
 
@@ -271,7 +280,6 @@ func HomeView(st *state.AppState) ui.Element {
 								IsHome:            true,
 								KeepDraftOnSubmit: false,
 								SubmitLabel:       "Start",
-								Placeholder:       "Ask anything, / for commands, @ for context",
 								OnSubmit: func(prompt string) {
 									launchNewThread(st, cs, prompt)
 								},
@@ -288,6 +296,10 @@ func HomeView(st *state.AppState) ui.Element {
 										hostProjects := st.ProjectsForHost(cs.HostID.Get())
 										if step, ok := UnansweredStep(st, cs.HostID.Get(), threadRunCall(st)); ok && len(hostProjects) == 0 {
 											renderHomeStep(step)
+											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
+											return
+										}
+										if len(hostProjects) == 0 && (!st.ProjectsKnown(cs.HostID.Get()) || st.ThreadsUnknown() != "") {
 											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 											return
 										}
@@ -318,7 +330,10 @@ func homeTargetLine(st *state.AppState, cs *composerState) string {
 			where = "in a local Docker sandbox"
 		}
 	case st.IsLocalMacHost(hostID):
-		where = "on this Mac"
+		where = "on this computer"
+		if runtime.GOOS == "darwin" {
+			where = "on this Mac"
+		}
 	}
 	proj := homeActiveProject(st, cs)
 	if proj == nil {
@@ -1300,23 +1315,12 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	baseBranch := launchBranch(st, cs)
 	projID := cs.ProjectID.Peek()
 	attIDs, atts := messageAttachments("", cs.Attachments.Peek())
-	links, body := protocol.SplitMessageLinkedThreads(prompt)
-	title := strings.TrimSpace(body)
-	if len(title) > 56 {
-		title = title[:56] + "…"
-	}
-	if title == "" && len(links) > 0 {
-		title = "Linked: " + LinkedThreadTitle(links[0])
-	}
-	if title == "" {
-		title = "New thread"
-	}
+	// The params have no title: the hub makes one, and keeps a given one as it is.
 	params := NewThreadParams(st, protocol.ThreadCreateParams{
 		HostID:         cs.HostID.Peek(),
 		ProjectID:      projID,
 		FolderID:       cs.FolderID.Peek(),
 		Tags:           slices.Clone(cs.TagIDs.Peek()),
-		Title:          title,
 		ProviderID:     cs.ProviderID.Peek(),
 		ModelID:        cs.ModelID.Peek(),
 		Effort:         cs.Effort.Peek(),
@@ -1328,6 +1332,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		InitialPrompt:  prompt,
 		AttachmentIDs:  attIDs,
 	}, ProjectGit{})
+	params.AccessBeforePlan = cs.beforePlan
 	if st.IsCloudProviderHost(params.HostID) {
 		params.BaseBranch = baseBranch
 	}
@@ -1345,5 +1350,5 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
 
-	st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projName, Thread: &params}, atts...)
+	st.StartLaunch(protocol.LaunchStartParams{Title: LaunchTitle(prompt), ProjectName: projName, Thread: &params}, atts...)
 }

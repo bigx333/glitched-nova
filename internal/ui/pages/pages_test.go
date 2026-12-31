@@ -1822,22 +1822,22 @@ func TestAutomationsAccessPicker(t *testing.T) {
 			t.Fatalf("expected Access: Full access in editor; texts=%q", tt.Texts())
 		}
 
-		// Open Access menu, verify all options, choose "Approve for me", and save.
+		// Open Access menu, verify all options, choose "Auto-accept edits", and save.
 		if err := tt.Click("Access: Full access"); err != nil {
 			t.Fatalf("open Access menu: %v", err)
 		}
 		tt.Frame()
-		for _, wantOpt := range []string{"Default (inherit)", "Ask for approval", "Approve for me", "Full access", "Plan"} {
+		for _, wantOpt := range []string{"Default (inherit)", "Supervised", "Auto-accept edits", "Full access", "Plan"} {
 			if !tt.HasText(wantOpt) {
 				t.Fatalf("expected Access menu option %q; menu=%v texts=%q", wantOpt, tt.Menu(), tt.Texts())
 			}
 		}
-		if err := tt.Click("Approve for me"); err != nil {
-			t.Fatalf("choose Approve for me: %v", err)
+		if err := tt.Click("Auto-accept edits"); err != nil {
+			t.Fatalf("choose Auto-accept edits: %v", err)
 		}
 		tt.Frame()
-		if !tt.HasText("Access: Approve for me") {
-			t.Fatalf("expected trigger updated to Access: Approve for me; texts=%q", tt.Texts())
+		if !tt.HasText("Access: Auto-accept edits") {
+			t.Fatalf("expected trigger updated to Access: Auto-accept edits; texts=%q", tt.Texts())
 		}
 		if err := tt.Click("Save Automation"); err != nil {
 			t.Fatalf("click Save Automation: %v", err)
@@ -1860,7 +1860,7 @@ func TestAutomationsAccessPicker(t *testing.T) {
 		}
 
 		// Switch back to "Default (inherit)" and save -> sends non-nil pointer to "".
-		if err := tt.Click("Access: Approve for me"); err != nil {
+		if err := tt.Click("Access: Auto-accept edits"); err != nil {
 			t.Fatalf("reopen Access menu: %v", err)
 		}
 		tt.Frame()
@@ -1929,12 +1929,12 @@ func TestAutomationsAccessPicker(t *testing.T) {
 			t.Fatalf("open Access menu on new automation: %v", err)
 		}
 		tt.Frame()
-		if err := tt.Click("Ask for approval"); err != nil {
-			t.Fatalf("choose Ask for approval: %v", err)
+		if err := tt.Click("Supervised"); err != nil {
+			t.Fatalf("choose Supervised: %v", err)
 		}
 		tt.Frame()
-		if !tt.HasText("Access: Ask for approval") {
-			t.Fatalf("expected trigger updated to Access: Ask for approval; texts=%q", tt.Texts())
+		if !tt.HasText("Access: Supervised") {
+			t.Fatalf("expected trigger updated to Access: Supervised; texts=%q", tt.Texts())
 		}
 		if err := tt.Click("Save Automation"); err != nil {
 			t.Fatalf("click Save Automation on new automation: %v", err)
@@ -5192,5 +5192,27 @@ func TestSandboxOffersOnlyWhatItsProviderCanDo(t *testing.T) {
 		if _, ok := tt.AccessNamed(label); ok != want {
 			t.Errorf("%q shows: %v, want %v", label, ok, want)
 		}
+	}
+}
+
+func TestInstructionsOnSandboxesSayWhatIsHeldBack(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 3200)
+	t.Cleanup(tt.Close)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+	tt.Frame()
+	const held = "Crew prompt not sent to sandboxes. Line 3 has something that looks like a password or a key."
+	if !tt.HasText("Also use on sandboxes") || !tt.HasText(held) {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Also use instructions and prompts on sandboxes"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.Preferences.InstructionsOnSandboxesEnabled() || tt.HasText(held) {
+		t.Fatalf("turned off: on=%t texts=%q", st.Preferences.InstructionsOnSandboxesEnabled(), tt.Texts())
 	}
 }

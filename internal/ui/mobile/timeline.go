@@ -86,7 +86,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent
@@ -153,15 +153,15 @@ func (s *Shell) holdChat() {
 }
 
 // renderChatTimeline is the conversation. It makes only the rows in view, opens
-// at its end and follows it while it shows it. Elsewhere the row at the top
+// at its end or where it was left scrolled up, and follows its end while it shows
+// it (chat.Place). Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
 // renderChatTimeline returns the height that the other parts of the chat leave
 // to the messages.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
 	s.ensureMaps()
-	// Its own for every opening, for the chat to open at its end. Only the way
-	// back leads to where it was left.
+	// Its own for every opening. Where the chat opens is up to its chat.Place.
 	s.ChatScroll = s.screenScroll(st)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -190,7 +190,15 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+			listed := ui.NewMemoFunc(func() []string {
+				all := keys()
+				if len(all) > 0 && chat.HasRoom(st, threadID) {
+					all = append(slices.Clip(all), chat.RoomKey)
+				}
+				return all
+			}, slices.Equal).Get
+			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin}
+			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
@@ -244,20 +252,28 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						renderWorkRow(st, s, theme.Current(), threadID, same.Get())
 					})
 				})
+			}
+			list := ui.List(listed, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+				place.Row(k, func() { drawRow(k) })
 			}).
 				FollowEnd()
 			s.chatHold = list.HoldPlace
-			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
-				list.HoldPlace() // back where it was left, not at its end
+			if ui.Untrack(func() bool { _, _, asked := s.ChatScroll.Target(); return !asked && s.ChatScroll.Y() > 0 }) {
+				// The place knows better where the chat was left: rows may
+				// have come above that since.
+				s.scroll = ui.NewScrollState()
+				s.ChatScroll = s.scroll
 			}
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side))
+			chat.WatchPlace(st, place, list)
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
 			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
 			shown.Set(&chat.JumpList{
 				Show: func(row int) {
+					place.Linked()
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
@@ -422,6 +438,8 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 	switch e.Kind {
 	case timeline.KindNotificationCard:
 		renderMobileNotificationCard(st, s, p, key, e.Items[0])
+	case timeline.KindPlan:
+		renderPlanCard(st, s, threadID, key, key)
 	case timeline.KindVisualError:
 		renderMobileVisualError(p, key, e.Visual.Title, e.Visual.ErrorText, nil)
 	case timeline.KindImageGallery:

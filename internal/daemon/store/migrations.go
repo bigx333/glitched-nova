@@ -1420,6 +1420,20 @@ var schemaMigrations = []Migration{
 			`INSERT INTO thread_reads (thread_id, marked_unread) SELECT id, 1 FROM threads WHERE unread_count > 0`,
 		},
 	},
+	{
+		Version:    40,
+		Name:       "runtime_request_files",
+		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
+	},
+	{
+		Version: 41,
+		Name:    "run_continues",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN continues TEXT NOT NULL DEFAULT ''`,
+			// Those of before don't all go on now.
+			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

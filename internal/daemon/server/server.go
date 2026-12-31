@@ -260,6 +260,7 @@ type Server struct {
 	registry      *provider.Registry
 	pty           *pty.Manager
 	git           *git.Runner
+	uncommitted   recounts
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
@@ -390,6 +391,8 @@ type Server struct {
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	fromHub           hubSettings
+	hubAnswers        sync.Mutex // one agentSettingsHere at a time
+	lastHubAnswer     int64      // its ReadAt
 	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender
@@ -497,6 +500,7 @@ func New(cfg Config) (*Server, error) {
 		ownsStore = true
 	}
 
+	st.SetLocalHost(hostID)
 	reg := cfg.Registry
 	if reg == nil {
 		reg = provider.NewDefaultRegistry()
@@ -721,6 +725,7 @@ func New(cfg Config) (*Server, error) {
 		s.push.UseGoogle(cfg.PushGoogle)
 	}
 	engine.SetOnHint(s.sendIssuesSoon)
+	engine.SetOnTurnFiles(s.uncommitted.recount)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -1095,8 +1100,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.setIdleCompaction(prefs)
-		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+		s.setSwitches(prefs)
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
 			s.worktrees.SetBranchPrefix(prefs.BranchPref)
@@ -1149,6 +1153,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.recountUncommitted(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	s.serveWG.Go(func() { s.push.Run(bgCtx) })
 	s.followForPush()

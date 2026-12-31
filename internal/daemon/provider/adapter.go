@@ -144,6 +144,9 @@ func FormatPromptSkillList(s SessionSkills) string {
 	return b.String()
 }
 
+// QuestionAdapter is a ProviderAdapter that supports SessionRequest.OneQuestion.
+type QuestionAdapter interface{ AnswersQuestions() }
+
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
 	ThreadID          string                   `json:"threadId,omitempty"`
@@ -171,6 +174,10 @@ type SessionRequest struct {
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
+	// OneQuestion is for a session that Nova asks something itself: SystemPrompt is
+	// all that the model is told, it can change nothing, and the provider keeps no
+	// record of the conversation. Only a QuestionAdapter can do that.
+	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }
@@ -339,6 +346,7 @@ type ToolCallUpdateEvent struct {
 	ExitCode      *int                   `json:"exitCode,omitempty"`
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
 }
 
 // CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.
@@ -355,6 +363,9 @@ type CommandOutputChunkEvent struct {
 // RuntimeRequestEvent wraps an interactive approval, clarify, or env prompt.
 type RuntimeRequestEvent struct {
 	Request protocol.RuntimeRequest `json:"request"`
+	// Edits are what it wants to change in files. The engine makes the
+	// request's Files of them, once the secrets in them are hidden.
+	Edits []FileEdit `json:"-"`
 }
 
 // canceledRequestEvent tells that the agent took a request back.

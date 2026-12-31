@@ -1145,6 +1145,20 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		}
 		return s.worktrees.InstallRift(ctx)
 
+	case protocol.MethodWorktreeDeletePreview:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveWorktreeHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodWorktreeDeletePreview, p)
+		}
+		wt, err := s.store.GetWorktree(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.worktrees.WorkLoss(ctx, wt.RepoPath, wt.Path)
+
 	case protocol.MethodWorktreeDelete:
 		p, err := decodeParams[protocol.WorktreeDeleteParams](req.Params)
 		if err != nil {
@@ -1158,7 +1172,7 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if wt.RepoPath != "" && wt.Path != "" {
-			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch); err != nil {
+			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{Agreed: p.Agreed, Force: p.Force, DeleteBranch: p.DeleteBranch}); err != nil {
 				return nil, err
 			}
 		}
@@ -1256,7 +1270,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[th.ID] = struct{}{}
 				}
 			}
-			for _, remote := range s.threadsElsewhere(ctx, p) {
+			lists, asleep := s.threadsElsewhere(ctx, p)
+			for _, remote := range lists {
 				listed := len(remote.Threads)
 				remote.Threads = byRecord(remote.Threads)
 				remote.Total -= listed - len(remote.Threads)
@@ -1273,7 +1288,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				res.Total += remote.Total
 			}
-			for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
+			for _, th := range byRecord(asleep) {
 				if th.ID == "" {
 					continue
 				}
@@ -1371,7 +1386,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = normMode
+			p.PermissionMode, p.AccessBeforePlan = normMode, ""
 		}
 		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
 			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
@@ -1973,6 +1988,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ThreadID:  th.ID,
 		})
 		return th, nil
+
+	case protocol.MethodThreadDeletePreview:
+		p, err := decodeParams[protocol.ThreadDeletePreviewParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.deletionPreview(ctx, p.IDs)
 
 	case protocol.MethodThreadDelete:
 		p, err := decodeParams[protocol.ThreadDeleteParams](req.Params)
@@ -3032,7 +3054,11 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
-	if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+	goes, err := s.deletionPreview(ctx, []string{p.ID})
+	if err != nil {
+		return err
+	}
+	if err := errUnlessAgreedToAll(p, goes); err != nil {
 		return err
 	}
 	s.untrackNewbornCaptain(p.ID)
@@ -3135,7 +3161,8 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		s.hydrateThreadsAttention(ctx, captains)
-		for _, remote := range s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain}) {
+		lists, asleep := s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain})
+		for _, remote := range lists {
 			for _, th := range remote.Threads {
 				if _, exists := seen[th.ID]; exists && th.ID != "" {
 					continue
@@ -3144,7 +3171,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				captains = append(captains, th)
 			}
 		}
-		for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+		for _, th := range asleep {
 			if th.ID == "" || th.Archived || th.Kind != protocol.ThreadKindCaptain {
 				continue
 			}

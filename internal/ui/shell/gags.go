@@ -76,6 +76,7 @@ type sidebarActivityState struct {
 	pressed     *ui.Signal[bool] // See holdRowsForPress.
 	renaming    string           // The thread whose name field is in a row, see threadNameField.
 	timerCancel func()
+	moved       func(threadID string) // see state.MoveRow
 }
 
 func newSidebarActivityState() *sidebarActivityState {
@@ -123,6 +124,9 @@ func playGag(act *sidebarActivityState, threadID string, kind gagKind, from acti
 		act.rowFx = make(map[string]rowGagFx)
 	}
 	act.rowFx[threadID] = newRowGag(kind, c.Now(), from)
+	if act.moved != nil {
+		act.moved(threadID) // once the animation is over
+	}
 	act.bump()
 	pruneAndScheduleGags(c, act, c.Now())
 }

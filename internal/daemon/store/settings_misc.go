@@ -130,6 +130,7 @@ func (s *Store) UpdatePreferences(ctx context.Context, patch json.RawMessage) (p
 		if err := json.Unmarshal(patch, &cur); err != nil {
 			return fmt.Errorf("%w: decode preferences patch: %v", ErrInvalidInput, err)
 		}
+		cur.HeldFromSandboxes = nil // Worked out anew each time.
 		raw, err := json.Marshal(cur)
 		if err != nil {
 			return err

@@ -45,6 +45,7 @@ const (
 	MethodWorktreeArchive     = "worktree.archive"
 	MethodWorktreeRestore     = "worktree.restore"
 	MethodWorktreeDelete      = "worktree.delete"
+	MethodWorktreeDeletePreview = "worktree.deletePreview"
 	MethodWorktreeInstallRift = "worktree.installRift"
 
 	// thread.*
@@ -53,6 +54,7 @@ const (
 	MethodThreadCreate          = "thread.create"
 	MethodThreadUpdate          = "thread.update"
 	MethodThreadDelete          = "thread.delete"
+	MethodThreadDeletePreview    = "thread.deletePreview"
 	MethodThreadArchive         = "thread.archive"
 	MethodThreadPin             = "thread.pin"
 	MethodThreadSettle          = "thread.settle"
@@ -489,6 +491,21 @@ type ThreadDeleteParams struct {
 	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// Agreed has the ID of each thing that the user agreed to lose: WorkLoss.ID and
+	// SandboxDeletePreview.AgreeID. With one for a sandbox, the fields above, which
+	// don't say for which sandbox they are, count for nothing.
+	Agreed []string `json:"agreed,omitempty"`
+}
+
+// ThreadDeletePreviewParams asks what would go with threads if all of them were
+// deleted. ThreadDeleteParams says how to agree to it.
+type ThreadDeletePreviewParams struct {
+	IDs []string `json:"ids"`
+}
+
+type ThreadDeletePreviewResult struct {
+	Losses    []WorkLoss             `json:"losses,omitempty"`
+	Sandboxes []SandboxDeletePreview `json:"sandboxes,omitempty"`
 }
 
 // IDParams addresses a single resource by ID.
@@ -690,10 +707,14 @@ type WorktreeEnsureParams struct {
 	Branch     string `json:"branch,omitempty"`
 }
 
+// WorktreeDeleteParams deletes a worktree. If work would go with it, the call is
+// refused with WorkLossNeedsConfirm, unless Agreed has the ID of the loss or
+// Force is set, which deletes whatever is there.
 type WorktreeDeleteParams struct {
 	ID           string `json:"id"`
 	Force        bool   `json:"force,omitempty"`
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
+	Agreed     []string `json:"agreed,omitempty"`
 }
 
 type WorktreeInstallRiftParams struct {
@@ -759,6 +780,10 @@ type ThreadCreateParams struct {
 	LaunchID       string          `json:"launchId,omitempty"`
 	// Pull is the pull request that a new worktree is for. The hub fetches it.
 	Pull *PullHead `json:"pull,omitempty"`
+
+	// AccessBeforePlan is what a thread that begins in plan mode has after it.
+	// Agents can't choose it. Empty means Supervised.
+	AccessBeforePlan PermissionMode `json:"accessBeforePlan,omitempty"`
 }
 
 // PullHead names a pull request of Repo and the branch it comes from.
@@ -992,6 +1017,8 @@ type MessageSendParams struct {
 	// leaves as it is sent. Its settings are for its own turn and don't become
 	// the thread's.
 	FromQueue string `json:"-"`
+	// Continues is for a run that goes on by itself with one that was cut off.
+	Continues string `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
@@ -1413,6 +1440,9 @@ type GitDiffParams struct {
 	FromSHA      string    `json:"fromSha,omitempty"`
 	ToSHA        string    `json:"toSha,omitempty"`
 	Path         string    `json:"path,omitempty"`
+	// Recount only has the hub count the uncommitted changes again, soon and never
+	// twice at once. A git_change event tells the number if it is another one.
+	Recount bool `json:"recount,omitempty"`
 }
 
 type GitDiffResult struct {

@@ -25,10 +25,7 @@ func ResolveShortcut(st *state.AppState, action string) (ui.Modifiers, ui.Key, b
 }
 
 func hasBlockingShellOverlay(st *state.AppState) bool {
-	if st == nil {
-		return false
-	}
-	return st.CommandPalette.Open || st.ShowNewCaptainModal || st.AddProjectModal.Open || st.Modal != nil
+	return st != nil && st.DialogOpen()
 }
 
 type resolvedShortcut struct {
@@ -98,7 +95,7 @@ func HandleGlobalShortcuts(st *state.AppState) {
 		for _, sc := range bindings.Get() {
 			action := sc.action
 			ui.Shortcut(sc.mods, sc.key, func() {
-				runGlobalShortcut(st, action)
+				st.ByKeyboard(func() { runGlobalShortcut(st, action) })
 			})
 		}
 	})
@@ -107,7 +104,7 @@ func HandleGlobalShortcuts(st *state.AppState) {
 	st.WindowShortcut = func(mods ui.Modifiers, key ui.Key) bool {
 		for _, sc := range bindings.Peek() {
 			if sc.mods == mods && sc.key == key {
-				runGlobalShortcut(st, sc.action)
+				st.ByKeyboard(func() { runGlobalShortcut(st, sc.action) })
 				return true
 			}
 		}

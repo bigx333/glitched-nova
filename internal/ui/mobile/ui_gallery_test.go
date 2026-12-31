@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"encoding/json"
 	"cmp"
 	"errors"
 	"fmt"
@@ -265,6 +266,41 @@ func statusScene(width float32, id, vm string, scale float32) func(*mobileGaller
 	}
 }
 
+// modelScene shows the models of a provider among many, some of which can't be
+// used.
+func modelScene(width, scale float32, family string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		if family != "claude" {
+			g.st.SetProviders(manyProviders())
+		}
+		withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })(g)
+		g.sh.Sync()
+		g.settle()
+		g.sh.modelFamily.Set(family)
+	}
+}
+
+// manyProviders are more than fit in the sheet, one with more models than fit,
+// one that isn't signed in and one that isn't there.
+func manyProviders() []protocol.ProviderInfo {
+	open := protocol.ProviderInfo{ID: "opencode", Name: "OpenCode", Available: true, Authenticated: true}
+	for i := range 24 {
+		open.Models = append(open.Models, protocol.ModelInfo{ID: fmt.Sprint("m", i), ProviderID: "opencode", Name: fmt.Sprintf("Model %d with a longer name", i), Enabled: true, SupportsEffort: true})
+	}
+	return append(galProviders()[:2],
+		protocol.ProviderInfo{ID: "antigravity", Name: "Antigravity", Available: true},
+		open,
+		protocol.ProviderInfo{ID: "grok", Name: "Grok", Error: "grok: executable file not found in $PATH"},
+		protocol.ProviderInfo{ID: "cursor", Name: "Cursor", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "copilot", Name: "Copilot", Available: true, Error: "Not logged in"},
+		protocol.ProviderInfo{ID: "kimi", Name: "Kimi", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "qwen", Name: "Qwen", Available: true, Authenticated: true})
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -457,6 +493,16 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 		openChat(galChat)(g)
 		g.settle()
 		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(protocol.ThreadDeleteParams) {})
+	}
+}
+
+// deleteWorkScene asks on a chat about the work that goes with its subagents.
+func deleteWorkScene(w, h float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmWorkLoss("this thread", askWork, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
 	}
 }
 
@@ -1242,6 +1288,12 @@ func attachmentScenes() []mobileScene {
 		})
 		scene("picked", galChat, "", files(photo("beach.png"), notes))
 		scene("uploading", galWorking, "What do you see here?", files(photo("beach.png"), uploading, waiting))
+		scene("send-waits", galWorking, "What do you see here?", func(g *mobileGallery) {
+			g.sh.cancelUpload = func() {} // harbor.png stays on its way
+			files(photo("beach.png"), uploading)(g)
+			g.settle()
+			g.sh.waitToSend(&sendWait{threadID: galWorking, text: "What do you see here?"})
+		})
 		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
 		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {
 			g.tt.Resize(w, 400)
@@ -1363,6 +1415,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "needs-you-bar", setup: needsYouScene(false)},
 		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
+		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-approved", setup: planScene("allow", "")},
+		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
@@ -1627,6 +1682,25 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
+		{name: "model-sheet-320", setup: modelScene(320, 1, "claude")},
+		{name: "model-sheet-360", setup: modelScene(360, 1, "claude")},
+		{name: "model-sheet-430", setup: modelScene(430, 1, "claude")},
+		{name: "model-sheet-long-320", setup: modelScene(320, 1, "opencode")},
+		{name: "model-sheet-long-text-320", setup: modelScene(320, 1.3, "opencode")},
+		{name: "model-sheet-long-360", setup: modelScene(360, 1, "opencode")},
+		{name: "model-sheet-search-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "opencode")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Search models")
+			g.tt.Type("model 1")
+		}},
+		{name: "model-sheet-no-effort-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "claude")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Claude Haiku 4.5")
+		}},
+		{name: "model-sheet-sign-in-360", setup: modelScene(360, 1, "antigravity")},
+		{name: "model-sheet-unavailable-360", setup: modelScene(360, 1, "grok")},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "access-sheet-plan-320", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
@@ -1720,6 +1794,14 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "captain-form-390", setup: captainScene(390, false)},
 		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-model-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.modelSheetSig.Set(true)
+		}},
+		{name: "captain-access-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.accessSheetSig.Set(true)
+		}},
 		{name: "captain-refused-390", setup: refusedScene(390)},
 		{name: "captain-refused-320", setup: refusedScene(320)},
 		{name: "captain-refused-keyboard", setup: keyboardScene},
@@ -1991,6 +2073,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
 		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
 		{name: "settings-instructions", setup: openFilledSettings("instructions", 0)},
+		{name: "settings-instructions-held", setup: func(g *mobileGallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			openFilledSettings("instructions", 300)(g)
+		}},
 		{name: "settings-instructions-edit", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.CaptainPromptMode.Set(1)
 			openFilledSettings("instructions", 380)(g)
@@ -2121,6 +2207,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
 
 		// Questions.
+		{name: "confirm-work", setup: deleteWorkScene(galWidth, galHeight)},
+		{name: "confirm-work-320", setup: deleteWorkScene(320, 568)},
 		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
 		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
 		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},
@@ -2520,4 +2608,27 @@ func galLongOptions(g *mobileGallery) {
 	q.Options[0].Description = "Covers the list of a project in the order that it shows. It takes about 90 MB more, and each write of a thread updates it too, so a busy hub writes a little slower."
 	q.Options[1].Description = "Smaller, but the list still has to be sorted."
 	openChat(galClarify)(g)
+}
+
+const galleryPlan = "## Wrap long code lines\n\nThe chat cuts off code that is wider than the column. Lines should wrap up to 200 columns and scroll beyond that.\n\n### Steps\n\n1. Add `WrapCode` to `markdown.Options`, on by default.\n2. In `code.go`, measure the longest line first: Wrap up to 200 columns, scroll beyond.\n3. Keep the line numbers beside the first row of a wrapped line.\n\n### Checks\n\n- `go test ./internal/ui/markdown`\n- Pictures of a wide block, light and dark"
+
+// planScene has the agent of a thread hand in a plan, answered with decision
+// and note.
+func planScene(decision, note string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		tid := galChat
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
+		phase := protocol.TurnPhaseRunning
+		g.st.ActiveRequests[tid] = nil
+		if decision == "" {
+			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}
+		} else {
+			phase = protocol.TurnPhaseDone
+		}
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. This is the plan."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openChat(tid)(g)
+	}
 }

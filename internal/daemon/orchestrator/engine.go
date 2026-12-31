@@ -170,7 +170,9 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
+	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -287,6 +289,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -612,6 +615,35 @@ func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model st
 	e.hubSettings.Store(&ask)
 }
 
+// SetHubChoices has over put what the user chose on the hub in place of a sandbox's
+// own preferences, as last heard.
+func (e *Engine) SetHubChoices(over func(own protocol.AppPreferences) protocol.AppPreferences) {
+	e.hubChoices.Store(&over)
+}
+
+// agentPreferences are the preferences that hold for agents here.
+func (e *Engine) agentPreferences(ctx context.Context) protocol.AppPreferences {
+	prefs, _ := e.store.GetPreferences(ctx)
+	if over := e.hubChoices.Load(); over != nil {
+		prefs = (*over)(prefs)
+	}
+	return prefs
+}
+
+// SecretsEver is every secret that a thread here has held, and whether the vault
+// could read them all.
+func (e *Engine) SecretsEver() (values []string, all bool) {
+	all = true
+	if e.vault != nil {
+		held := e.vault.HeldByAll()
+		values, all = slices.Clone(held.Values), held.Complete
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		values = slices.AppendSeq(values, maps.Values((*extra)()))
+	}
+	return values, all
+}
+
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
 	if ask := e.hubSettings.Load(); ask != nil {
 		return (*ask)(ctx, adapter.DriverID(), model)
@@ -624,6 +656,10 @@ func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAd
 func (e *Engine) SetExtraRedactions(values func() map[string]string) {
 	e.extraRedactions.Store(&values)
 }
+
+// SetOnTurnFiles sets what runs after a turn in a repository, whose files it may
+// have changed. fn must not wait.
+func (e *Engine) SetOnTurnFiles(fn func(dir string)) { e.onTurnFiles.Store(&fn) }
 
 // redactValues returns every secret to hide in what threadID says, by name.
 func (e *Engine) redactValues(threadID string) map[string]string {
@@ -816,7 +852,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
-	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
+	cut, err := e.store.ThreadsWithRuns(ctx)
+	if err != nil {
+		return report, fmt.Errorf("find active runs: %w", err)
+	}
+	aborted, err := e.store.AbortActiveRuns(ctx, protocol.RunErrorRestarted)
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
@@ -844,6 +884,15 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
+	}
+	if err := e.store.ClearLeftAttention(ctx); err != nil {
+		return report, fmt.Errorf("clear left attention: %w", err)
+	}
+	if err := e.store.SortCutOff(ctx); err != nil {
+		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
+	}
+	for _, id := range cut { // An app that has the chat learns by it that its end is new.
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -1331,6 +1380,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	if e.threadBusy(thread) {
+		if p.Continues != "" { // The thread has gone on without it.
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
@@ -1714,6 +1766,7 @@ func (e *Engine) startTurnLocked(
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
 		StartedBy:  p.StartedBy,
+		Continues:  p.Continues,
 	}
 
 	// The thread's settings aren't among them: they were stored if they were
@@ -1746,21 +1799,26 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// Trigger smart local heuristic title generation on the first user turn
-	// unless the user already assigned a non-placeholder custom title.
-	if shouldAutoTitle(thread.Title) && strings.TrimSpace(p.Text) != "" {
+	// A thread without a title gets one from its first message, at once so that no
+	// client shows it without. The effect then has a model write a better one.
+	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+		projections = append(projections, sqlite.Statement{
+			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
+			Args: []any{title, thread.ID, thread.Title},
+		})
 		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{
 			ThreadID: thread.ID,
 			Prompt:   p.Text,
 		})
-		effects = append(effects, store.EffectInput{
+		// First: the turn's own effect takes until its agent has started.
+		effects = append([]store.EffectInput{{
 			ThreadID:    thread.ID,
 			Kind:        EffectThreadTitleGenerate,
 			Payload:     titlePayload,
 			ReplaySafe:  true,
 			MaxAttempts: 3,
 			AvailableAt: now,
-		})
+		}}, effects...)
 	}
 
 	msgHint := protocol.HintEvent{
@@ -1794,19 +1852,23 @@ func (e *Engine) startTurnLocked(
 	threadHintRaw, _ := json.Marshal(threadHint)
 	runDeltaRaw, _ := json.Marshal(runDelta)
 
+	var admit []sqlite.Statement
+	if run.Continues != "" {
+		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.send",
 		ThreadID:    thread.ID,
-		ProjectionStatements: append([]sqlite.Statement{
+		ProjectionStatements: slices.Concat(admit, []sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at, started_by
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
+					status, error, usage_json, started_at, completed_at, started_by, continues
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(), string(run.StartedBy),
+					string(run.Status), now.UnixNano(), string(run.StartedBy), run.Continues,
 				},
 			},
 			msgStmt,
@@ -1821,7 +1883,7 @@ func (e *Engine) startTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		}, projections...),
+		}, projections),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -1891,7 +1953,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -1954,6 +2016,10 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
+	}
+
+	if strings.EqualFold(strings.TrimSpace(p.ToolName), protocol.ToolExitPlan) {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: only the agent's own tool hands in a plan", store.ErrInvalidInput)
 	}
 
 	runID := strings.TrimSpace(p.RunID)
@@ -2113,6 +2179,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
 					return protocol.RuntimeRequest{}, false, fmt.Errorf("save thread secrets: %w", verr)
 				}
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
 						return protocol.RuntimeRequest{}, false, fmt.Errorf("save project secrets: %w", verr)
@@ -2160,6 +2228,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
+		return existing, false, nil // Nobody would carry it out.
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -2575,10 +2646,9 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
-	unlock := e.threadLocks.Lock(threadID)
+	defer e.threadLocks.Lock(threadID)()
 
 	if rec, err := e.receiptOf(ctx, commandID, threadID, append([]string{"message.queueSendNow"}, sendReceiptTypes...)...); err != nil || rec != nil {
-		unlock()
 		if err != nil || rec.CommandType == "message.queueSendNow" {
 			return protocol.MessageSendResult{}, err
 		}
@@ -2586,7 +2656,6 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	items, err := e.store.ListQueuedMessages(ctx, threadID)
 	if err != nil {
-		unlock()
 		return protocol.MessageSendResult{}, err
 	}
 	var target *protocol.QueuedMessage
@@ -2597,40 +2666,43 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		}
 	}
 	if target == nil {
-		unlock()
 		return protocol.MessageSendResult{}, store.ErrNotFound
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	// Steer the item into the running turn when the provider supports it;
-	// interrupting is only the fallback, since it tears the turn down.
+	// interrupting is only the fallback, since it tears the turn down. A turn
+	// that was stopped takes nothing more while it ends.
 	delivery := "interrupt"
-	if e.canSteer(threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) && !e.stoppedTurnEnds(thread) {
 		delivery = "steer"
 	}
 	gone := func() {
 		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
 	}
+	p := queuedSendParams(*target, attIDs, delivery)
 	if target.Mode != queuedMessageModeSteerRedispatch {
-		defer unlock()
-		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, p, nil)
 		if err == nil && res.Queued == nil {
 			gone()
 		}
 		return res, err
 	}
-	err = e.store.DeleteQueuedMessage(ctx, threadID, itemID)
-	unlock()
-	if err != nil {
-		return protocol.MessageSendResult{}, err
+	taken := []sqlite.Statement{dequeue(p)}
+	if commandID != "" {
+		taken = append(taken, store.ReceiptStatement(commandID, threadID, "message.queueSendNow", e.nowFn()))
 	}
-	gone()
-	if err := e.RecordCommand(ctx, commandID, "message.queueSendNow", threadID); err != nil {
-		return protocol.MessageSendResult{}, err
+	res, err := e.sendWithoutUserMessageLocked(startedFor(ctx, p.StartedBy), threadID, strings.TrimSpace(p.Text), attIDs, delivery, target.Mode, taken...)
+	if err == nil {
+		gone()
 	}
-	return e.sendWithoutUserMessage(startedFor(ctx, target.StartedBy), threadID, target.Text, attIDs, delivery, target.Mode)
+	return res, err
 }
 
 // joins has the run that a message goes into count as the user's, if the
@@ -3892,13 +3964,11 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	var systemPrompt string
 	if isolated {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	}
 
 	var resumeID string
@@ -4293,7 +4363,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions, out.Files = "", "", "", "", "", nil, nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
 	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
@@ -4333,6 +4403,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
+		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
@@ -4484,7 +4555,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.Compacted != nil {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4789,6 +4860,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			item.Error = tc.Error
 		}
 		item.UpdatedAt = now
+		if len(tc.Meta) > 0 {
+			item.Meta = tc.Meta
+		}
 		itemCopy := *item
 		if item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed {
 			delete(as.openItems, tc.ItemID)
@@ -4800,29 +4874,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaToolActivity,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			ToolActivity: &protocol.ToolActivityDelta{
-				ItemID:      itemCopy.ID,
-				ToolCallID:  itemCopy.ToolCallID,
-				Kind:        itemCopy.Kind,
-				Phase:       itemCopy.Phase,
-				Title:       itemCopy.Title,
-				ToolName:    itemCopy.ToolName,
-				Input:       itemCopy.InputSummary,
-				Preview:     itemCopy.OutputPreview,
-				Error:       itemCopy.Error,
-				DurationMs:  itemCopy.DurationMs,
-				TouchedPath: itemCopy.TouchedPaths,
-			},
-		})
-		e.EmitHint(ctx, protocol.TableTurnItems, protocol.HintUpdate, itemCopy.ID, protocol.HintScopes{
-			ThreadID: as.threadID,
-			RunID:    runID,
-		})
+		e.publishToolActivity(ctx, runID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {
@@ -4979,7 +5031,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			if e.tryResumeFallback(as, nil, said) {
 				return
 			}
-			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
+			outcome, errMsg := e.whyTurnEnded(as, "error", ev.Error.Message)
+			e.settleTurnTerminal(ctx, as, outcome, errMsg, nil)
 		}
 
 	case provider.EventTurnCompleted:
@@ -5086,6 +5139,8 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 	switch {
 	case stopped && (outcome == "aborted" || outcome == "interrupted"):
 		return "interrupted", ""
+	case e.closed.Load() && (outcome == "aborted" || outcome == "interrupted" || outcome == "error"):
+		return "aborted", protocol.RunErrorRestarted // Shutdown ended the agent.
 	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
@@ -5371,7 +5426,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	// 3. Cancel any still-pending runtime requests for this run.
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
-		if err == nil && current.Status == protocol.RequestStatusPending {
+		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
 			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
@@ -5744,17 +5799,11 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			}
 		}
 		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		if internal && e.store.DeleteQueuedMessage(ctx, threadID, next.ID) != nil {
-			next = nil
-		}
 		gone := func() {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
-		}
-		if internal && next != nil {
-			gone()
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5767,11 +5816,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		for _, a := range next.Attachments {
 			attIDs = append(attIDs, a.ID)
 		}
+		p := queuedSendParams(*next, attIDs, "auto")
 		if internal {
-			_, _ = e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode)
+			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
+				gone()
+			}
 			return
 		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
+		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
 			gone()
 		}
 	}()
@@ -6012,6 +6064,9 @@ func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, att
 		return err
 	}
 	_, err := e.sendWithoutUserMessageLocked(ctx, threadID, strings.TrimSpace(text), attachmentIDs, "auto", mode)
+	if errors.Is(err, errThreadArchived) {
+		return nil
+	}
 	return err
 }
 
@@ -6241,6 +6296,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	}
 
 	as.mu.Lock()
+	req := as.openRequests[requestID]
 	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
@@ -6249,10 +6305,18 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
 	}
+	e.planAnswered(ctx, as, req, resolution) // The call may close once the agent has the answer.
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
+	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+			m["afterPlan"] = string(after)
+			return sess.RespondRequest(ctx, name, m)
+		})
+		return
+	}
 	_ = sess.RespondRequest(ctx, name, m)
 }
 
@@ -6267,6 +6331,9 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 				return nil
 			}
 		}
+	}
+	if turned := e.onTurnFiles.Load(); turned != nil {
+		(*turned)(p.WorktreePath)
 	}
 
 	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
@@ -6335,7 +6402,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		CreatedAt:    e.nowFn(),
 	}
 	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
-	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
@@ -6352,40 +6418,8 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Branch:       thread.Branch,
 			HeadSHA:      createdCP.BaseSHA,
 			Cause:        "turn",
-			DiffStat:     &diffStat,
 			DirtyPaths:   changedPaths,
 		},
-	})
-	return nil
-}
-
-func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	if !shouldAutoTitle(thread.Title) {
-		return nil
-	}
-	title := GenerateLocalTitle(p.Prompt)
-	if title == "" {
-		return nil
-	}
-	custom := false
-	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
-		ID:          thread.ID,
-		Title:       &title,
-		TitleCustom: &custom,
-	})
-	if err != nil {
-		return err
-	}
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
-		ProjectID: updated.ProjectID,
-		ThreadID:  updated.ID,
 	})
 	return nil
 }
@@ -6646,14 +6680,11 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	if err != nil {
 		return err
 	}
-	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 5})
 	if err != nil {
 		return err
 	}
-	last := ""
-	if len(page.Messages) > 0 {
-		last = page.Messages[0].ID
-	}
+	last := protocol.LastMessageID(page.Messages)
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}
@@ -7357,7 +7388,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	if err != nil {
 		return protocol.ThreadContextPreviewResult{}, err
 	}
-	prefs, _ := e.store.GetPreferences(ctx)
+	prefs := e.agentPreferences(ctx)
 
 	cwd := strings.TrimSpace(thread.WorktreePath)
 	if cwd == "" && thread.ProjectID != "" {
