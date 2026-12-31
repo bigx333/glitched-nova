@@ -909,13 +909,14 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			if id, ok := st.ParsePullLink(threadID, dest); ok {
+			if st.FollowPullLink(threadID, dest, false, func(id string) {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
 					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
 					ResourceID: id,
 					Closable:   true,
 				})
+			}, func(url string) { c.OpenURL(url) }) {
 				return
 			}
 			if state.IsWebLink(dest) {

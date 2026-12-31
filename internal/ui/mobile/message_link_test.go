@@ -300,7 +300,9 @@ func TestPhonePullRequestsInText(t *testing.T) {
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
 	tt := newPhoneTester(t, st, sh)
-	for name, want := range map[string]string{"#12": "Acme/Swarm#12", "#13": "acme/swarm#13", "other/repo#5": "other/repo#5"} {
+	unread := func() { *st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{} }
+	for name, want := range map[string]string{"#12": "Acme/Swarm#12", "#13": "acme/swarm#13"} {
+		unread()
 		clickLink(t, tt, name)
 		advanceFrames(tt, 300*time.Millisecond)
 		if sh.Page != (PageRef{pullsPage, want}) {
@@ -318,7 +320,23 @@ func TestPhonePullRequestsInText(t *testing.T) {
 		}
 	}
 
+	// One of another repository opens in the browser.
+	clickLink(t, tt, "other/repo#5")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://github.com/other/repo/issues/5" || sh.Page != (PageRef{}) {
+		t.Fatalf("the browser got %q, and the page is %+v", got, sh.Page)
+	}
+
+	// As does one that the project's list doesn't have, such as an issue.
+	st.ProjectPullsSync("proj-1").FetchedAt = tt.Now()
+	clickLink(t, tt, "#13")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := tt.OpenedURLs(); len(got) != 2 || got[1] != "https://github.com/acme/swarm/issues/13" {
+		t.Fatalf("the browser got %q", got)
+	}
+
 	// The list may come after the tap, and write the name in another case.
+	unread()
 	clickLink(t, tt, "#13")
 	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "Acme/Swarm#13", RepoFullName: "Acme/Swarm", Number: 13, Title: "Slower end", State: protocol.PullStateOpen})
 	st.Touch(state.DomainData)

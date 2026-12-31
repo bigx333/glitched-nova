@@ -2264,9 +2264,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.OpenThreadAt(st, targetID, message)
 			return
 		}
-		if id, ok := st.ParsePullLink(s.currentChatThreadID(st), dest); ok {
+		if st.FollowPullLink(s.currentChatThreadID(st), dest, true, func(id string) {
 			mygo.Haptics.Selection()
 			s.openPage(pullsPage, id)
+		}, func(url string) { c.OpenURL(url) }) {
 			return
 		}
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
