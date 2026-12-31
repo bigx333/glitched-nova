@@ -46,3 +46,26 @@ func TestChatRevisionTracksEveryWriteToItsOwnReply(t *testing.T) {
 		t.Fatal("a rolled back edit advanced the revision")
 	}
 }
+
+func TestChatRevisionIncludesReplyActions(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Actions", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: "INSERT INTO reply_actions (id, thread_id, label, prompt, target, created_at, updated_at) VALUES ('a',?,'Go','go','here',1,1)", Args: []any{th.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.ChatRevisions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: "UPDATE reply_actions SET state='started' WHERE id='a'"}}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.ChatRevisions(ctx)
+	if err != nil || after[th.ID] <= before[th.ID] {
+		t.Fatalf("revision after action: %v -> %v, %v", before, after, err)
+	}
+}

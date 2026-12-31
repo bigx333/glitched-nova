@@ -74,7 +74,7 @@ func (s *Store) ChatRevisions(ctx context.Context) (map[string]int64, error) {
 	defer s.writeMu.Unlock()
 	if s.revisionBase == 0 {
 		stmts := []sqlite.Statement{{SQL: "CREATE TEMP TABLE chat_revision (id TEXT PRIMARY KEY, rev INTEGER NOT NULL)"}}
-		for _, table := range []string{"threads", "messages", "runs", "turn_items", "queued_messages", "runtime_requests", "checkpoints", "turn_diffs", "visual_artifacts", "attachments", "events"} {
+		for _, table := range []string{"threads", "messages", "reply_actions", "runs", "turn_items", "queued_messages", "runtime_requests", "checkpoints", "turn_diffs", "visual_artifacts", "attachments", "events"} {
 			key := "thread_id"
 			if table == "threads" {
 				key = "id"
