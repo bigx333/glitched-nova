@@ -402,9 +402,10 @@ func accessAfterPlan(thr protocol.Thread, beforePlan string) protocol.Permission
 }
 
 // LeavePlan returns the statement that ends the plan mode of a thread, for the
-// write that allows its plan. It does nothing if the thread isn't in plan mode,
-// or gets another access before that write.
-func (s *Store) LeavePlan(ctx context.Context, threadID string) (sqlite.Statement, error) {
+// write that allows the plan of requestID, ahead of the answer. It does nothing
+// if that request is closed by then, or the thread isn't in plan mode, got
+// another access, or may only read.
+func (s *Store) LeavePlan(ctx context.Context, threadID, requestID string) (sqlite.Statement, error) {
 	rows, err := s.readQuery(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, threadID)
 	if err != nil {
 		return sqlite.Statement{}, err
@@ -418,8 +419,10 @@ func (s *Store) LeavePlan(ctx context.Context, threadID string) (sqlite.Statemen
 		after = thr.PermissionMode
 	}
 	return sqlite.Statement{
-		SQL:  `UPDATE threads SET permission_mode = ?, access_before_plan = '' WHERE id = ? AND permission_mode = ? AND access_before_plan = ?`,
-		Args: []any{string(after), threadID, string(thr.PermissionMode), before},
+		SQL: `UPDATE threads SET permission_mode = ?, access_before_plan = '' WHERE id = ? AND permission_mode = ? AND access_before_plan = ?
+			AND EXISTS (SELECT 1 FROM runtime_requests WHERE id = ? AND status = 'pending')
+			AND NOT EXISTS (SELECT 1 FROM subagent_states WHERE thread_id = threads.id AND placement = 'shared')`,
+		Args: []any{string(after), threadID, string(thr.PermissionMode), before, requestID},
 	}, nil
 }
 

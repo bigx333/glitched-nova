@@ -1943,6 +1943,10 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		return protocol.RuntimeRequest{}, err
 	}
 
+	if strings.EqualFold(strings.TrimSpace(p.ToolName), protocol.ToolExitPlan) {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: only the agent's own tool hands in a plan", store.ErrInvalidInput)
+	}
+
 	runID := strings.TrimSpace(p.RunID)
 	if runID == "" {
 		runID = thread.ActiveRunID
@@ -2151,10 +2155,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	leavePlan := joins("", "") // changes nothing
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
 		if !late && e.waitsForPlan(existing) {
-			if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID); err != nil {
+			if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID, existing.ID); err != nil {
 				return protocol.RuntimeRequest{}, false, err
 			}
-		} else if existing.Plan() != "" {
+		} else {
 			return existing, false, nil // Nobody would carry it out.
 		}
 	}
@@ -2212,9 +2216,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
+			leavePlan, // first, while the request is open
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
-			leavePlan,
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE

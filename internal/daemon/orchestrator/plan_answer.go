@@ -17,8 +17,7 @@ func (e *Engine) staysInPlan(ctx context.Context, threadID string) (bool, error)
 }
 
 // waitsForPlan reports whether the agent itself waits for the answer to req,
-// its plan. One that was stopped doesn't, and a card that an agent made up with
-// the name of the tool never did.
+// its plan. One that was stopped or is gone doesn't.
 func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
 	as := e.liveSession(req.ThreadID)
 	if as == nil {

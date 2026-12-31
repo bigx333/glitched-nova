@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -164,42 +166,49 @@ func TestAPlanOfAnAgentThatIsGoneGivesNoAccess(t *testing.T) {
 	}
 }
 
-// Neither the plan of a stopped turn nor a card that an agent names like a plan
-// ends plan mode.
+// A yes changes nothing if the agent doesn't wait for it any more: its turn was
+// stopped, or it takes the plan back at that moment. It can't make up a plan
+// with another tool either.
 func TestOnlyAWaitingPlanEndsPlanMode(t *testing.T) {
-	for name, card := range map[string]func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest{
-		"stopped": func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest {
-			req := openPlan(t, eng, st, threadID)
-			eng.session(threadID).markStop(false) // The turn hasn't ended yet.
-			return req
-		},
-		"made up": func(t *testing.T, eng *Engine, st *store.Store, threadID string) protocol.RuntimeRequest {
-			openPlan(t, eng, st, threadID)
-			req, err := eng.CreateRuntimeRequest(t.Context(), protocol.RequestCreateParams{ThreadID: threadID, Kind: protocol.RequestKindPermission, Title: "Look", Description: "Fine?", ToolName: protocol.ToolExitPlan})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return req
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			eng, st, mock := newMockEngine(t, planTurn())
-			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := card(t, eng, st, th.ID)
-			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
-				t.Fatal(err)
-			}
-			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
-				t.Errorf("the thread has %s", now.PermissionMode)
-			}
-			if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 0 {
-				t.Errorf("the agent got %+v", got)
-			}
-		})
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inPlan := func(when string) {
+		t.Helper()
+		if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
+			t.Errorf("%s: the thread has %s", when, now.PermissionMode)
+		}
+	}
+	req := openPlan(t, eng, st, th.ID)
+	for _, kind := range []protocol.RuntimeRequestKind{protocol.RequestKindPermission, protocol.RequestKindClarify} {
+		if _, err := eng.CreateRuntimeRequest(ctx, protocol.RequestCreateParams{ThreadID: th.ID, Kind: kind, Title: "Look", ToolName: protocol.ToolExitPlan}); err == nil {
+			t.Error("an agent made up a plan")
+		}
+	}
+
+	unmark := eng.session(th.ID).markStop(false) // The turn hasn't ended yet.
+	if _, answered, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil || answered {
+		t.Errorf("answered %v, %v", answered, err)
+	}
+	inPlan("stopped")
+	unmark()
+
+	leave, err := st.LeavePlan(ctx, th.ID, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DismissRuntimeRequest(ctx, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.WriteTx(ctx, []sqlite.Statement{leave}); err != nil {
+		t.Fatal(err)
+	}
+	inPlan("taken back")
+	if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 0 {
+		t.Errorf("the agent got %+v", got)
 	}
 }
 
@@ -246,6 +255,17 @@ func TestPlanOfAReadOnlySubagentGivesNoAccess(t *testing.T) {
 	}
 	if reqs, _ := st.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: child}); len(reqs) != 0 {
 		t.Errorf("the user is asked: %+v", reqs)
+	}
+	card, err := st.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ThreadID: child, Kind: protocol.RequestKindPermission, ToolName: protocol.ToolExitPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave, err := st.LeavePlan(ctx, child, card.ID) // Even if the user was asked after all.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.WriteTx(ctx, []sqlite.Statement{leave}); err != nil {
+		t.Fatal(err)
 	}
 	if th, _ := st.GetThread(ctx, child); th.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the subagent has %s", th.PermissionMode)
