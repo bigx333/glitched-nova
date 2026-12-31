@@ -9,6 +9,10 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+// EffectTurnStart starts the turn of a run. Who claims it ends the run, or
+// passes it on to the session that does.
+const EffectTurnStart = "provider_turn.start"
+
 // OutboxStatus tracks lifecycle state of a durable side-effect in effect_outbox.
 type OutboxStatus string
 
@@ -96,6 +100,9 @@ type CommitRequest struct {
 	ProjectionStatements []sqlite.Statement
 	Events               []EventInput
 	Effects              []EffectInput
+	// TakeStart ends a run whose start nobody has claimed yet, and retires that
+	// start. Whoever has claimed it ends the run instead, so then it does nothing.
+	TakeStart *RunUpdate
 	// AcceptedAt is the time of the receipt (default: now).
 	AcceptedAt time.Time
 }
@@ -103,6 +110,7 @@ type CommitRequest struct {
 // CommitResult reports the outcome of EventSink.Commit.
 type CommitResult struct {
 	Duplicate bool
+	TookStart bool // See CommitRequest.TakeStart.
 	Receipt   *CommandReceipt
 	Events    []StoredEvent
 	EffectIDs []int64
@@ -188,6 +196,24 @@ func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (Commit
 			return CommitResult{}, mapSQLiteError(err)
 		}
 		stmts = append(stmts, updates...)
+	}
+	took := false
+	if u := req.TakeStart; u != nil {
+		rows, err := e.store.writer.Query(ctx, `SELECT id FROM effect_outbox
+			WHERE thread_id = ? AND kind = ? AND status = 'pending' AND json_extract(payload_json, '$.runId') = ?`, req.ThreadID, EffectTurnStart, u.ID)
+		if err != nil {
+			return CommitResult{}, mapSQLiteError(err)
+		}
+		if took = len(rows.Values) > 0; took {
+			updates, err := u.statements(ctx, e.store.writer, &req)
+			if err != nil {
+				return CommitResult{}, mapSQLiteError(err)
+			}
+			stmts = append(append(stmts, updates...), sqlite.Statement{
+				SQL:  `UPDATE effect_outbox SET status = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{string(OutboxStatusRetired), timeToInt64(now), rows.Values[0][0]},
+			})
+		}
 	}
 	stmts = append(stmts, req.ProjectionStatements...)
 
@@ -307,6 +333,7 @@ func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (Commit
 
 	out := CommitResult{
 		Duplicate: false,
+		TookStart: took,
 		Events:    preparedEvents,
 		EffectIDs: effectIDs,
 	}
