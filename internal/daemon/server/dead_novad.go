@@ -397,3 +397,91 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 	}
 	return err
 }
+
+// notAnsweringError is what the user gets for a Boat machine whose novad gave no answer.
+type notAnsweringError struct {
+	error
+	name  string
+	looks bool // The hub repairs it now.
+}
+
+func (e *notAnsweringError) Unwrap() error { return e.error }
+func (e *notAnsweringError) Error() string {
+	if !e.looks {
+		return fmt.Sprintf("Nova on %s isn't answering. Try again in a moment.", e.name)
+	}
+	return fmt.Sprintf("Nova on %s isn't answering. The hub looks at it, and starts it again if it has ended. Try again in a moment.", e.name)
+}
+
+// runsOnBoat returns the record of a Boat machine that runs, as far as the hub knows.
+func (s *Server) runsOnBoat(ctx context.Context, hostID string) *protocol.Host {
+	h, err := s.store.GetHost(ctx, hostID)
+	if err != nil || !h.Enabled || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat ||
+		h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped || s.cfg.SkipSandboxBootstrap {
+		return nil
+	}
+	return &h
+}
+
+// openedChatKey marks the read of a chat that the user opened.
+type openedChatKey struct{}
+
+// novadNotReached starts the repair that a message gets, if the user opens a chat or
+// does something else on a machine whose novad doesn't answer. The caller doesn't wait
+// for it. What the apps read by themselves is no use of a machine.
+func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err error) error {
+	if hosts.IsPassiveRemoteMethod(method) && ctx.Value(openedChatKey{}) == nil || errors.Is(err, errMachineAsleep) ||
+		errors.Is(ctx.Err(), context.Canceled) { // The user left.
+		return err
+	}
+	h := s.runsOnBoat(s.bgCtx, hostID)
+	if reason, _ := whyNotReached(err); h == nil || reason != notReached {
+		return err
+	}
+	return &notAnsweringError{err, cmp.Or(h.Name, "this machine"), s.repairByUse(hostID)}
+}
+
+// repairByUse repairs a machine in the background, one job at a time with a pause after
+// it: an open chat asks again and again. It reports whether a job runs now.
+func (s *Server) repairByUse(hostID string) bool {
+	looks, busy := s.repairsByUse.LoadOrStore(hostID, true)
+	if !busy {
+		s.goCleanup(func() {
+			defer s.repairsByUse.Delete(hostID)
+			ctx, cancel := context.WithTimeout(s.bgCtx, waitingDeliverTimeout)
+			defer cancel()
+			if _, err := s.connectAwake(hosts.WithoutWaking(ctx, hostID), hostID, true); err != nil && ctx.Err() == nil {
+				slog.Warn("repair a sandbox for its use", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+			}
+			s.repairsByUse.Store(hostID, false)
+			select {
+			case <-time.After(deadNovadPauses[0]):
+			case <-s.bgCtx.Done():
+			}
+		})
+	}
+	return looks.(bool)
+}
+
+// connectByUser is Connect for the user. On a Boat machine that runs it starts novad
+// if that has ended, and it wakes one that Boat stopped without the hub noticing.
+func (s *Server) connectByUser(ctx context.Context, hostID string) (protocol.Host, error) {
+	was := s.runsOnBoat(ctx, hostID)
+	if was == nil || was.Sandbox.NeedsBootstrap { // A marked one gets its setup there.
+		return s.hosts.Connect(ctx, hostID)
+	}
+	// The connection may still look open after Boat stopped the machine. Ask without a lock:
+	// a setup holds them for long, and novad may answer meanwhile.
+	askCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	inst, gerr := s.sandboxes.Get(askCtx, was.Sandbox.ProviderID, was.Sandbox.SandboxID)
+	cancel()
+	if errors.Is(gerr, sandbox.ErrSandboxNotFound) || gerr == nil && inst.State != sandbox.StateRunning {
+		s.reconcileBoatState(ctx, *was, nil)
+		return s.hosts.Connect(ctx, hostID)
+	}
+	h, err := s.connectAwake(ctx, hostID, true)
+	if reason, _ := whyNotReached(err); err != nil && reason == notReached && ctx.Err() == nil {
+		err = &notAnsweringError{err, cmp.Or(was.Name, "this machine"), false}
+	}
+	return h, err
+}

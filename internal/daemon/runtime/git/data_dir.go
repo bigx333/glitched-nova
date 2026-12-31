@@ -312,6 +312,12 @@ func copyIndex(index, own string) error {
 // and makes that the index, also if do fails. No other git command can change
 // the index meanwhile, so what do has checked stays so.
 func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[string]string) error) error {
+	return r.withPreparedIndex(ctx, dir, nil, do)
+}
+
+// withPreparedIndex discards the copy if prepare fails. Once do starts, its
+// index is kept even on failure, as when git can't sign a staged commit.
+func (r *Runner) withPreparedIndex(ctx context.Context, dir string, prepare, do func(env map[string]string) error) error {
 	out, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "rev-parse", "--git-path", "index")
 	if err != nil {
 		return err
@@ -330,7 +336,13 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 	if err := copyIndex(index, own); err != nil {
 		return err
 	}
-	done := do(map[string]string{"GIT_INDEX_FILE": own})
+	env := map[string]string{"GIT_INDEX_FILE": own}
+	if prepare != nil {
+		if err := prepare(env); err != nil {
+			return err
+		}
+	}
+	done := do(env)
 	if err := os.Rename(own, index); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(done, err)
 	}

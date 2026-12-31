@@ -27,7 +27,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{google: fakegoogle.New(t), dir: t.TempDir(), clock: time.Now().Add(time.Second)}
+	f := &fixture{google: fakegoogle.New(t), dir: t.TempDir()}
 	st, err := store.Open(t.Context(), store.Options{DataDir: f.dir})
 	if err != nil {
 		t.Fatal(err)
@@ -64,8 +64,18 @@ func (f *fixture) restart() *Service {
 
 func (f *fixture) register(t *testing.T, id, token string) {
 	t.Helper()
-	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: id, Name: "Pixel", System: "android", Token: token, HubRef: "hub 1"}, ""); err != nil {
+	f.registerPhone(t, protocol.PushRegisterParams{PhoneID: id, Name: "Pixel", System: "android", Token: token, HubRef: "hub 1"})
+}
+
+func (f *fixture) registerPhone(t *testing.T, p protocol.PushRegisterParams) {
+	t.Helper()
+	if err := f.Register(t.Context(), p, ""); err != nil {
 		t.Fatal(err)
+	}
+	// The store dates registrations with wall time. A push goes only to
+	// phones already registered when the question was asked.
+	if now := time.Now(); now.After(f.clock) {
+		f.clock = now
 	}
 }
 
@@ -127,6 +137,14 @@ func TestEachEventIsSentOnce(t *testing.T) {
 	if n := f.google.Logins(); n != 3 {
 		t.Errorf("%d logins, the old one was no longer good", n)
 	}
+}
+
+func TestPhoneRegisteredAfterTheFixtureClockStarted(t *testing.T) {
+	f := newFixture(t)
+	f.clock = time.Now().Add(-time.Minute) // Setup outlasted the clock used for pushes.
+	f.register(t, "second", "another")
+	f.ask(t, "after both registrations")
+	f.sent(t, "both phones", "Needs your answer", "Needs your answer")
 }
 
 func TestWhatNeedsNoPush(t *testing.T) {

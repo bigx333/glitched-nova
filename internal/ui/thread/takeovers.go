@@ -226,8 +226,7 @@ var clarifyDigitKeys = [9]ui.Key{
 }
 
 // renderTakeoverStack renders inline takeover cards above the composer when
-// st.CardsAboveComposer(threadID) has one or more: the thread's own requests, and
-// in a Captain's chat those of its crew.
+// st.CardsAboveComposer(threadID) has one or more requests.
 // composerFocused reports a composer text input focused, whose typing the
 // cards' letter, digit and Enter hotkeys leave to it. bind gets the
 // stack's state as it shows, for the composer to ask which card shows
@@ -440,8 +439,7 @@ func takeoverCard(st *state.AppState, key, threadID string, req protocol.Runtime
 	})
 }
 
-// renderRequestOrigin names the crew thread that asks, as a link to it, and its
-// machine.
+// renderRequestOrigin links to the thread that asks and names its machine.
 func renderRequestOrigin(st *state.AppState, threadID string, req protocol.RuntimeRequest) {
 	if req.ThreadID == threadID {
 		return
@@ -451,7 +449,7 @@ func renderRequestOrigin(st *state.AppState, threadID string, req protocol.Runti
 		title, place, _ := st.RequestOrigin(threadID, req)
 		p := theme.Current()
 		ui.Row().Key("req-origin-"+req.Key()).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-			theme.Label(theme.Small, "Crew thread", p.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
+			theme.Label(theme.Small, st.RequestOriginLabel(threadID), p.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
 			link := theme.ButtonFrame("req-origin-open-"+req.Key(), theme.ButtonGhost, theme.SizeCompact, false).
 				Style(s.Shrink(1), s.MinWidth(0)).
 				Label("Open thread " + title).

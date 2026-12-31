@@ -108,8 +108,10 @@ func TestHoldingARowOpensTheThreadMenu(t *testing.T) {
 	}
 }
 
+// LIST-05. The rename sheet stays available while the agent works.
 func TestThreadMenuRenames(t *testing.T) {
 	be, st, sh, tt := menuPhone(t)
+	st.SetThreadStatus("th-1", protocol.ThreadStatusWorking)
 	sh.openThread(st, "th-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")

@@ -132,7 +132,7 @@ func (s *AppState) carryOutPlan(req protocol.RuntimeRequest, access protocol.Per
 	res := protocol.RuntimeRequestResolution{Decision: "allow", Access: access}
 	epoch, problem := s.HubEpoch(), s.PlanProblem(req)
 	s.AfterAccessPick(req.ThreadID, func(Backend) {
-		if s.HubEpoch() != epoch || s.answered(req) {
+		if s.HubEpoch() != epoch || !s.waits(req) {
 			return
 		}
 		problem.Set("")
@@ -150,13 +150,6 @@ func (s *AppState) carryOutPlan(req protocol.RuntimeRequest, access protocol.Per
 			}
 			s.AnswerDone(err, takeBack)
 		})
-	})
-}
-
-// answered reports whether req has an answer, as after a second press.
-func (s *AppState) answered(req protocol.RuntimeRequest) bool {
-	return slices.ContainsFunc(s.ActiveRequests[req.ThreadID], func(r protocol.RuntimeRequest) bool {
-		return r.ID == req.ID && r.Status != protocol.RequestStatusPending
 	})
 }
 
@@ -184,9 +177,6 @@ func (s *AppState) AnswerPlan(req protocol.RuntimeRequest, note string) {
 	}
 	picked := access()
 	s.AfterAccessPick(req.ThreadID, func(Backend) {
-		if s.answered(req) {
-			return // Pressed twice while the access was on its way.
-		}
 		if s.HubEpoch() == epoch && (note != "" || access() == picked) { // The hub may have refused it, and said so.
 			s.ResolveRequest(req, res)
 		}

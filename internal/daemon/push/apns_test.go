@@ -136,9 +136,7 @@ func newAppleFixture(t *testing.T) (*fixture, *fakeApple) {
 	if err := f.SetAppleKey(a.apple()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {
-		t.Fatal(err)
-	}
+	f.registerPhone(t, protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"})
 	return f, a
 }
 
@@ -536,9 +534,7 @@ func TestKeysFromBeforeApple(t *testing.T) {
 		t.Fatal(err)
 	}
 	spoil(good.PrivateKey)
-	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {
-		t.Fatal(err)
-	}
+	f.registerPhone(t, protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"})
 	if err := f.Test(t.Context(), "iphone"); err == nil || !strings.Contains(err.Error(), "can use") {
 		t.Errorf("a test with a broken key: %v", err)
 	}

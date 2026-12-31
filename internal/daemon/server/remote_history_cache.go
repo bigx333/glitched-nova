@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -101,7 +102,8 @@ func (s *Server) backgroundContext() context.Context {
 // represents an unavailable/sleeping/offline peer rather than a semantic rejection
 // (such as invalid params, forbidden, or not found).
 func shouldFallbackToRemoteHistoryCache(err error) bool {
-	return client.IsTransportOrUnavailableError(err)
+	_, repaired := errors.AsType[*notAnsweringError](err)
+	return repaired || client.IsTransportOrUnavailableError(err)
 }
 
 // cacheRemoteThreadHistories snapshots message histories for threads on hostID

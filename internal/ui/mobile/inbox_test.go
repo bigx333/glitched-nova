@@ -486,7 +486,9 @@ func TestInboxSaysThatThreadsLoad(t *testing.T) {
 	st.ShowThreads(nil)
 	st.Touch(state.DomainThreads)
 	advanceFrames(tt, 300*time.Millisecond)
+	// LIST-09. The empty state is safe to show once the hub answered.
 	wantNoTexts(t, tt, "Loading threads…")
+	wantTexts(t, tt, "No settled threads.")
 }
 
 // A query that finds nothing also ends the folds of the one before it.

@@ -348,9 +348,16 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 	if err := tt.Click("Send Review (1)"); err != nil {
 		t.Fatalf("click Send Review (1) failed: %v", err)
 	}
-	waitUntil(t, tt, "SendMessage for batch review", func() bool {
-		return len(bk.snapshotSent()) == 1
-	})
+	// The backend records the call before its reply reaches the UI.
+	waitForReview := func(count int, body string) {
+		t.Helper()
+		waitUntil(t, tt, body, func() bool {
+			return len(bk.snapshotSent()) == count && slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+				return toast.Kind == state.ToastSuccess && toast.Title == "Review sent" && strings.Contains(toast.Body, body)
+			})
+		})
+	}
+	waitForReview(1, "1 inline comment sent to agent")
 	sent := bk.snapshotSent()[0]
 	if sent.ThreadID != tid {
 		t.Fatalf("expected threadID %q, got %q", tid, sent.ThreadID)
@@ -362,19 +369,9 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 		t.Fatalf("removed comment should not be included in sent review:\n%s", sent.Text)
 	}
 
-	// Verify strip disappeared and "Review sent" toast was pushed
+	// Verify the strip disappeared.
 	if tt.HasText("Send Review (") {
 		t.Fatalf("expected review strip cleared after sending; texts=%q", tt.Texts())
-	}
-	foundToast := false
-	for _, toast := range st.Toasts {
-		if toast.Kind == state.ToastSuccess && toast.Title == "Review sent" && strings.Contains(toast.Body, "1 inline comment") {
-			foundToast = true
-			break
-		}
-	}
-	if !foundToast {
-		t.Fatalf("expected 'Review sent' success toast, got %+v", st.Toasts)
 	}
 
 	// Switch back to greeter.go and confirm comment moved to postedComments (no longer Queued)
@@ -428,9 +425,7 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 	if err := tt.Click("Send Review (2)"); err != nil {
 		t.Fatalf("click Send Review (2) failed: %v", err)
 	}
-	waitUntil(t, tt, "SendMessage for 2-comment batch review", func() bool {
-		return len(bk.snapshotSent()) == 2
-	})
+	waitForReview(2, "2 inline comments sent to agent")
 	batchMsg := bk.snapshotSent()[1].Text
 	for _, want := range []string{
 		"`internal/app/greeter.go:4-5`",
@@ -441,16 +436,6 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 		if !strings.Contains(batchMsg, want) {
 			t.Fatalf("expected %q in batch review message:\n%s", want, batchMsg)
 		}
-	}
-	foundBatchToast := false
-	for _, toast := range st.Toasts {
-		if toast.Kind == state.ToastSuccess && toast.Title == "Review sent" && strings.Contains(toast.Body, "2 inline comments sent to agent") {
-			foundBatchToast = true
-			break
-		}
-	}
-	if !foundBatchToast {
-		t.Fatalf("expected '2 inline comments sent to agent' toast, got %+v", st.Toasts)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -278,6 +279,16 @@ func TestCaptainOnAVMTellsSleepingCrew(t *testing.T) {
 	}
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Use more red", f.kirk.ID) == 1 }, "the painter was never told")
 
+	// Seeing the first message on the VM doesn't mean the hub has
+	// finished draining its queue. Keep "late" there until QueueNow.
+	var unlock func()
+	eventually(t, 20*time.Second, func() bool {
+		var ok bool
+		unlock, ok = f.hub.TryLockDelivery(painter.HostID)
+		return ok
+	}, "the hub didn't finish delivering the first message")
+	deliver := sync.OnceFunc(unlock)
+	defer deliver()
 	// It leaves the crew before the next one is delivered.
 	link, err := f.hub.Store().CrewLink(ctx, painter.ID)
 	if err != nil {
@@ -295,6 +306,7 @@ func TestCaptainOnAVMTellsSleepingCrew(t *testing.T) {
 	if err := f.app.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: painter.ID, ItemID: "late"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	deliver()
 	f.waitKirkTold(t, "not delivered", "left the crew", "Use less blue")
 	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
 		t.Errorf("the painter was told %d times", n)
