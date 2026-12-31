@@ -167,7 +167,7 @@ func TestBoatSleepingHistoryCachedOnHubWithoutWake(t *testing.T) {
 	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].Copy != protocol.SandboxCopyAsleep {
 		t.Fatalf("SandboxDelete of a sleeping sandbox = %v, want a warning", err)
 	}
-	del.AllowHistoryLoss = true
+	del.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := cli.SandboxDelete(ctx, del); err != nil {
 		t.Fatalf("SandboxDelete: %v", err)
 	}

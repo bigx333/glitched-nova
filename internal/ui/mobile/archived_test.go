@@ -150,7 +150,7 @@ func TestPhoneDeletesAnArchivedThread(t *testing.T) {
 	}
 	st.Modal.OnConfirm()
 	advanceFrames(tt, time.Second)
-	if len(be.deletes) != 2 || !be.deletes[1].DeleteSandbox || sh.ActiveThreadID != "" {
+	if len(be.deletes) != 2 || !slices.Equal(be.deletes[1].Agreed, []string{askCurrent.AgreeID()}) || sh.ActiveThreadID != "" {
 		t.Errorf("deletes = %+v; on chat %q", be.deletes, sh.ActiveThreadID)
 	}
 }
