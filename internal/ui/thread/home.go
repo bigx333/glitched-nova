@@ -1347,8 +1347,10 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) bool 
 	if st.StartLaunch(protocol.LaunchStartParams{Title: LaunchTitle(prompt), ProjectName: projName, Thread: &params}, atts...) == "" {
 		return false
 	}
-	cs.resetDraft("")
-	cs.Attachments.Set(nil)
-	cs.LinkedThreads.Set(nil)
+	if cs.gone { // Opening the chat already unmounted the composer.
+		st.SetDraft(cs.place.hub, cs.place.chat, state.ComposerDraft{})
+	} else {
+		cs.loadDraft(state.ComposerDraft{})
+	}
 	return true
 }
