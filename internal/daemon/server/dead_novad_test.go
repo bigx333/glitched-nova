@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
@@ -284,7 +285,7 @@ func TestUnclearMachineIsNotSetUp(t *testing.T) {
 // A setup failed and left an older novad. That one works, and is slow just now: one
 // check that fails must not end its run.
 func TestSlowOldNovadThatWorksStays(t *testing.T) {
-	const inside = "curl -fsS -m"
+	const inside = "curl -q -fsS -m"
 	h := newTokenHub(t)
 	h.disconnect()
 	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
@@ -352,7 +353,7 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 				h.box.works.Store(true)
 				h.box.fail.Store("") // /healthz, which has no login
 				h.box.answers.Store(askPort, tc.port)
-				h.box.answers.Store("curl -fsS -m", "timed out")
+				h.box.answers.Store("curl -q -fsS -m", "timed out")
 				h.box.onLaunch(func(run func()) {
 					h.box.works.Store(false)
 					h.box.fail.Store("nobody")
@@ -376,13 +377,166 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 					return
 				}
 				h.sleep()
-				h.box.stop() // with the machine
+				h.box.stop() // It ended there, see TestStopAndStartRestartsAHungNovad for one that didn't.
 				h.box.answers.Delete(askPort)
 				if err := do(); err != nil || h.box.bootstraps() != before+1 {
 					t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
 				}
 			})
 		}
+	}
+}
+
+// A novad hangs, and Boat keeps it across a stop and a start. The user's stop was to
+// end what runs there, so the user's next start does. Nothing else ends it.
+func TestStopAndStartRestartsAHungNovad(t *testing.T) {
+	type step func(h *tokenHub) error
+	stop := func(h *tokenHub) error { h.sleep(); return nil }
+	start := func(h *tokenHub) error { return h.start() }
+	connect := func(h *tokenHub) error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err }
+	message := func(h *tokenHub) error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) }
+	stopsByItself := func(h *tokenHub) error {
+		_, err := h.box.Stop(t.Context(), nil, h.id)
+		h.hub.ReapIdleSandboxesOnceForTest(t.Context(), time.Now())
+		return err
+	}
+	agent := func(method string) step {
+		return func(h *tokenHub) error {
+			cli := newConnectedClient(t, h.hub, h.hub.Tokens().Agent, protocol.ScopeAgent)
+			return cli.Call(t.Context(), method, protocol.SandboxActionParams{SandboxID: h.id}, nil)
+		}
+	}
+	hang := func(h *tokenHub) error { h.disconnect(); h.box.hangs.Store(true); return nil }
+	silent := func(h *tokenHub) error { h.box.silent.Store(true); return hang(h) }
+	for name, tc := range map[string]struct {
+		steps []step
+		ended bool // by the last step, and by none before
+	}{
+		"the user stops and starts it":        {[]step{hang, stop, start}, true},
+		"it hangs only after the stop":        {[]step{stop, hang, start}, true},
+		"it hangs before it listens":          {[]step{silent, stop, start}, true},
+		"a message wakes it meanwhile":        {[]step{hang, stop, message, start}, true},
+		"a connect wakes it meanwhile":        {[]step{hang, stop, connect, connect, start}, true},
+		"only a start":                        {[]step{hang, start}, false},
+		"a stop, and only a message":          {[]step{hang, stop, message}, false},
+		"a stop, and only a connect":          {[]step{hang, stop, connect}, false},
+		"Boat stops it":                       {[]step{hang, stopsByItself, start}, false},
+		"it was used again after the stop":    {[]step{stop, start, hang, start}, false},
+		"a connect used it after the stop":    {[]step{stop, connect, hang, start}, false},
+		"it was used, and Boat stops it":      {[]step{stop, start, hang, stopsByItself, start}, false},
+		"an agent stops it":                   {[]step{hang, agent(protocol.MethodSandboxStop), start}, false},
+		"an agent starts it":                  {[]step{hang, stop, agent(protocol.MethodSandboxStart)}, false},
+		"the user stops it after Boat did so": {[]step{hang, stopsByItself, start, stop, start}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			var err error
+			for i, do := range tc.steps {
+				if h.box.boots.Load() != 0 {
+					t.Fatalf("it was ended before step %d", i)
+				}
+				err = do(h)
+			}
+			if h.box.hangs.Load() == tc.ended || (h.box.boots.Load() == 1) != tc.ended || (err == nil) != tc.ended {
+				t.Errorf("it still hangs: %v, the last step says %v", h.box.hangs.Load(), err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "doesn't answer") {
+				t.Errorf("the last step says %v", err)
+			}
+			if tc.ended && (h.sandboxMeta().StoppedByUser || h.sandboxMeta().NeedsBootstrap || h.reconnect() != nil) {
+				t.Errorf("after the start: %+v", h.sandboxMeta())
+			}
+		})
+	}
+}
+
+// The user's stop and start of a novad that answers in time keep its processes.
+func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
+	for name, hangs := range map[string]bool{"always": false, "after a while": true, "and can't be asked": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			h.sleep()
+			if err := h.start(); err != nil { // It renews the login, which launches novad.
+				t.Fatal(err)
+			}
+			h.sleep()
+			h.box.hangs.Store(hangs)
+			h.box.recovers.Store(3)
+			if name == "and can't be asked" {
+				h.box.answers.Store("curl -q -fsS -m", "a proxy's page")
+			}
+			launches := len(h.box.launches())
+			if err := h.start(); err != nil || h.box.boots.Load() != 0 || len(h.box.launches()) != launches {
+				t.Errorf("%v, %d fresh machines, %d launches", err, h.box.boots.Load(), len(h.box.launches())-launches)
+			}
+		})
+	}
+}
+
+// The user's stop finds one by an agent on its way, and ends with it. It counts too.
+func TestTheUsersStopJoinsAnother(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	stopping, finish := make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() { close(stopping); <-finish })
+	h.box.beforeStop.Store(&hold)
+	agent := newConnectedClient(t, h.hub, h.hub.Tokens().Agent, protocol.ScopeAgent)
+	done := make(chan error, 2)
+	stop := func(cli *client.Client) {
+		_, err := cli.SandboxStop(t.Context(), protocol.SandboxActionParams{SandboxID: h.id})
+		done <- err
+	}
+	go stop(agent)
+	<-stopping
+	go stop(h.cli)
+	time.Sleep(200 * time.Millisecond) // It has to find the other one.
+	close(finish)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.box.beforeStop.Store(nil)
+	if stops := h.box.stopCalls.Load(); stops != 1 || !h.sandboxMeta().StoppedByUser {
+		t.Errorf("%d stops, %+v", stops, h.sandboxMeta())
+	}
+	if err := h.start(); err != nil || h.box.boots.Load() != 1 {
+		t.Errorf("%v, %d fresh machines", err, h.box.boots.Load())
+	}
+}
+
+// The start ends early, with a fresh machine whose novad nobody has set up.
+func TestStartEndsAfterTheFreshMachine(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	h.sleep()
+	h.box.failFresh.Store(true)
+	if err := h.start(); err == nil || !h.sandboxMeta().NeedsBootstrap || !h.sandboxMeta().StoppedByUser {
+		t.Errorf("%v, %+v", err, h.sandboxMeta())
+	}
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || h.sandboxMeta().NeedsBootstrap || h.box.boots.Load() != 1 {
+		t.Errorf("the next use: %v, %+v", err, h.sandboxMeta())
+	}
+}
+
+// The provider brings back the old machine all the same. Another stop and start is no help
+// then, so the hub says what is, and tries again at the next start.
+func TestStartSaysThatTheMachineIsTheOldOne(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	h.box.keepsMachine.Store(true)
+	h.sleep()
+	for range 2 {
+		if err := h.start(); err == nil || !strings.Contains(err.Error(), "sudo reboot") || !h.sandboxMeta().StoppedByUser {
+			t.Errorf("%v, %+v", err, h.sandboxMeta())
+		}
+	}
+	h.box.keepsMachine.Store(false)
+	if err := h.start(); err != nil || h.box.boots.Load() != 1 {
+		t.Errorf("%v, %d fresh machines", err, h.box.boots.Load())
 	}
 }
 
@@ -452,7 +606,7 @@ func TestAnotherNovadIsNotReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.box.restart()
-	h.box.answers.Store("curl -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
+	h.box.answers.Store("curl -q -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
 	before := h.box.bootstraps()
 	for use, do := range map[string]func() error{
 		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
@@ -599,7 +753,7 @@ func TestStartChecksTheLoginAtTheNewAddress(t *testing.T) {
 		h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
 		h.box.address.Store(&fresh.URL)
 		h.box.fail.Store("") // /healthz at the old one
-		h.box.answers.Store("curl -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
+		h.box.answers.Store("curl -q -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
 		before := h.box.bootstraps()
 		if err := h.start(); (err != nil) != refuses || h.box.bootstraps() != before {
 			t.Errorf("refuses %v: %v, set up %d times", refuses, err, h.box.bootstraps()-before)

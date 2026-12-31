@@ -351,6 +351,8 @@ func whyNotReached(err error) (reason string, temporary bool) {
 		return errOtherNovad.Message, true
 	case errors.Is(err, errNovadSlow):
 		return errNovadSlow.Message, true
+	case errors.Is(err, errStillHangs):
+		return errStillHangs.Message, true
 	case errors.Is(err, errNotStarted):
 		return "Nova stopped on this sandbox and could not be started again. The hub keeps trying.", true
 	case errors.Is(err, sandbox.ErrOtherLogin):

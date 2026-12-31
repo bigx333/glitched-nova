@@ -146,6 +146,13 @@ type TTLStarter interface {
 	StartWithTTL(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (inst protocol.SandboxInstance, ttlApplied bool, err error)
 }
 
+// FreshStarter is an optional interface for providers that keep the processes of a
+// sandbox across a stop. StartFresh starts one that was just stopped without them, and
+// with its files. The provider may still bring back the old machine, see BootID.
+type FreshStarter interface {
+	StartFresh(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (protocol.SandboxInstance, error)
+}
+
 // FileUploader is an optional interface for providers supporting direct file upload.
 type FileUploader interface {
 	UploadFile(ctx context.Context, creds map[string]string, id, remotePath string, data []byte) error

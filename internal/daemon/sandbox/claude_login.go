@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 )
 
 // hubEnv are the variables that stand for a choice that comes from the hub with
@@ -58,7 +58,7 @@ func copyFiltered(to string, filter func(settingsFile) settingsFile, from string
 	if raw, err = json.MarshalIndent(set, "", "  "); err != nil {
 		return fmt.Errorf("%s can't be written as JSON", to)
 	}
-	return lifecycle.WriteFileAtomic(to, append(raw, '\n'), 0o600)
+	return atomicfile.Write(to, append(raw, '\n'), 0o600)
 }
 
 // loginSettings is for the user's settings.json. Of settings.local.json, Claude Code

@@ -22,6 +22,14 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
+// SetHungNovadPatienceForTest changes how long the user's start waits for a novad
+// that doesn't answer, and how long between two questions.
+func SetHungNovadPatienceForTest(patience, pause time.Duration) func() {
+	oldPatience, oldPause := hungNovadPatience, hungNovadPause
+	hungNovadPatience, hungNovadPause = patience, pause
+	return func() { hungNovadPatience, hungNovadPause = oldPatience, oldPause }
+}
+
 // RecordOldCopiesForTest records the old copies in a list that a machine sent.
 func (s *Server) RecordOldCopiesForTest(ctx context.Context, hostID string, there []protocol.Project) {
 	s.recordOldCopies(ctx, hostID, there)
@@ -448,4 +456,10 @@ func (s *Server) WhileNoSecretsAreSavedForTest(change func()) {
 func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
 	prefs, err := s.store.GetPreferences(ctx)
 	return err == nil && prefs.AutoResumeAfterLimitEnabled()
+}
+
+// CopyHistoryForTest copies the chat of a thread on hostID, which cli reaches, as
+// the hub does in the background.
+func (s *Server) CopyHistoryForTest(ctx context.Context, hostID, threadID string, cli *client.Client) error {
+	return s.fetchAndCacheRemoteThreadHistory(ctx, hostID, cli, threadID, remoteHistoryFetchOptions{})
 }

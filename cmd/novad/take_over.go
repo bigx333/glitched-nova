@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
@@ -30,7 +31,7 @@ func takeOverAndServe(df daemonFlags, paths lifecycle.Paths, stdout, stderr io.W
 	report := func(result string) {
 		reported = true
 		_ = os.Remove(df.newTokenFile)
-		_ = lifecycle.WriteFileAtomic(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
+		_ = atomicfile.Write(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
 	}
 	claim, lock, err := takeOver(context.Background(), paths.DataDir, listenAddrOf(df, paths), df.newTokenFile, df.remoteTokenFile)
 	defer lock.Unlock()
@@ -130,7 +131,7 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	}
 	if same {
 		if health, ok := lifecycle.AskHealth(ctx, listenAddr, askNovadTimeout); !ok || !health.Ready || health.PID != pid {
-			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
+			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it. If you just did, restart the machine itself, for example with \"sudo reboot\" in a terminal there.")
 		}
 		active, err := "", error(nil)
 		if kept, err = readsFile(pid, df.remoteTokenFile, tokenFile); kept {
