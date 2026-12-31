@@ -182,3 +182,26 @@ func TestToolCallWithoutItsArguments(t *testing.T) {
 		t.Errorf("toasts %+v", st.Toasts)
 	}
 }
+
+// A stopped call didn't fail, so it says why it ended without "Error:", and
+// once if its output is the same text.
+func TestStoppedToolCallShowsNoError(t *testing.T) {
+	for _, output := range []string{protocol.ToolStopped, "compiling"} {
+		_, st, _, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase = protocol.TurnPhaseDone })
+		changeChat(st, tt, func() {
+			it := &st.ActiveTurnItems[toolsThread][2]
+			it.OutputPreview, it.Error, it.ExitCode = output, protocol.ToolStopped, nil
+		})
+		press(t, tt, "Step run-0-2, stopped")
+		wantTexts(t, tt, protocol.ToolStopped, output)
+		n := 0
+		for _, text := range tt.Texts() {
+			if text == protocol.ToolStopped {
+				n++
+			}
+		}
+		if n != 1 || tt.HasText("Error: ") {
+			t.Errorf("output %q: the reason stands there %d times: %q", output, n, tt.Texts())
+		}
+	}
+}

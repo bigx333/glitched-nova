@@ -66,9 +66,12 @@ func outputAndError(out string, item protocol.TurnItem) string {
 	switch {
 	case failed == "":
 		return ""
-	case out == failed,
-		// The hub cuts both in the same way, and the app may have more of it.
-		preview == failed && strings.HasPrefix(out, strings.TrimSuffix(failed, "...")):
+	case out == failed:
+		return out
+	case item.Error == protocol.ToolStopped:
+		return "" // The hub's own word, never a part of the output.
+	// The hub cuts both in the same way, and the app may have more of it.
+	case preview == failed && strings.HasPrefix(out, strings.TrimSuffix(failed, "...")):
 		return out
 	case out == preview && len(item.OutputPreview) >= maxPreview && strings.HasSuffix(failed, strings.TrimLeft(preview, "\uFFFD")):
 		return failed // An older hub kept all of the error, and cut the output within a letter too.

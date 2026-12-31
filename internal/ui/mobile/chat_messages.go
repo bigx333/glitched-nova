@@ -36,6 +36,20 @@ func (s *Shell) history(st *state.AppState, threadID string) *chat.History {
 	return h
 }
 
+// folds are the finished turns of threadID's chat. They stay as they are when it
+// closes.
+func (s *Shell) folds(threadID string) *chat.Folds {
+	f := s.turnFolds[threadID]
+	if f == nil {
+		f = chat.NewFolds()
+		if s.turnFolds == nil {
+			s.turnFolds = make(map[string]*chat.Folds)
+		}
+		s.turnFolds[threadID] = f
+	}
+	return f
+}
+
 // bindMarkdownTheme keeps the markdown of the screen being built in the app's
 // colors.
 func (s *Shell) bindMarkdownTheme(st *state.AppState) {
@@ -224,17 +238,6 @@ func (s *Shell) codeBlock(st *state.AppState, b *markdown.CodeBlockView) {
 	})
 }
 
-func formatMobileElapsedSetup(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int(d.Seconds())
-	if secs < 60 {
-		return fmt.Sprintf("%ds", secs)
-	}
-	return fmt.Sprintf("%dm %02ds", secs/60, secs%60)
-}
-
 func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette, pl *state.PendingLaunch) {
 	c := ui.Current()
 	if pl == nil {
@@ -259,7 +262,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 				}
 			}
 		}
-		elapsed = formatMobileElapsedSetup(end.Sub(pl.StartedAt))
+		elapsed = timeline.FormatElapsed(end.Sub(pl.StartedAt))
 	}
 
 	var chips []string
@@ -1154,11 +1157,17 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 
 // renderBackgroundRow says that the agent waits for its work in the
 // background. The composer sends as in an idle thread, so the stop is here.
-func renderBackgroundRow(stop func()) {
-	ui.Row().Key("mobile-background").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
-		Children(func() {
+func renderBackgroundRow(st *state.AppState, threadID string, stop func()) {
+	ui.Column().Key("mobile-background").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			theme.WaitingSign(state.BackgroundTitle, typeScale[Meta].Size)
 			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
+		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(3, 0, 3, 24)).Children(func() {
+				Label(Meta, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				theme.Tabular(LabelBind(Meta, took, theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+			})
+		})
+	})
 }

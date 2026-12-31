@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/timeline"
 	"glitched-nova/internal/ui/toolview"
 )
 
@@ -280,11 +281,16 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 				})
 				ui.Show(func() bool { return failed() != "" }, func() {
 					LabelBind(Mono, func() string {
-						if text() == "" && !hasFields() {
+						if text() == "" && !hasFields() || timeline.Halted(item()) != "" {
 							return failed()
 						}
 						return "Error: " + failed()
-					}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
+					}, style.Color{}).Style(style.TextColor(func() style.Color {
+						if timeline.Halted(item()) != "" {
+							return theme.Current().TextSecondary
+						}
+						return theme.Current().DangerInk
+					})).Selectable()
 				})
 			})
 		})

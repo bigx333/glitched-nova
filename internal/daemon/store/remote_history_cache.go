@@ -100,6 +100,7 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 }
 
 func threadMetaStatement(hostID, threadID string, th protocol.Thread) (sqlite.Statement, error) {
+	th = th.ToStore()
 	th.HostID, th.Title = hostID, ThreadTitle(th.Title)
 	kind := string(th.Kind)
 	if kind == "" {

@@ -188,3 +188,19 @@ func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 		}
 	}
 }
+
+// A stopped call says so once, also if its output is the same text.
+func TestStoppedCallShowsItsReasonOnce(t *testing.T) {
+	for _, output := range []string{protocol.ToolStopped, "compiling"} {
+		_, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
+			ID: "s", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make", OutputPreview: output, Error: protocol.ToolStopped,
+		})
+		clickText(t, tt, "Ran a command · 1 stopped")
+		clickText(t, tt, "Ran make")
+		tt.Frame()
+		texts := strings.Join(tt.Texts(), "\n")
+		if strings.Count(texts, protocol.ToolStopped) != 1 || !strings.Contains(texts, output) || strings.Contains(texts, "failed") {
+			t.Errorf("output %q: shows %q", output, tt.Texts())
+		}
+	}
+}

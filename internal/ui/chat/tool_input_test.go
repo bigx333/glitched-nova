@@ -83,3 +83,16 @@ func TestOffersFullOutputOfWhatTheAppCut(t *testing.T) {
 		}
 	}
 }
+
+// "Stopped" is the hub's word for a call the user ended. An output that begins
+// and ends with it is still the output.
+func TestStoppedCallKeepsItsOutput(t *testing.T) {
+	out := "Stopped: waiting\n" + strings.Repeat(" ", maxPreview) + protocol.ToolStopped
+	item := protocol.TurnItem{OutputPreview: out[len(out)-maxPreview:], Error: protocol.ToolStopped}
+	if both := outputAndError(out, item); both != "" {
+		t.Errorf("the output is taken for the reason: %.20q", both)
+	}
+	if both := outputAndError(protocol.ToolStopped, item); both != protocol.ToolStopped {
+		t.Errorf("the same text twice is %q", both)
+	}
+}
