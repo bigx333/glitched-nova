@@ -47,6 +47,13 @@ func (s *AppState) ConfirmLosses(title, base, what string, sandboxes []protocol.
 	label := "Delete"
 	how.Agreed = slices.Clone(how.Agreed)
 	if len(sandboxes) > 0 {
+		if len(losses) == 0 && !slices.ContainsFunc(sandboxes, func(p protocol.SandboxDeletePreview) bool {
+			yes, _ := how.AgreesTo(p)
+			return !yes
+		}) {
+			s.PushToast(ToastError, "Nothing was deleted", "Update the hub to confirm how many working chats may be stopped.")
+			return
+		}
 		heading, body, button, yes := sandboxQuestion(what, sandboxes, how)
 		title, label, parts = cmp.Or(title, heading), button, append(parts, body)
 		how = yes

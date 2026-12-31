@@ -1611,7 +1611,12 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("ThreadDelete on a dead sandbox = %v, want a warning about lost messages", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true, AllowHistoryLoss: true}); err != nil {
+	_, err = cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true, AllowHistoryLoss: true})
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 || !ask[0].WorkingUnknown {
+		t.Fatalf("ThreadDelete on a dead sandbox = %v, want a warning about possible work", err)
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err != nil {
 		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 2 {

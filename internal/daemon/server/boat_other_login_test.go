@@ -696,8 +696,10 @@ func TestSecondDeleteDoesNotBringASandboxBack(t *testing.T) {
 	h := newLoginHub(t)
 	h.preview()
 	_ = h.peer.Shutdown(h.ctx) // So that the copy asks whether it still exists.
+	agreed := h.preview().AgreeID()
 	remove := func() error {
-		return h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss")
+		_, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: agreed})
+		return err
 	}
 	done := false
 	other := func() {

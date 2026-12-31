@@ -115,13 +115,15 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 // sandboxQuestion asks about sandboxes. how has the earlier yeses and the one to this.
 func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview, before protocol.ThreadDeleteParams) (title, body, label string, how protocol.ThreadDeleteParams) {
 	how.ID, how.Agreed = before.ID, before.Agreed
+	// Don't also send deleteSandbox: a hub that ignores Agreed would take
+	// that for permission to delete any sandbox, however many chats work.
+	deleting := false
 	for _, p := range ask {
 		how.AgreeTo(p)
 		if p.OnlyRemove {
 			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
 		} else {
-			how.DeleteSandbox = true
-			how.AllowHistoryLoss = how.AllowHistoryLoss || p.MayLoseMessages()
+			deleting = true
 		}
 	}
 	remove, also := len(how.RemoveSandboxes) > 0, ""
@@ -131,15 +133,15 @@ func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview, before pr
 		also = " The chats that go are deleted on the machine too, if Nova can reach it."
 		title, label, fate = fmt.Sprintf("Also remove %q from Nova?", ask[0].Name), "Remove from Nova Too", "removed from Nova"
 	}
-	body = fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
+	body = fmt.Sprintf("The sandbox will be %s with %s.%s %s", fate, what, also, ask[0].Consequences())
 	if len(ask) > 1 {
 		title, label = fmt.Sprintf("Also delete %d sandboxes?", len(ask)), "Delete Sandboxes Too"
-		if remove && how.DeleteSandbox {
+		if remove && deleting {
 			title, label, fate = fmt.Sprintf("Also delete or remove %d sandboxes?", len(ask)), "Delete or Remove Too", "deleted, or removed from Nova,"
 		} else if remove {
 			title, label = fmt.Sprintf("Also remove %d sandboxes from Nova?", len(ask)), "Remove from Nova Too"
 		}
-		parts := []string{fmt.Sprintf("Nothing else is active on them, so they are %s with %s.%s", fate, what, also)}
+		parts := []string{fmt.Sprintf("These sandboxes will be %s with %s.%s", fate, what, also)}
 		for _, p := range ask {
 			parts = append(parts, p.Name+": "+strings.ReplaceAll(p.Consequences(), "\n\n", " "))
 		}
@@ -152,6 +154,7 @@ func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview, before pr
 // destroys, and deletes it if the user agrees. One that is gone, or that another
 // login of its provider made, can only be removed from Nova.
 func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name string, done func(err error)) {
+	hub, run := s.OnHub(run)
 	target := protocol.SandboxActionParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, HostID: sb.HostID}
 	var preview protocol.SandboxDeletePreview
 	finish := func(toast string) func(error) {
@@ -163,12 +166,12 @@ func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name 
 		}
 	}
 	run(SandboxDeleteTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodSandboxDeletePreview, target, &preview)
+		return hub.Call(ctx, protocol.MethodSandboxDeletePreview, target, &preview)
 	}, func(err error) {
 		var rpcErr *protocol.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
 			// An older hub, which does not keep the chats either.
-			s.confirmSandboxDelete(run, target, name, "This can't be undone. Everything on the sandbox is lost: files, uncommitted and unpushed work, its chats, and any issues, memories, automations and Drive files kept there.", false, finish("Sandbox deleted"))
+			s.confirmSandboxDelete(hub, run, target, name, "This can't be undone. Everything on the sandbox is lost: files, uncommitted and unpushed work, its chats, and any issues, memories, automations and Drive files kept there. Any chats still working will be stopped.", "", finish("Sandbox deleted"))
 			return
 		}
 		if err != nil {
@@ -178,25 +181,29 @@ func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name 
 		if preview.OnlyRemove {
 			s.Confirm(fmt.Sprintf("Remove %q from Nova?", name), preview.RemovalConsequences(), "Remove from Nova", func() {
 				run(SandboxDeleteTimeout, func(ctx context.Context) error {
-					return s.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: sb.HostID, KeepChats: true}, nil)
+					return hub.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: sb.HostID, KeepChats: true}, nil)
 				}, finish("Removed from Nova"))
 			})
 			return
 		}
-		s.confirmSandboxDelete(run, target, name, preview.Consequences(), preview.MayLoseMessages(), finish("Sandbox deleted"))
+		s.confirmSandboxDelete(hub, run, target, name, preview.Consequences(), preview.AgreeID(), finish("Sandbox deleted"))
 	})
 }
 
-func (s *AppState) confirmSandboxDelete(run RunCall, target protocol.SandboxActionParams, name, body string, allowLoss bool, done func(err error)) {
+func (s *AppState) confirmSandboxDelete(hub Backend, run RunCall, target protocol.SandboxActionParams, name, body, agreed string, done func(err error)) {
 	s.Confirm(fmt.Sprintf("Delete the sandbox %q?", name), body, "Delete", func() {
 		run(SandboxDeleteTimeout, func(ctx context.Context) error {
-			return s.Backend.Call(ctx, protocol.MethodSandboxDelete, protocol.SandboxDeleteParams{
-				ProviderID: target.ProviderID, SandboxID: target.SandboxID, HostID: target.HostID, Confirm: true, AllowHistoryLoss: allowLoss,
+			// An older hub must refuse if it doesn't understand the limit.
+			return hub.Call(ctx, protocol.MethodSandboxDelete, protocol.SandboxDeleteParams{
+				ProviderID: target.ProviderID, SandboxID: target.SandboxID, HostID: target.HostID, Agreed: agreed,
 			}, nil)
 		}, func(err error) {
 			if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {
-				// It went to sleep or offline after the user was asked.
-				s.confirmSandboxDelete(run, target, name, ask[0].Consequences(), true, done)
+				if ask[0].CoveredBy(agreed) {
+					done(errors.New("update the hub to confirm how many working chats may be stopped"))
+					return
+				}
+				s.confirmSandboxDelete(hub, run, target, name, ask[0].Consequences(), ask[0].AgreeID(), done)
 				return
 			}
 			done(err)

@@ -460,7 +460,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 				return protocol.OKResult{OK: true}, nil
 			}
 			if p.DeleteSandbox && existing.Sandbox != nil && existing.Sandbox.SandboxID != "" {
-				if err := s.deleteSandboxKeepingChats(ctx, existing, p.Confirm, p.AllowHistoryLoss); err != nil {
+				if err := s.deleteSandboxKeepingChats(ctx, existing, p.Agreed, p.Confirm, p.AllowHistoryLoss); err != nil {
 					return nil, err
 				}
 				return protocol.OKResult{OK: true}, nil
@@ -1270,7 +1270,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			return preview, nil
 		}
-		if err := s.deleteSandboxKeepingChats(ctx, host, p.Confirm, p.AllowHistoryLoss); err != nil {
+		if err := s.deleteSandboxKeepingChats(ctx, host, p.Agreed, p.Confirm, p.AllowHistoryLoss); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -2511,7 +2511,7 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) || s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
 		return
 	}
-	if err := s.destroySandbox(ctx, host, nil, block.renew); err != nil { // Listed with the error.
+	if err := s.destroyUnusedSandbox(ctx, host, nil, block); err != nil { // Listed with the error.
 		slog.Warn("delete a sandbox whose Captain did not start", "sandbox", host.Sandbox.SandboxID, "err", err)
 	}
 }

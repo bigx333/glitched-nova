@@ -247,6 +247,80 @@ func TestDeleteSandboxKeepsItsChats(t *testing.T) {
 	h.wantKept(long.ID, 450)
 }
 
+func (h *sandboxHub) startWork(id string) {
+	h.t.Helper()
+	if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, id, protocol.ThreadStatusWorking, "run_"+id, false); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestDeleteLastWorkingChat(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	last := h.thread("Last", 1)
+	h.startWork(last.ID)
+	err := h.delete(protocol.MethodThreadDelete, last.ID)
+	h.wantRefused(err, "1 chat is still working and will be stopped")
+	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].WorkingThreads != 1 || ask[0].KeptThreads != 0 {
+		t.Fatalf("preview = %+v", ask)
+	}
+	h.wantRefused(h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox", "allowHistoryLoss"), "still working")
+}
+
+func TestDeleteLastChatWhenWorkStartsAfterPreview(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	last := h.thread("Last", 1)
+	err := h.delete(protocol.MethodThreadDelete, last.ID)
+	h.wantRefused(err, "blue-box")
+	yes := protocol.ThreadDeleteParams{ID: last.ID}
+	yes.AgreeTo(protocol.SandboxDeletesToConfirm(err)[0])
+	h.startWork(last.ID)
+	_, err = h.cli.ThreadDeleteWith(h.ctx, yes)
+	h.wantRefused(err, "1 chat is still working and will be stopped")
+	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err != nil {
+		t.Fatal("the chat was taken off the sandbox before confirmation", err)
+	}
+	yes.AgreeTo(protocol.SandboxDeletesToConfirm(err)[0])
+	if _, err := h.cli.ThreadDeleteWith(h.ctx, yes); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// host.remove goes through the same check as sandbox.delete, even when the
+// second chat starts after the copy, while the deletion waits for its lock.
+func TestDeleteSandboxRechecksAfterWaiting(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	one, two := h.thread("One", 1), h.thread("Two", 1)
+	h.startWork(one.ID)
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || preview.WorkingThreads != 1 {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	unlock, ok := h.hub.TryLockDeleteForTest(h.sbID)
+	if !ok {
+		t.Fatal("delete lock already taken")
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	p := protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Agreed: preview.AgreeID()}
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := h.cli.HostRemove(h.ctx, p)
+		deleted <- err
+	}()
+	eventually(t, 10*time.Second, func() bool { return h.hub.WaitingForDelete(h.sbID) > 0 }, "delete didn't reach the lock")
+	h.startWork(two.ID)
+	unlock()
+	err = <-deleted
+	h.wantRefused(err, "2 chats are still working and will be stopped")
+	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
+	if _, err := h.cli.HostRemove(h.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeleteLastThreadAsksAndKeepsTheOthers(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
@@ -397,8 +471,13 @@ func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
 	}
 	_ = h.peer.Shutdown(h.ctx)
 
-	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not", "lost", "allowHistoryLoss")
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+	err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss")
+	h.wantRefused(err, "could not", "lost", "allowHistoryLoss", "still working", "stopped")
+	ask := protocol.SandboxDeletesToConfirm(err)[0]
+	if !ask.WorkingUnknown || ask.WorkingThreads != 0 {
+		t.Fatalf("preview = %+v", ask)
+	}
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 5)
@@ -841,8 +920,13 @@ func TestSandboxDeleteWaitsForVisuals(t *testing.T) {
 		t.Fatalf("the delete didn't wait for the visual: %v", err)
 	case <-started: // It copies the visual itself too, and waits for that.
 	}
+	h.startWork(th.ID)
 	release()
-	if err := <-deleted; err != nil {
+	h.wantRefused(<-deleted, "1 chat is still working and will be stopped")
+	if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, th.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
 		t.Fatal(err)
 	}
 	if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: th.ID}); err != nil || len(list.Visuals) != 1 {

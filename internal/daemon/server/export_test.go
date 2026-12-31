@@ -89,6 +89,10 @@ func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool)
 	return s.sandboxDeleteLocks.TryLock(sandboxID)
 }
 
+func (s *Server) WaitingForDelete(sandboxID string) int {
+	return s.sandboxDeleteLocks.Waiting(sandboxID)
+}
+
 // WaitForAccountsForTest is what a run does before its session starts.
 func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
 	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")

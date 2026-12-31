@@ -58,7 +58,7 @@ var (
 
 func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
 	be := &lossyHub{refusals: []error{
-		protocol.NewSandboxDeleteNeedsConfirm("", "", protocol.SandboxDeletePreview{Name: "blue-box"}),
+		protocol.NewSandboxDeleteNeedsConfirm("", "", protocol.SandboxDeletePreview{SandboxID: "sb", Name: "blue-box"}),
 		protocol.NewWorkLossNeedsConfirm(oneLoss),
 		protocol.NewWorkLossNeedsConfirm(oneLoss, otherLoss), // it came since
 	}}
@@ -79,7 +79,7 @@ func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
 	if asked := confirm(t, st); !strings.Contains(asked, "2 folders") || !strings.Contains(asked, ".env") {
 		t.Errorf("asked %q", asked)
 	}
-	want := protocol.ThreadDeleteParams{ID: "t", DeleteSandbox: true, Agreed: []string{"one", "one", "other"}}
+	want := protocol.ThreadDeleteParams{ID: "t", Agreed: []string{"sandbox-delete-0:sb", "one", "one", "other"}}
 	if done != 1 || st.Modal != nil || len(be.threads) != 4 || !reflect.DeepEqual(be.threads[3], want) {
 		t.Errorf("done %d, calls %+v", done, be.threads)
 	}
@@ -96,7 +96,7 @@ func TestDeletingACaptainAsksOnce(t *testing.T) {
 		"nothing else": {says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
 		"all": {hub: lossyHub{goes: protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{box}, Losses: []protocol.WorkLoss{oneLoss, otherLoss}}},
 			says: []string{"Its messages are deleted too.", "sandbox", "/w/one", "/w/other"},
-			how:  protocol.ThreadDeleteParams{ID: "cap", DeleteSandbox: true, Agreed: []string{"sandbox-delete:sb", "one", "other"}}},
+			how:  protocol.ThreadDeleteParams{ID: "cap", Agreed: []string{box.AgreeID(), "one", "other"}}},
 		"an older hub": {hub: lossyHub{noPreview: errors.New("unknown")}, says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
 	} {
 		t.Run(name, func(t *testing.T) {

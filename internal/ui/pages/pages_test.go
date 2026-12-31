@@ -689,7 +689,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	case protocol.MethodSandboxStop, protocol.MethodSandboxDelete:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxDeletePreview:
-		return decodeInto(protocol.SandboxDeletePreview{Name: "boat-api", Copy: protocol.SandboxCopyAsleep, KeptThreads: 2}, result)
+		p := params.(protocol.SandboxActionParams)
+		return decodeInto(protocol.SandboxDeletePreview{SandboxID: p.SandboxID, Name: "boat-api", Copy: protocol.SandboxCopyAsleep, KeptThreads: 2}, result)
 	case protocol.MethodHostForgetDeleted:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxFork:
@@ -2585,7 +2586,9 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if len(deletes) != 1 || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected sandbox.delete call and only forked sandbox remaining, got %+v", st.Sandboxes)
 	}
-	if p, ok := deletes[0].Params.(protocol.SandboxDeleteParams); !ok || !p.AllowHistoryLoss {
+	p, ok := deletes[0].Params.(protocol.SandboxDeleteParams)
+	loss := protocol.SandboxDeletePreview{SandboxID: p.SandboxID, Copy: protocol.SandboxCopyAsleep, KeptThreads: 2}
+	if !ok || p.Confirm || p.Agreed != loss.AgreeID() {
 		t.Fatalf("sandbox.delete params = %+v, want the loss the user accepted", deletes[0].Params)
 	}
 

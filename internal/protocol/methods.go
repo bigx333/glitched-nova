@@ -492,8 +492,9 @@ type OKResult struct {
 }
 
 // ThreadDeleteParams deletes a thread. When that would also destroy the
-// sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
-// DeleteSandbox is set. RemoveSandboxes has the IDs of those that Nova may only
+// sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm until
+// Agreed covers it. The older DeleteSandbox flag can only confirm stopping no
+// chats. RemoveSandboxes has the IDs of those that Nova may only
 // remove from its own list (SandboxDeletePreview.OnlyRemove). DeleteSandbox
 // doesn't count for them.
 type ThreadDeleteParams struct {
@@ -2272,11 +2273,12 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
-	// Confirm goes with DeleteSandbox; see SandboxDeleteParams. So does
+	// Agreed and Confirm go with DeleteSandbox; see SandboxDeleteParams. So does
 	// AllowHistoryLoss, which is also needed to remove a sandbox without deleting
 	// it while the hub has copies of its chats.
-	Confirm          bool `json:"confirm,omitempty"`
-	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	Agreed           string `json:"agreed,omitempty"`
+	Confirm          bool   `json:"confirm,omitempty"`
+	AllowHistoryLoss bool   `json:"allowHistoryLoss,omitempty"`
 	// KeepChats removes a sandbox that its provider only shows to another login
 	// from Nova alone. Nothing is deleted at the provider.
 	KeepChats bool `json:"keepChats,omitempty"`
@@ -2416,11 +2418,13 @@ type SandboxActionParams struct {
 
 // SandboxDeleteParams deletes a sandbox. The hub first copies the newest
 // messages from it. It refuses with SandboxDeleteNeedsConfirm, which names what
-// is lost, unless Confirm is set, and AllowHistoryLoss if the copy fell short.
+// is lost, unless Agreed is the preview's AgreeID. The older Confirm and
+// AllowHistoryLoss can only confirm a deletion that stops no chats.
 type SandboxDeleteParams struct {
 	ProviderID       SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID        string            `json:"sandboxId,omitempty"`
 	HostID           string            `json:"hostId,omitempty"`
+	Agreed           string            `json:"agreed,omitempty"`
 	Confirm          bool              `json:"confirm,omitempty"`
 	AllowHistoryLoss bool              `json:"allowHistoryLoss,omitempty"`
 }

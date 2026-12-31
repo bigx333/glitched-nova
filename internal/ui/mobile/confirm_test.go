@@ -37,9 +37,9 @@ func (b *deleteBackend) DeleteThread(_ context.Context, p protocol.ThreadDeleteP
 }
 
 var (
-	askCurrent = protocol.SandboxDeletePreview{Name: "atlas-box", Copy: protocol.SandboxCopyCurrent, KeptThreads: 2}
+	askCurrent = protocol.SandboxDeletePreview{SandboxID: "sb", Name: "atlas-box", Copy: protocol.SandboxCopyCurrent, KeptThreads: 2}
 	askLoss    = protocol.SandboxDeletePreview{
-		Name: "atlas-box", Copy: protocol.SandboxCopyFailed, CopyError: "the connection to the sandbox was refused after three attempts",
+		SandboxID: "sb", Name: "atlas-box", Copy: protocol.SandboxCopyFailed, CopyError: "the connection to the sandbox was refused after three attempts",
 		KeptThreads: 12, UncopiedThreads: 3, WorkingThreads: 2, ShortenedThreads: 4,
 	}
 )
@@ -84,7 +84,7 @@ func TestPhoneAsksBeforeASandboxGoesWithItsLastThread(t *testing.T) {
 	tapRect(tt, r)
 	tapRect(tt, r) // Again, while the sheet goes down.
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", DeleteSandbox: true}}; !reflect.DeepEqual(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", Agreed: []string{askCurrent.AgreeID()}}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 	if st.Modal != nil || tt.HasText(deleteQuestion) {
@@ -183,7 +183,7 @@ func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
 		advanceFrames(tt, 50*time.Millisecond)
 	}
 	advanceFrames(tt, time.Second)
-	if n := len(be.deletes); n != 2 || be.deletes[1].AllowHistoryLoss {
+	if n := len(be.deletes); n != 2 || !slices.Equal(be.deletes[1].Agreed, []string{askCurrent.AgreeID()}) {
 		t.Fatalf("the taps on the first question answered the second: %+v", be.deletes)
 	}
 	if !tt.HasText(askLoss.Consequences()) {
@@ -194,8 +194,26 @@ func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Delete Sandbox Too")
 	advanceFrames(tt, time.Second)
-	if n := len(be.deletes); n != 3 || !be.deletes[2].AllowHistoryLoss {
+	if n := len(be.deletes); n != 3 || !slices.Equal(be.deletes[2].Agreed, []string{askLoss.AgreeID()}) || be.deletes[2].DeleteSandbox {
 		t.Errorf("deletes = %+v", be.deletes)
+	}
+}
+
+func TestPhoneAsksAgainAboutWorkingChats(t *testing.T) {
+	working, unknown := askCurrent, askCurrent
+	working.WorkingThreads, unknown.WorkingUnknown = 1, true
+	tt, _, _, be := deletingPhone(t, 390, 844, working, unknown)
+	tapDelete(t, tt)
+	for i, warning := range []string{"1 chat is still working and will be stopped", "Nova can't tell whether any chats are still working"} {
+		if !tt.HasText(warning) {
+			t.Fatalf("missing %q in %q", warning, tt.Texts())
+		}
+		tapByLabel(t, tt, "Delete Sandbox Too")
+		advanceFrames(tt, time.Second)
+		want := []protocol.SandboxDeletePreview{working, unknown}[i]
+		if len(be.deletes) != i+2 || be.deletes[i+1].DeleteSandbox || !slices.Equal(be.deletes[i+1].Agreed, []string{want.AgreeID()}) {
+			t.Fatalf("deletes = %+v", be.deletes)
+		}
 	}
 }
 

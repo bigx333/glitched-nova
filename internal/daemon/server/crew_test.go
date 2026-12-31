@@ -833,7 +833,7 @@ func deleteCrewBesideUnknownCrew(t *testing.T, turn provider.MockTurnScript, arc
 	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}
 	_, err = f.app.SandboxDelete(ctx, box)
 	wantRefusal(t, "deleting the VM", err, protocol.ErrCodeConflict, working, "2 chats stay in Nova for reading")
-	box.Confirm = true
+	box.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
 		t.Fatal(err)
 	}
