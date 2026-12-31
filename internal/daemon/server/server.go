@@ -32,6 +32,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
 	"glitched-nova/internal/daemon/githubissues"
@@ -2447,6 +2448,20 @@ func (c *wsConn) unary(req protocol.Request) func() {
 	}
 }
 
+// Only Git writes need the app to check what happened after a lost reply.
+// Older apps and sandboxes rely on internal for reads and queued messages.
+func unaryRPCError(method string, err error) *protocol.RPCError {
+	switch method {
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush,
+		protocol.MethodPRCreate, protocol.MethodPRPushCreate, protocol.MethodPRComment,
+		protocol.MethodPRReview, protocol.MethodPRMerge, protocol.MethodPRMergeSeen, protocol.MethodPRAction:
+		if client.ConnectionLost(err) && !errors.Is(err, client.ErrNotSent) {
+			return protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, err.Error(), false)
+		}
+	}
+	return mapRPCError(err)
+}
+
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
 	var res any
@@ -2470,7 +2485,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 		if reqCtx.Err() != nil || c.ctx.Err() != nil {
 			return
 		}
-		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, unaryRPCError(req.Method, err)))
 		return
 	}
 	if reqCtx.Err() != nil || c.ctx.Err() != nil {

@@ -2,13 +2,17 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -51,7 +55,69 @@ func TestLostMachineReply(t *testing.T) {
 }
 
 func TestMachineRequestNotSent(t *testing.T) {
-	if got := mapRPCError(client.NotSent(client.ErrConnectionLost)); got.Code == protocol.ErrCodeOutcomeUnknown {
-		t.Errorf("nothing was sent: %+v", got)
+	for _, method := range []string{protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush, protocol.MethodPRPushCreate} {
+		if got := unaryRPCError(method, client.NotSent(client.ErrConnectionLost)); got.Code == protocol.ErrCodeOutcomeUnknown {
+			t.Errorf("%s not sent: %+v", method, got)
+		}
+		if got := unaryRPCError(method, client.ErrConnectionLost); got.Code != protocol.ErrCodeOutcomeUnknown || got.Retryable {
+			t.Errorf("%s lost reply: %+v", method, got)
+		}
+	}
+}
+
+// Even older apps know to ask for the table again after an internal error.
+func TestLostProxiedRead(t *testing.T) {
+	hub, cli := startInternalHub(t)
+	var reads atomic.Int32
+	url, token := startFakePeerWS(t, "worker", func(_ context.Context, req protocol.Request) (any, error) {
+		if req.Method == protocol.MethodThreadGet {
+			if reads.Add(1) == 1 {
+				return nil, dropPeerReply
+			}
+			return protocol.Thread{ID: "t"}, nil
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	hub.rememberRemoteThread("t", connectFakePeer(t, cli, "worker", url, token))
+	_, err := cli.ThreadGet(t.Context(), "t")
+	if rpc, ok := errors.AsType[*protocol.RPCError](err); !ok || rpc.Code != protocol.ErrCodeInternal || reads.Load() != 1 {
+		t.Fatalf("lost read: %#v, reads %d", err, reads.Load())
+	}
+	if th, err := cli.ThreadGet(t.Context(), "t"); err != nil || th.ID != "t" {
+		t.Fatalf("second read: %+v, %v", th, err)
+	}
+}
+
+// A sandbox uses the hub's HTTP reply to decide whether to keep trying the
+// same command. The target machine going away is not a refusal.
+func TestLostAgentMessageReplyThroughHub(t *testing.T) {
+	hub, cli := startInternalHub(t)
+	var sends atomic.Int32
+	url, token := startFakePeerWS(t, "worker", func(_ context.Context, req protocol.Request) (any, error) {
+		if req.Method == protocol.MethodMessageSend {
+			if req.CommandID != "one" {
+				t.Errorf("agent command ID: %q", req.CommandID)
+			}
+			sends.Add(1)
+			return nil, dropPeerReply
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	m := &store.WaitingMessage{HostID: connectFakePeer(t, cli, "worker", url, token), Agent: &store.AgentMessage{Message: true}}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", hubCallPath, strings.NewReader(`{"method":"message.send","commandId":"one","params":{"threadId":"t","text":"hello"}}`))
+	answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) {
+		if err := json.Unmarshal(call.Params, &m.Params); err != nil {
+			t.Fatal(err)
+		}
+		m.Params.CommandID = call.CommandID
+		return hub.sendAgentMessage(ctx, m)
+	})
+	var reply hubReply
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Error == nil || sends.Load() != 1 {
+		t.Fatalf("hub reply %s, sends %d", w.Body, sends.Load())
+	}
+	if why, retry := hub.whyNotDelivered(t.Context(), m, reply.Error, true); !retry || reply.Error.Code != protocol.ErrCodeInternal {
+		t.Errorf("lost send: %+v, %q, retry %v", reply.Error, why, retry)
 	}
 }

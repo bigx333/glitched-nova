@@ -35,11 +35,6 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.As(err, &rpcErr) {
 		return rpcErr
 	}
-	// The hub can still answer the app after losing a machine's reply.
-	// Never suggest retrying a request that could already have taken effect.
-	if client.ConnectionLost(err) && !errors.Is(err, client.ErrNotSent) {
-		return protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, err.Error(), false)
-	}
 	if errors.Is(err, context.Canceled) {
 		return protocol.NewRPCError(protocol.ErrCodeCanceled, err.Error(), false)
 	}
