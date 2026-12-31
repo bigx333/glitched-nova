@@ -27,15 +27,16 @@ const (
 // to its start each time and, rebuilt often enough, never left it. This one
 // takes its angle from the frame's time alone: a spinner mounted anew goes on
 // where the last one was, and all spinners turn together.
-func Spinner(size float32, color s.Color) ui.Element {
+func Spinner[C ColorOrRole](size float32, col C) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
+	ink, color := Follow(col)
 	if color == (s.Color{}) {
 		color = s.Palette.Accent
 	}
 	var path ui.Path
-	return ui.Box().
+	el := ui.Box().
 		BaseStyle(s.Width(size), s.Height(size), s.NoShrink(true)).
 		Role(ui.RoleProgress).
 		Draw(func(p *ui.Painter, r ui.Rect) {
@@ -46,6 +47,14 @@ func Spinner(size float32, color s.Color) ui.Element {
 			}
 			drawSpinner(p, r, &path, angle, color)
 		})
+	if ink != nil {
+		color = ui.Untrack(ink)
+		ui.Watch(ink, func(now, _ s.Color) {
+			color = now
+			el.Repaint()
+		})
+	}
+	return el
 }
 
 // PulseDot renders a Dot that fades and comes back for as long as it shows. Like

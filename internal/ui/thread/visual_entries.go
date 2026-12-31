@@ -664,7 +664,6 @@ func renderVisualErrorRow(st *state.AppState, key string, vis state.VisualTurnDa
 		}
 		return threadPaletteCtx(c, st)
 	}
-	p := ui.Untrack(pFn)
 
 	title := strings.TrimSpace(vis.Title)
 	if title == "" {
@@ -685,7 +684,7 @@ func renderVisualErrorRow(st *state.AppState, key string, vis state.VisualTurnDa
 		mygostyle.Background(func() mygostyle.Color { return pFn().Hover }),
 	).Children(func() {
 		ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-			theme.Icon("exclamationmark.triangle", 12, p.TextMuted).Style(mygostyle.NoShrink(true))
+			theme.Icon("exclamationmark.triangle", 12, theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
 			theme.SmallStrong.Apply(ui.Text(title)).Style(
 				mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }),
 				mygostyle.SingleLine(true),

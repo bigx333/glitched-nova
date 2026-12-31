@@ -182,10 +182,14 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 // Label builds a text in style s and color col. A zero col takes the rank
 // the style reads at by default: Text for strong styles and titles,
 // TextSecondary for running text, TextMuted for small and caption text.
-func Label(s TextStyle, text string, col style.Color) ui.Element {
-	colorAttr := style.TextColor(col)
-	if col == (style.Color{}) {
-		colorAttr = style.TextColor(func() style.Color { return s.defaultColor(Current()) })
+func Label[C ColorOrRole](s TextStyle, text string, col C) ui.Element {
+	ink, color := Follow(col)
+	if ink == nil && color == (style.Color{}) {
+		ink = func() style.Color { return s.defaultColor(Current()) }
+	}
+	colorAttr := style.TextColor(color)
+	if ink != nil {
+		colorAttr = style.TextColor(ink)
 	}
 	return ui.Text(text).Style(s.StyleAttr(), colorAttr)
 }

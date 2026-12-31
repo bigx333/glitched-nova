@@ -271,7 +271,7 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 							if t := thumb(); t != nil {
 								ui.Image(t).Fit(ui.Cover).Style(s.Width(40), s.Height(40)).Label("Annotation screenshot")
 							} else {
-								theme.Icon("cursorarrow.rays", 16, ui.Untrack(pFn).TextMuted)
+								theme.Icon("cursorarrow.rays", 16, theme.Roles.TextMuted)
 							}
 						})
 					})
@@ -287,9 +287,9 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 				btn.Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Height(40), s.Padding(0, theme.Space4), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(theme.Space2)).Children(func() {
-							theme.Label(theme.SmallStrong, label, ui.Untrack(pFn).Text).Style(s.SingleLine(true))
+							theme.Label(theme.SmallStrong, label, theme.Roles.Text).Style(s.SingleLine(true))
 							if where := annotationWhere(card); where != "" {
-								theme.Label(theme.Small, where, ui.Untrack(pFn).TextMuted).Style(s.SingleLine(true))
+								theme.Label(theme.Small, where, theme.Roles.TextMuted).Style(s.SingleLine(true))
 							}
 						})
 					})
@@ -308,23 +308,22 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 						).
 						Label("Remove annotation " + label)
 					rm.OnClick(onRemove)
-					rm.Children(func() { theme.Icon("xmark", 9, ui.Untrack(pFn).TextMuted) })
+					rm.Children(func() { theme.Icon("xmark", 9, theme.Roles.TextMuted) })
 				}
 			})
 			ui.Show(open, func() {
 				ui.Column().Style(s.Padding(0, theme.Space12, theme.Space8, theme.Space12), s.Gap(theme.Space4)).Children(func() {
-					p := ui.Untrack(pFn)
 					if card.Page != "" {
-						theme.Label(theme.BodyStrong, card.Page, p.Text)
+						theme.Label(theme.BodyStrong, card.Page, theme.Roles.Text)
 					}
 					if card.URL != "" {
-						theme.Label(theme.Small, card.URL, p.TextMuted)
+						theme.Label(theme.Small, card.URL, theme.Roles.TextMuted)
 					}
 					if t := card.Targets(); t != "" {
-						theme.Label(theme.Small, t, p.TextSecondary)
+						theme.Label(theme.Small, t, theme.Roles.TextSecondary)
 					}
 					if card.Comment != "" && card.Comment != label {
-						theme.Label(theme.Body, card.Comment, p.Text)
+						theme.Label(theme.Body, card.Comment, theme.Roles.Text)
 					}
 				})
 			})
