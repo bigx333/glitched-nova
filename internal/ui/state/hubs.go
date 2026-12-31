@@ -140,6 +140,7 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 // compared with, the retries, and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	s.gitReads = nil
 	clear(s.read.refresh)
 	s.Retries.forget()
 	clear(s.sentEditCalls)
@@ -209,7 +210,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.Key())
 		}
 	}
-	s.boatWaking = nil
+	s.machineWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.chatPlaces, s.promptsBefore = nil, nil
 	s.turnEndedMessages = nil

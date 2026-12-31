@@ -108,7 +108,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 			threadID:  id,
 			connected: st.Connection == state.ConnConnected,
 			online:    st.ThreadHostOnline(id),
-			asleep:    st.ThreadBoatStatus(id).DeferReads,
+			asleep:    st.ThreadSandboxStatus(id).DeferReads,
 			stream:    st.ThreadStreamSeq(id),
 		}
 	}
@@ -129,7 +129,7 @@ func hasHistory(r protocol.MessageListResult) bool {
 // empty says why the pane has no messages to show.
 func (h *nestedHistory) empty(st *state.AppState, threadID, key, iconName, title string) {
 	st.Track(state.DomainConnection, state.DomainData)
-	boat := st.ThreadBoatStatus(threadID)
+	machine := st.ThreadSandboxStatus(threadID)
 	switch why := h.failed.Get(); {
 	case why != "":
 		theme.EmptyState("exclamationmark.triangle", "The messages couldn't be loaded", why, func() {
@@ -139,8 +139,8 @@ func (h *nestedHistory) empty(st *state.AppState, threadID, key, iconName, title
 		theme.EmptyState(iconName, title, "The messages load once Nova is connected.", nil)
 	case h.loading.Get():
 		theme.EmptyState(iconName, title, "Loading messages…", nil)
-	case boat.DeferReads:
-		theme.EmptyState(boat.Icon(), boat.Label, boat.Detail, nil)
+	case machine.DeferReads:
+		theme.EmptyState(machine.Icon(), machine.Label, machine.Detail, paneWakeAction(st, resolveThreadHostID(st, threadID), key, machine))
 	default:
 		theme.EmptyState(iconName, title, "No messages in this nested conversation yet.", nil)
 	}

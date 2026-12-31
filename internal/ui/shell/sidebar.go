@@ -1651,7 +1651,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					subText = projName
 				case th.Kind == protocol.ThreadKindAutomation:
 					subText = "Automation"
-				case st.BoatHostStatus(th.HostID).Label != "":
+				case st.SandboxStatus(th.HostID).Label != "":
 					subText = st.HostDisplayName(th.HostID)
 				default:
 					switch place := st.HostPlace(th.HostID); {
@@ -1690,7 +1690,7 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 	type badge struct {
 		place  state.HostPlace
 		marked bool
-		status state.BoatStatus
+		status state.MachineStatus
 	}
 	ui.DynamicOn(func() badge {
 		st.Track(state.DomainData, state.DomainConnection)
@@ -2429,7 +2429,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 								subText = th.Branch
 							}
 						}
-					case st.BoatHostStatus(th.HostID).Label != "":
+					case st.SandboxStatus(th.HostID).Label != "":
 						subText = st.HostDisplayName(th.HostID)
 					case st.IsRemoteHost(th.HostID):
 						subText = "Remote"

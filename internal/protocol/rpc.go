@@ -44,6 +44,9 @@ const (
 	ErrCodeProviderError  ErrorCode = "provider_error"
 	ErrCodeGitError       ErrorCode = "git_error"
 	ErrCodeFSError        ErrorCode = "fs_error"
+	// ErrCodeOutcomeUnknown means a machine may have acted before the hub
+	// lost the reply. Read the result before considering another write.
+	ErrCodeOutcomeUnknown ErrorCode = "outcome_unknown"
 	// ErrCodeEventsMissed ends a subscription that left out events: subscribe
 	// again and reload.
 	ErrCodeEventsMissed ErrorCode = "events_missed"

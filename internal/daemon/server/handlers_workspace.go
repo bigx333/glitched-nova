@@ -162,6 +162,14 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 		}
 		if hostID := s.resolveTerminalHost(ctx, p.ID); hostID != "" {
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodTerminalClose, p)
+			if errors.Is(perr, hosts.ErrNotSent) {
+				// Stopping a Docker container already killed its shells.
+				h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+				if err == nil && h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderDocker && hosts.NeedsWake(h) {
+					s.forgetRemoteTerminal(p.ID)
+					return protocol.OKResult{OK: true}, nil
+				}
+			}
 			if perr == nil {
 				s.forgetRemoteTerminal(p.ID)
 			}
@@ -887,6 +895,16 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		p, err := decodeParams[protocol.PRListParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		// Follow pr.pushCreate to the thread's machine before interpreting
+		// its path. The same path on the hub can be a different repository.
+		if p.ThreadID != "" {
+			if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+				return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+			}
+			if p.RepoPath, err = s.resolveWorktreePath(ctx, p.RepoPath, p.ThreadID); err != nil {
+				return nil, err
+			}
 		}
 		if p.RepoPath == "" && p.ProjectID != "" {
 			// Without the project's path gh would run in the daemon's own
