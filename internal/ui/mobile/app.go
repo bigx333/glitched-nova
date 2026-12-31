@@ -95,6 +95,7 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
+	composerText            *ui.TextAreaElement
 	typeNew                 bool // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips

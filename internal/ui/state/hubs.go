@@ -139,6 +139,7 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
 	s.Retries.forget()
+	clear(s.sentEditCalls)
 	for _, e := range s.messageEdits { // Views on screen keep theirs.
 		e.drop()
 	}

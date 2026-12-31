@@ -107,7 +107,7 @@ func TestPhoneKeepsAnEditWithoutTextOfAnotherChat(t *testing.T) {
 	st.Backend = hub
 	st.QueuedMessages["th-1"] = slices.Clone(hub.queue)
 	st.EditQueued("th-1", "q1")
-	if _, ok := sh.Drafts[state.DraftKey(st.ActiveHub.ID, st.DraftChat("th-1"))]; !ok || st.EditedQueued("th-1") != "q1" {
+	if _, ok := sh.Drafts[state.DraftKey(st.ActiveHub.ID, st.DraftChat("th-1"))]; !ok || st.EditedMessage("th-1") != "q1" {
 		t.Errorf("drafts %+v", sh.Drafts)
 	}
 }

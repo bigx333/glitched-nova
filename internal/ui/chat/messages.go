@@ -24,9 +24,6 @@ const (
 	PreviousVersion Action = "Previous version"
 	NextVersion     Action = "Next version"
 	AddToChat       Action = "Add to chat"
-
-	// SaveEdit is what sends an edited message.
-	SaveEdit = "Save & Branch"
 )
 
 const messageTimeout = 20 * time.Second
@@ -120,19 +117,19 @@ func stillSending(st *state.AppState) {
 }
 
 // change calls the hub for what the app shows of a message already. Then it
-// tells done, if given, whether the hub took it. If the call fails, the message is again as it was, unless
+// tells done, if given, what the hub says, and shows an error that done hasn't told. If the call fails, the message is again as it was, unless
 // something else has changed it since. As was may not be what the hub has
 // either, the messages are read again.
-func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was, shown protocol.Message, method string, params any, failed string, done func(ok bool)) {
+func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was, shown protocol.Message, method string, params any, failed string, done func(err error) (told bool)) {
 	st.Touch(state.DomainMessages)
 	hub, run := st.OnHub(run)
 	run(timeout, func(ctx context.Context) error {
 		return hub.Call(ctx, method, params, nil)
 	}, func(err error) {
-		if done != nil {
-			defer done(err == nil)
-		}
 		if err == nil {
+			if done != nil {
+				done(nil)
+			}
 			return
 		}
 		if m := message(st, threadID, was.ID); m != nil && m.UpdatedAt.Equal(shown.UpdatedAt) && m.ActiveVersion == shown.ActiveVersion {
@@ -140,7 +137,9 @@ func change(st *state.AppState, run state.RunCall, timeout time.Duration, thread
 			st.Touch(state.DomainMessages)
 		}
 		st.ReadMessagesAgain(threadID)
-		st.PushToast(state.ToastError, failed, errorText(err))
+		if done == nil || !done(err) {
+			st.PushToast(state.ToastError, failed, errorText(err))
+		}
 	})
 }
 
@@ -166,30 +165,68 @@ func SwitchVersion(st *state.AppState, run state.RunCall, threadID, messageID st
 	}, "Failed to switch version", nil)
 }
 
-// EditMessage makes text a new version of a message, which the agent answers.
-// Without text it does nothing. In the end done, if given, gets to know whether
-// the hub took the text.
-func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, done func(ok bool)) {
-	text = strings.TrimSpace(text)
-	m := message(st, threadID, messageID)
-	if m == nil || text == "" {
-		if done != nil {
-			done(false)
-		}
+// SendEdit sends the edit of a sent message that is in the message box of a thread:
+// text, made of written, which is what the box holds. If the files changed since
+// that message, it asks first whether they go back too.
+func SendEdit(st *state.AppState, run state.RunCall, threadID string, written state.ComposerDraft, text string) {
+	sendEdit(st, run, threadID, written, text, false)
+}
+
+func sendEdit(st *state.AppState, run state.RunCall, threadID string, written state.ComposerDraft, text string, changed bool) {
+	messageID := st.EditedMessage(threadID)
+	if messageID == "" || st.SavingEdit(threadID) {
 		return
 	}
-	was := *m
-	now := time.Now()
-	if len(m.Versions) == 0 {
-		m.Versions = []protocol.MessageVersion{{VersionID: "v1", Index: 1, Text: m.Text, CreatedAt: m.CreatedAt}}
+	text = strings.TrimSpace(text)
+	st.RollbackForEdit(threadID, messageID, changed, func(back *protocol.ThreadRollbackParams) {
+		commandID, end := st.BeginSentEdit(threadID, messageID, text, written)
+		if end == nil {
+			return
+		}
+		EditMessage(st, run, protocol.MessageEditParams{
+			CommandID: commandID, ThreadID: threadID, MessageID: messageID, Text: text, Rollback: back,
+		}, func(err error) (told bool) {
+			end(err == nil)
+			if back != nil {
+				st.ReadRollbackUndo(threadID)
+			}
+			var rpcErr *protocol.RPCError
+			if back != nil && errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict {
+				sendEdit(st, run, threadID, written, text, true)
+				return true
+			}
+			return false
+		})
+	})
+}
+
+// EditMessage makes p.Text a new version of a message, which the agent answers. In
+// the end done gets to know whether the hub took it. The message may be one that
+// the app hasn't loaded.
+func EditMessage(st *state.AppState, run state.RunCall, p protocol.MessageEditParams, done func(err error) (told bool)) {
+	if !state.IsSavedMessageID(p.MessageID) {
+		done(errors.New("the message isn't saved yet"))
+		return
 	}
-	next := len(m.Versions) + 1
-	m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: text, CreatedAt: now})
-	m.VersionCount, m.ActiveVersion = next, next
-	m.Text, m.UpdatedAt = text, now
-	change(st, st.WaitForAccessPick(threadID, run), st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
-		ThreadID: threadID, MessageID: messageID, Text: text,
-	}, "Failed to edit message", done)
+	was := protocol.Message{ID: p.MessageID}
+	shown := was
+	if m := message(st, p.ThreadID, p.MessageID); m != nil {
+		was = *m
+		now := time.Now()
+		if len(m.Versions) == 0 {
+			m.Versions = []protocol.MessageVersion{{VersionID: "v1", Index: 1, Text: m.Text, CreatedAt: m.CreatedAt}}
+		}
+		next := len(m.Versions) + 1
+		m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: p.Text, CreatedAt: now})
+		m.VersionCount, m.ActiveVersion = next, next
+		m.Text, m.UpdatedAt = p.Text, now
+		shown = *m
+	}
+	timeout := messageTimeout
+	if p.Rollback != nil {
+		timeout = state.RollbackTimeout
+	}
+	change(st, st.WaitForAccessPick(p.ThreadID, run), st.MessageTimeout(p.ThreadID, timeout), p.ThreadID, was, shown, protocol.MethodMessageEdit, p, "Failed to edit message", done)
 }
 
 // RetryMessage has the agent answer a message again, unless it is asked to

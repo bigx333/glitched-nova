@@ -508,6 +508,7 @@ type AppState struct {
 	EditDrafts      EditDrafts
 	queuedEdits     map[string]string
 	queuedEditCalls map[string]bool
+	sentEditCalls   map[string]bool // threads whose edited message is on its way to the hub on screen
 
 	// AddToNewThread puts d into the draft of a new thread, and returns what opens
 	// it. If nil, it is that of the desktop.
@@ -1908,6 +1909,9 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	s.returnUnsentOf(id)
+	if s.EditsSent(id) {
+		s.endSentEdit(id)
+	}
 	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
