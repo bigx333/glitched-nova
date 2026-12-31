@@ -646,6 +646,43 @@ func TestCrewOnConnectedMachine(t *testing.T) {
 	}
 }
 
+func TestCrewAdoptsAListedSandbox(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	ctx := t.Context()
+	// The provider already has a running sandbox. Give the hub a way to
+	// reach the test peer without an explicit Connect or Start.
+	if _, err := f.adapter.mockSandboxAdapter.Create(ctx, nil, protocol.SandboxCreateParams{Name: "workshop"}); err != nil {
+		t.Fatal(err)
+	}
+	sb := refreshBoat(t, f.app)
+	if _, err := f.hub.Store().ChangeHost(ctx, sb.HostID, func(h *protocol.Host) (func() error, error) {
+		h.HTTPURL, h.WSURL = f.peer.URL(), f.peer.WSURL()
+		h.ExtraHeaders = map[string]string{"X-Nova-Token": f.peer.Tokens().Full}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		h, err := f.hub.Store().GetHost(ctx, sb.HostID)
+		if err != nil || h.Sandbox == nil || h.Sandbox.Managed != want {
+			t.Errorf("want managed %v, got %+v, %v", want, h.Sandbox, err)
+		}
+	}
+	check(false)
+	p := crewParams("Painter")
+	p.HostID, p.WorktreeMode = sb.HostID, "scratch"
+	if th := f.spawn(t, p); th.HostID != sb.HostID {
+		t.Fatalf("crew ran on %q instead of %q", th.HostID, sb.HostID)
+	}
+	check(true)
+	if err := f.hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	check(true)
+}
+
 // A restart in the middle of a start neither loses the crew thread nor tells the
 // Captain twice, and a retry gives it the same ID.
 func TestCrewStartSurvivesHubRestart(t *testing.T) {
@@ -723,10 +760,11 @@ func TestDeletingCrewKeepsASharedVM(t *testing.T) {
 	if n := f.adapter.deleteCalls.Load(); n != 0 {
 		t.Fatal("the VM went with an archived crew thread on it")
 	}
-	if _, err := f.app.ThreadDelete(ctx, twins[1].ID); err == nil || f.adapter.deleteCalls.Load() != 0 {
-		t.Fatalf("the VM went with its last crew thread without a question: %v", err)
+	_, refusal := f.app.ThreadDelete(ctx, twins[1].ID)
+	if refusal == nil || f.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("the VM went with its last crew thread without a question: %v", refusal)
 	}
-	if _, err := f.app.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: twins[1].ID, DeleteSandbox: true}); err != nil {
+	if _, err := f.app.ThreadDeleteWith(ctx, agreedThreadDelete(t, twins[1].ID, refusal)); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.adapter.deleteCalls.Load(); n != 1 {
@@ -833,7 +871,7 @@ func deleteCrewBesideUnknownCrew(t *testing.T, turn provider.MockTurnScript, arc
 	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}
 	_, err = f.app.SandboxDelete(ctx, box)
 	wantRefusal(t, "deleting the VM", err, protocol.ErrCodeConflict, working, "2 chats stay in Nova for reading")
-	box.Confirm = true
+	box.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
 		t.Fatal(err)
 	}
@@ -886,7 +924,7 @@ func TestDeletingASleepingCrewVMWarns(t *testing.T) {
 	if n := f.adapter.deleteCalls.Load(); n != 0 {
 		t.Fatal("the VM was deleted all the same")
 	}
-	box.AllowHistoryLoss = true
+	box.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
 		t.Fatal(err)
 	}
@@ -972,7 +1010,11 @@ func TestDeletingAStoppedCrewSandboxDoesNotWakeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := h.adapter.startCalls.Load()
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	if n := h.adapter.startCalls.Load() - before; n != 0 {

@@ -1218,7 +1218,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if targetHost != "" {
 			_, gone := s.deletedMachine(targetHost)
-			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.BoatNeedsWake(h)) {
+			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.PassiveReadAsleep(h)) {
 				// Host-scoped sidebar refreshes must be as passive as the
 				// aggregated list, including while a send is waking this VM.
 				var res protocol.ThreadListResult
@@ -1505,6 +1505,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
+			s.noteSandboxUse(ctx, targetHost)
 			return remote, nil
 		}
 		if err := linkOn(ctx, "", p.ParentThreadID); err != nil {
@@ -2270,6 +2271,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return protocol.OKResult{OK: true}, nil
 
+	case protocol.MethodThreadStopBackground:
+		p, err := decodeParams[protocol.ThreadStopBackgroundParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+		}
+		if err := s.engine.StopBackground(ctx, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
 	case protocol.MethodThreadAtLimitReset:
 		p, err := decodeParams[protocol.ThreadAtLimitResetParams](req.Params)
 		if err != nil {
@@ -2437,9 +2451,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if isCaptain && p.NoCaptain != nil {
 			return nil, p.NoCaptain
 		}
-		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
+		leave, err := s.enterSandbox(ctx, p.TargetHostID, req.Method)
+		if err != nil {
 			return nil, err
 		}
+		defer leave()
 		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
 		owner, err := s.threadOnRecord(ctx, p.ThreadID)
 		if err != nil {
@@ -2587,8 +2603,11 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	switch r := res.(type) {
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
+		if p.BeforeItems != nil {
+			return r, err
+		}
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
-		r.Requests = s.withAnswers(ctx, r.Requests, "")
+		r.Requests = s.engine.WithPlanAccess(s.withAnswers(ctx, r.Requests, "")...)
 		return r, err
 	case protocol.MessageQueueListResult:
 		p, _ := decodeParams[protocol.IDParams](req.Params)
@@ -2607,6 +2626,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		p, err := decodeParams[protocol.MessageListParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if c := p.BeforeItems; c != nil {
+			p.BeforeID, p.Limit, p.SinceSeq, p.PageTurnItems = c.BeforeID, c.Limit, 0, true
 		}
 		p.AllTurnItems = !p.ItemsByPage
 		hostID := s.resolveThreadHost(ctx, p.ThreadID)
@@ -2654,8 +2676,37 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				}
 				return nil, err
 			}
+			if p.BeforeItems != nil {
+				if remote.Messages != nil {
+					// An older machine only understands BeforeID. If messages
+					// arrived, walk back to the original end of the window.
+					for end := p.BeforeItems.ThroughID; end != "" && len(remote.Messages) > 0; {
+						i := slices.IndexFunc(remote.Messages, func(m protocol.Message) bool { return m.ID == end })
+						if i == len(remote.Messages)-1 || i < 0 && !remote.HasMore {
+							break
+						}
+						before := remote.Messages[i+1].ID // first message if the entire page is newer
+						if before == remoteParams.BeforeID || before == "" {
+							break
+						}
+						remoteParams.BeforeID = before
+						remote = protocol.MessageListResult{}
+						if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
+							return nil, err
+						}
+					}
+					err = s.store.PagePeerItems(ctx, &remote, p)
+				}
+				return remote, err
+			}
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
+			}
+			// The replica must remain complete for older apps. Only its
+			// background sync writes it when a reply has gaps.
+			if len(remote.Earlier) > 0 {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+				return remote, nil
 			}
 			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
 				// It would leave a gap in the copy more often than a whole page.
@@ -2665,7 +2716,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
-			return remote, nil
+			if p.PageTurnItems {
+				err = s.store.PagePeerItems(ctx, &remote, p)
+			}
+			return remote, err
 		}
 		res, err := s.store.ListMessages(ctx, p)
 		if err != nil {
@@ -2865,6 +2919,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		s.engine.WithPlanAccess(reqs...)
 		var failed []string
 		if p.ThreadID == "" && s.hosts != nil {
 			hosts, _ := s.hosts.ListHosts(ctx, protocol.HostListParams{})
@@ -2893,7 +2948,11 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestGet, p)
 		}
-		return s.store.GetRuntimeRequest(ctx, p.ID)
+		card, err := s.store.GetRuntimeRequest(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.engine.WithPlanAccess(card)[0], nil
 
 	case protocol.MethodRequestCreate:
 		p, err := decodeParams[protocol.RequestCreateParams](req.Params)

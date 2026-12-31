@@ -51,6 +51,11 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		if state == sandbox.StateDeleted || state != h.Sandbox.SandboxState {
 			return
 		}
+		if listed != nil && !h.Sandbox.Managed && listed.Labels[sandbox.LabelManaged] == "true" {
+			if err := s.store.ManageSandbox(ctx, h.ID); err != nil {
+				slog.Warn("remember sandbox label", "host", h.ID, "err", err)
+			}
+		}
 		if listed != nil && listed.State == state {
 			// Refresh mutable provider details even when there was no state
 			// change. Preserve the endpoint, routing and last wake error.
@@ -136,7 +141,22 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 	return got, err
 }
 
-// eachRunningSandbox calls do for all sandboxes that run at once, and waits.
+// noteSandboxUse adopts a sandbox only after an explicit action succeeded.
+// Discovery, saving history and waking a peer are not themselves user actions.
+// A failure here must not make a caller repeat a successful remote action.
+func (s *Server) noteSandboxUse(ctx context.Context, hostID string) {
+	if err := s.store.ManageSandbox(context.WithoutCancel(ctx), hostID); err != nil {
+		slog.Warn("remember sandbox use", "host", hostID, "err", err)
+	}
+}
+
+// managedSandbox is the boundary for automatic work. Listing the provider's
+// machines makes them available for explicit actions, not for background use.
+func managedSandbox(h protocol.Host) bool {
+	return !h.IsLocal && h.Enabled && h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Managed
+}
+
+// eachRunningSandbox calls do for all running managed sandboxes at once, and waits.
 func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host)) {
 	if s.hosts == nil || s.sandboxes == nil || s.store == nil {
 		return
@@ -148,7 +168,7 @@ func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, h := range all {
-		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped {
+		if !managedSandbox(h) || h.Status == protocol.HostStatusStopped {
 			continue
 		}
 		if state := h.Sandbox.SandboxState; state != sandbox.StateRunning && state != "" {
@@ -392,20 +412,21 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 // enterHost is asked before work goes to a machine. If an older novad was left alone
 // there, as it worked, and is done, this replaces it first, so that no new work starts
 // on it. A message has seen to that when it comes here.
-func (s *Server) enterHost(ctx context.Context, hostID, method string) error {
-	if err := s.enterSandbox(ctx, hostID, method); err != nil || !hosts.MayWake(ctx, hostID) || s.cfg.SkipSandboxBootstrap {
-		return err
+func (s *Server) enterHost(ctx context.Context, hostID, method string) (func(), error) {
+	leave, err := s.enterSandbox(ctx, hostID, method)
+	if err != nil || !hosts.MayWake(ctx, hostID) || s.cfg.SkipSandboxBootstrap {
+		return leave, err
 	}
 	if strings.HasPrefix(method, "terminal.") && method != protocol.MethodTerminalCreate {
-		return nil // A terminal that is open is work itself, and each key comes here.
+		return leave, nil // A terminal that is open is work itself, and each key comes here.
 	}
 	h, err := s.store.GetHost(ctx, strings.TrimSpace(hostID))
 	if err != nil || !h.Enabled || h.Sandbox == nil || !h.Sandbox.SetupFailed || h.Sandbox.SandboxState != sandbox.StateRunning ||
 		h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusStopped {
-		return nil // The call itself wakes it, or says what is wrong.
+		return leave, nil // The call itself wakes it, or says what is wrong.
 	}
 	_, err = s.connectAwake(ctx, h.ID, true)
-	return err
+	return leave, err
 }
 
 // prepareHost is one attempt to have a machine ready. It decides once whether that

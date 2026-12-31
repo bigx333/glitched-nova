@@ -147,6 +147,12 @@ func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, th *pro
 
 // watchSendWait takes a message back once the user edits it.
 func (s *Shell) watchSendWait() {
+	// A new composition is already an edit, before it reaches the draft.
+	ui.Watch(s.composerText.Composing, func(composing, _ bool) {
+		if composing {
+			s.cancelSendWait(s.DraftChat)
+		}
+	})
 	ui.Watch(s.draftTextSig.Get, func(text, _ string) {
 		if w := s.sendWaits[s.DraftChat]; w != nil && text != w.text {
 			s.cancelSendWait(s.DraftChat)

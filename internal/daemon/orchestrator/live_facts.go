@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -19,10 +20,18 @@ func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	th.Retry = as.retry
+	_, canStop := as.session.(provider.BackgroundStopper)
 	for _, w := range as.work {
-		if as.mayHold(w) {
-			th.Background = append(th.Background, protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started})
+		// A stop ends the wait. Keep live controls until the agent
+		// confirms the end, including for work that never held a run.
+		if !as.mayHold(w) && (!canStop || w.StopID == "") {
+			continue
 		}
+		task := protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started}
+		if canStop {
+			task.StopID = w.StopID
+		}
+		th.Background = append(th.Background, task)
 	}
 }
 

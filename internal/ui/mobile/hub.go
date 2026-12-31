@@ -80,6 +80,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.contextSheet.Set(false)
+	s.planAccess.open.Set(false)
 	s.contents.open.Set(false)
 	s.workSheet.Set(false)
 	s.gitLookup.forget() // The answer is of this hub.
@@ -174,6 +175,7 @@ type hubForms struct {
 	picksBeforeAdding          *draftPicks
 	folderOf                   protocol.Project // see changeFolder
 	pathBeforeChanging         string           // typed to add a project
+	projectSheetHost           *string          // host browsed in the picker, including "" for this hub
 	projectSheetSession        int              // counts the times the sheet was opened, closed or left
 	projectAdding              string           // the project that ProjectActionBusy adds
 	projectAddingAt            projectPlace     // where that was asked for

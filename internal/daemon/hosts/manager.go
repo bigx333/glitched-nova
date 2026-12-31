@@ -113,8 +113,9 @@ type Config struct {
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
-	// EnterHost is asked before anything but a passive call goes to a host.
-	EnterHost func(ctx context.Context, hostID, method string) error
+	// EnterHost admits non-passive calls. Call leave even on a failed
+	// connection, and only after a sent call has returned.
+	EnterHost func(ctx context.Context, hostID, method string) (leave func(), err error)
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
@@ -842,7 +843,7 @@ type sandboxWakePolicy uint8
 
 const (
 	wakeAllSandboxes sandboxWakePolicy = iota
-	wakeNonBoatSandboxes
+	wakeManagedNonBoatSandboxes
 	wakeNoSandboxes
 )
 
@@ -932,7 +933,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
 		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
 	}
-	if wakePolicy == wakeNoSandboxes && isStoppedSandbox(host) {
+	if wakePolicy == wakeNoSandboxes && isStoppedSandbox(host) || wakePolicy == wakeManagedNonBoatSandboxes && PassiveReadAsleep(host) {
 		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "sandbox host is stopped", true)
 	}
 	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
@@ -1907,7 +1908,7 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 const MethodCrewCollect = "crew.collect"
 
 // IsPassiveRemoteMethod reports whether a background refresh should neither
-// wake a sleeping Boat machine nor extend the sandbox idle deadline.
+// wake a sleeping Boat or unmanaged machine nor extend the sandbox idle deadline.
 func IsPassiveRemoteMethod(method string) bool {
 	method = strings.TrimSpace(method)
 	if method == "" {
@@ -1994,6 +1995,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 // ProxyCommand is ProxyRPC for a request with a command ID. Its error is
 // ErrNotSent if the request never got as far as the connection.
 func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
+	if !IsPassiveRemoteMethod(method) && m.cfg.EnterHost != nil {
+		leave, err := m.cfg.EnterHost(ctx, hostID, method)
+		if leave != nil {
+			defer leave()
+		}
+		if err != nil {
+			return nil, client.NotSent(err)
+		}
+	}
 	cli, params, release, err := m.prepareCall(ctx, hostID, method, params)
 	if release != nil {
 		defer release()
@@ -2022,14 +2032,9 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 // then makes the parameters. The caller calls release, if any, when it is done.
 func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params any) (cli *client.Client, _ any, release func(), err error) {
 	passive := IsPassiveRemoteMethod(method)
-	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
-			return nil, nil, nil, err
-		}
-	}
 	wakePolicy := wakeAllSandboxes
 	if passive {
-		wakePolicy = wakeNonBoatSandboxes
+		wakePolicy = wakeManagedNonBoatSandboxes
 	}
 	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
 	if err != nil {
@@ -2055,9 +2060,13 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
 	wakePolicy := wakeAllSandboxes
 	if IsPassiveRemoteMethod(method) {
-		wakePolicy = wakeNonBoatSandboxes
+		wakePolicy = wakeManagedNonBoatSandboxes
 	} else if m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+		leave, err := m.cfg.EnterHost(ctx, hostID, method)
+		if leave != nil {
+			defer leave()
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -2742,6 +2751,12 @@ func BoatNeedsWake(h protocol.Host) bool {
 	sb := h.Sandbox
 	return sb != nil && sb.ProviderID == protocol.SandboxProviderBoat &&
 		(isStoppedSandbox(h) || sb.NeedsBootstrap || sb.SandboxState == "stopping" || sb.SandboxState == "starting")
+}
+
+// PassiveReadAsleep keeps refreshes from starting an unmanaged sandbox.
+// A managed non-Boat sandbox can still wake for a read as before.
+func PassiveReadAsleep(h protocol.Host) bool {
+	return BoatNeedsWake(h) || isStoppedSandbox(h) && (h.Sandbox == nil || !h.Sandbox.Managed)
 }
 
 // NeedsWake reports whether a machine has to be woken or set up again before it

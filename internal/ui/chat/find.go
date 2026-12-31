@@ -242,6 +242,8 @@ func (f *Find) Status() string {
 		return strconv.Itoa(m.total) + " matches"
 	case f.Loading():
 		return ""
+	case len(f.st.EarlierSteps[f.Thread]) > 0:
+		return "No matches in loaded steps"
 	}
 	return "No matches"
 }
@@ -252,6 +254,9 @@ func (f *Find) Note() string {
 		return "Searching earlier messages…"
 	}
 	if f.searches() {
+		if f.failed.Get() == "" && len(f.st.EarlierSteps[f.Thread]) > 0 {
+			return "Only loaded steps were searched."
+		}
 		return f.failed.Get()
 	}
 	return ""

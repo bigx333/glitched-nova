@@ -32,12 +32,14 @@ const (
 // the desktop shows too, or a call of an open group. Every call has a row of
 // its own, so that the list holds the place of the one being read.
 type chatRow struct {
-	msgKey string
-	entry  timeline.Entry
-	call   toolCall
+	msgKey  string
+	entry   timeline.Entry
+	call    toolCall
+	earlier *protocol.EarlierItems
 }
 
 type chatRows struct {
+	all   []timeline.Entry // including closed turns, for Find
 	keys  []string
 	byKey map[string]chatRow
 }
@@ -76,7 +78,8 @@ func buildChatRows(st *state.AppState, opened map[string]bool, folds *chat.Folds
 	th, _ := chatThread(st, threadID)
 	msgs := st.MessagesFor(threadID)
 	var left []protocol.TurnItem // the calls of an open group just before, which show as visuals now
-	for _, e := range folds.Shown(timeline.Rows(st, threadID, th)) {
+	rows.all = timeline.Rows(st, threadID, th)
+	for _, e := range folds.Shown(rows.all) {
 		switch e.Kind {
 		case timeline.KindActivityCluster:
 			if len(left) > 0 || clusterOpen(opened, e.Items) {
@@ -128,8 +131,11 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 	for _, k := range r.keys {
 		row := r.byKey[k]
 		out.add(k, row)
-		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) {
+		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) && !opened[k] {
 			continue
+		}
+		for _, gap := range row.entry.Earlier {
+			out.add("load-"+gap.FirstID, chatRow{earlier: &gap})
 		}
 		items := toolview.MergeTodos(row.entry.Items)
 		for i, it := range items {
@@ -182,7 +188,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	folds := s.folds(threadID)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
+		_ = st.TrackThreadRows(threadID)
 		return buildChatRows(st, s.ExpandedItems, folds, threadID)
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
@@ -192,7 +198,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
 
-	renderChatFind(st, s, threadID, shown.Get)
+	renderChatFind(st, s, threadID, shown.Get, func() []timeline.Entry { return built.Get().all })
 	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
 	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 		Children(func() { renderChatRows(st, s, threadID, rows, keys, shown.Get, shown.Set) })
@@ -225,6 +231,10 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			s.find.Place = place
 			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
+				if row.earlier != nil {
+					chat.EarlierItemsButton(st, threadID, row.earlier.FirstID, HitMin, func(ui.Element) { s.holdChat() })
+					return
+				}
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
 					ui.Dynamic(func() { renderToolCall(st, s, theme.Current(), threadID, k, call.Get()) })
@@ -274,7 +284,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 					}
 					entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
 					if row.entry.Kind == timeline.KindActivityCluster {
-						renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
+						renderActivityCluster(s, k, entry)
 						return
 					}
 					if row.entry.Kind == timeline.KindTurn {
@@ -351,7 +361,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-						_ = st.TrackThreadMessages(threadID)
+						_ = st.TrackThreadRows(threadID)
 						return s.history(st, threadID).Loading()
 					}, func() {
 						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
@@ -532,12 +542,12 @@ func cardSlice(el ui.Element, top, bottom func() bool) ui.Element {
 
 // renderActivityCluster is a run of tool calls: one line, which a tap opens to
 // a row for each call.
-func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnItem) {
+func renderActivityCluster(s *Shell, key string, entry func() timeline.Entry) {
 	isOpen := func() bool {
 		_ = s.track()
-		return clusterOpen(s.ExpandedItems, itemsFn())
+		return clusterOpen(s.ExpandedItems, entry().Items) || s.ExpandedItems[key]
 	}
-	statsFn := ui.NewMemo(func() timeline.ClusterStats { return timeline.Stats(itemsFn()) }).Get
+	statsFn := ui.NewMemo(func() timeline.ClusterStats { e := entry(); return timeline.Stats(e.Items, e.Earlier...) }).Get
 
 	card := ui.Column().Key("m-" + key)
 	cardSlice(card, func() bool { return true }, func() bool { return !isOpen() }).Children(func() {
@@ -549,8 +559,12 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				s.holdChat()
-				items := itemsFn()
-				setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
+				items := entry().Items
+				if len(items) == 0 {
+					s.ExpandedItems[key] = !s.ExpandedItems[key]
+				} else {
+					setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
+				}
 				s.touch()
 			})
 		PressFill(head, theme.Palette{}).Children(func() {

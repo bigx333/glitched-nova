@@ -292,10 +292,14 @@ func (h *Hub) acquire(key string, cancel context.CancelFunc) *upstreamCall {
 	return up
 }
 
-func (h *Hub) inFlightFor(accountID string) int {
+func (h *Hub) accountActivity(accountID string) (int, *protocol.PoolUsageFailure) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.inFlight[accountID]
+	var failure *protocol.PoolUsageFailure
+	if p := h.usageProblems[accountID]; p.text != "" {
+		failure = &protocol.PoolUsageFailure{Reason: p.text, Since: p.since}
+	}
+	return h.inFlight[accountID], failure
 }
 
 func (h *Hub) inFlightTotal() int {
@@ -321,14 +325,28 @@ func (h *Hub) quota(ctx context.Context, id string) protocol.PoolQuota {
 func (h *Hub) updateQuota(ctx context.Context, id string, fn func(protocol.PoolQuota) protocol.PoolQuota) protocol.PoolQuota {
 	ctx = context.WithoutCancel(ctx)
 	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
 	if _, err := h.store.GetPoolAccount(ctx, id); err != nil {
+		h.quotaMu.Unlock()
 		return protocol.PoolQuota{AccountID: id, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
 	}
 	next := fn(h.quota(ctx, id))
 	next.AccountID = id
-	_ = h.store.UpsertPoolQuota(ctx, next)
+	recovered := false
+	if err := h.store.UpsertPoolQuota(ctx, next); err == nil && next.ObservedAt != nil {
+		// Fresh usage from response headers ends a failed refresh streak too.
+		// Keep any backoff for the usage endpoint.
+		h.mu.Lock()
+		if p := h.usageProblems[id]; p.text != "" && *next.ObservedAt > p.since {
+			h.usageProblems[id] = usageProblem{retryAt: p.retryAt}
+			recovered = true
+		}
+		h.mu.Unlock()
+	}
+	h.quotaMu.Unlock()
 	h.onUsage()
+	if recovered {
+		h.onChange()
+	}
 	return next
 }
 

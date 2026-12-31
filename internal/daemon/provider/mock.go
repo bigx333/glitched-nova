@@ -333,6 +333,8 @@ type MockSession struct {
 	eventsClosed bool
 	events       chan AgentEvent
 	done         chan struct{}
+	refuse       error
+	planProblems map[protocol.PermissionMode]string
 }
 
 func (s *MockSession) Events() <-chan AgentEvent {
@@ -846,6 +848,10 @@ func (s *MockSession) RespondRequest(ctx context.Context, reqID string, resoluti
 		return err
 	}
 	s.mu.Lock()
+	if err := s.refuse; err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	ch, ok := s.pendingReqs[reqID]
 	if ok {
 		delete(s.pendingReqs, reqID)
@@ -894,6 +900,27 @@ func (a *MockAdapter) CompactSupport() CompactSupport { return CompactSupport{In
 
 // Emit has the session report ev by itself, outside a turn.
 func (s *MockSession) Emit(ev AgentEvent) { s.emit(ev) }
+
+// RefuseAnswers has every answer to a request fail with err.
+func (s *MockSession) RefuseAnswers(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuse = err
+}
+
+// SetPlanAccessProblem scripts what PlanAccessProblem says about access.
+func (s *MockSession) SetPlanAccessProblem(access protocol.PermissionMode, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planProblems = map[protocol.PermissionMode]string{access: why}
+}
+
+// PlanAccessProblem implements PlanAccessSession.
+func (s *MockSession) PlanAccessProblem(access protocol.PermissionMode) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planProblems[access]
+}
 
 // SetRest scripts what the session says about being ended.
 func (s *MockSession) SetRest(r Resting) {

@@ -63,6 +63,7 @@ const (
 	MethodThreadCreateSide      = "thread.createSide"
 	MethodThreadChildren        = "thread.children"
 	MethodThreadStop            = "thread.stop"
+	MethodThreadStopBackground  = "thread.stopBackground"
 	MethodThreadCompact         = "thread.compact"
 	MethodThreadAtLimitReset    = "thread.atLimitReset"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
@@ -498,8 +499,9 @@ type OKResult struct {
 }
 
 // ThreadDeleteParams deletes a thread. When that would also destroy the
-// sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
-// DeleteSandbox is set. RemoveSandboxes has the IDs of those that Nova may only
+// sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm until
+// Agreed covers it. The older DeleteSandbox flag can only confirm stopping no
+// chats. RemoveSandboxes has the IDs of those that Nova may only
 // remove from its own list (SandboxDeletePreview.OnlyRemove). DeleteSandbox
 // doesn't count for them.
 type ThreadDeleteParams struct {
@@ -885,6 +887,13 @@ type ThreadStopParams struct {
 	Teardown bool   `json:"teardown,omitempty"` // false = TurnControl.StopTurn, true = full runtime kill
 }
 
+// ThreadStopBackgroundParams never go to thread.stop: an old daemon
+// would ignore the task and interrupt the entire thread.
+type ThreadStopBackgroundParams struct {
+	ThreadID string `json:"threadId"`
+	StopID   string `json:"stopId"`
+}
+
 // ThreadAtLimitResetParams choose whether a run that ended at a usage limit goes on
 // by itself when that resets. See Thread.LastRunLimit.
 type ThreadAtLimitResetParams struct {
@@ -1090,6 +1099,16 @@ type MessageListParams struct {
 	// ItemsByPage has each page bring only its own turn items. A client that
 	// doesn't ask for it expects those of the whole thread with every page.
 	ItemsByPage bool `json:"itemsByPage,omitempty"`
+	// PageTurnItems opts into summaries of older calls within a message page.
+	// BeforeItems asks for the preceding steps of a single run on that page.
+	PageTurnItems bool            `json:"pageTurnItems,omitempty"`
+	BeforeItems   *TurnItemCursor `json:"beforeItems,omitempty"`
+	// A hub paging an older machine's reply may not have the message
+	// named by BeforeID in its replica yet.
+	BeforeRunID string `json:"beforeRunId,omitempty"`
+	// When scrolling across a run with a prefix still unopened, extend
+	// that prefix instead of leaving a second hole between loaded calls.
+	ExtendSteps *EarlierItems `json:"extendSteps,omitempty"`
 	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
 	AllTurnItems bool `json:"-"`
 }
@@ -1097,6 +1116,7 @@ type MessageListParams struct {
 type MessageListResult struct {
 	Messages  []Message        `json:"messages"`
 	TurnItems []TurnItem       `json:"turnItems,omitempty"`
+	Earlier   []EarlierItems   `json:"earlier,omitempty"`
 	Requests  []RuntimeRequest `json:"requests,omitempty"`
 	Queue     []QueuedMessage  `json:"queue,omitempty"`
 	// ReplyActions holds every reply action of the thread, including ones
@@ -2351,11 +2371,12 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
-	// Confirm goes with DeleteSandbox; see SandboxDeleteParams. So does
+	// Agreed and Confirm go with DeleteSandbox; see SandboxDeleteParams. So does
 	// AllowHistoryLoss, which is also needed to remove a sandbox without deleting
 	// it while the hub has copies of its chats.
-	Confirm          bool `json:"confirm,omitempty"`
-	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	Agreed           string `json:"agreed,omitempty"`
+	Confirm          bool   `json:"confirm,omitempty"`
+	AllowHistoryLoss bool   `json:"allowHistoryLoss,omitempty"`
 	// KeepChats removes a sandbox that its provider only shows to another login
 	// from Nova alone. Nothing is deleted at the provider.
 	KeepChats bool `json:"keepChats,omitempty"`
@@ -2495,11 +2516,13 @@ type SandboxActionParams struct {
 
 // SandboxDeleteParams deletes a sandbox. The hub first copies the newest
 // messages from it. It refuses with SandboxDeleteNeedsConfirm, which names what
-// is lost, unless Confirm is set, and AllowHistoryLoss if the copy fell short.
+// is lost, unless Agreed is the preview's AgreeID. The older Confirm and
+// AllowHistoryLoss can only confirm a deletion that stops no chats.
 type SandboxDeleteParams struct {
 	ProviderID       SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID        string            `json:"sandboxId,omitempty"`
 	HostID           string            `json:"hostId,omitempty"`
+	Agreed           string            `json:"agreed,omitempty"`
 	Confirm          bool              `json:"confirm,omitempty"`
 	AllowHistoryLoss bool              `json:"allowHistoryLoss,omitempty"`
 }

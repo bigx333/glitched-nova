@@ -59,18 +59,33 @@ func (s *AppState) ensureWindWakeSig() *ui.Signal[uint64] {
 	return sig
 }
 
-func (s *AppState) ensureThreadMsgSig(threadID string) *ui.Signal[uint64] {
+type threadSignals struct {
+	messages, rows *ui.Signal[uint64]
+	split          replySplit
+}
+
+func (s *AppState) ensureThreadSignals(threadID string) *threadSignals {
 	s.sigMu.Lock()
 	if s.threadMsgSigs == nil {
-		s.threadMsgSigs = make(map[string]*ui.Signal[uint64])
+		s.threadMsgSigs = make(map[string]*threadSignals)
 	}
 	sig := s.threadMsgSigs[threadID]
 	if sig == nil {
-		sig = ui.NewSignal(uint64(0))
+		sig = &threadSignals{messages: ui.NewSignal(uint64(0)), rows: ui.NewSignal(uint64(0))}
 		s.threadMsgSigs[threadID] = sig
 	}
 	s.sigMu.Unlock()
 	return sig
+}
+
+// TrackThreadRows follows the same changes as TrackThreadMessages except
+// more text in an existing part of a streaming reply. Use it to build the
+// list, and TrackThreadMessages to read the text of a row.
+func (s *AppState) TrackThreadRows(threadID string) uint64 {
+	if s == nil || threadID == "" {
+		return s.Track(DomainMessages)
+	}
+	return s.ensureThreadSignals(threadID).rows.Get()
 }
 
 // TrackThreadMessages subscribes the active MyGo reactive scope to message,
@@ -84,12 +99,16 @@ func (s *AppState) TrackThreadMessages(threadID string) uint64 {
 	if threadID == "" {
 		return s.Track(DomainMessages)
 	}
-	return s.ensureThreadMsgSig(threadID).Get()
+	return s.ensureThreadSignals(threadID).messages.Get()
 }
 
 // TouchThreadMessages bumps subscribers watching threadID's messages (plus any
 // TrackAll listeners) without waking views of unrelated threads.
 func (s *AppState) TouchThreadMessages(threadID string) {
+	s.touchThreadMessages(threadID, true)
+}
+
+func (s *AppState) touchThreadMessages(threadID string, rows bool) {
 	if s == nil {
 		return
 	}
@@ -103,7 +122,10 @@ func (s *AppState) TouchThreadMessages(threadID string) {
 	s.sigMu.Unlock()
 
 	if sig != nil {
-		sig.Set(sig.Peek() + 1)
+		if rows {
+			sig.rows.Set(sig.rows.Peek() + 1)
+		}
+		sig.messages.Set(sig.messages.Peek() + 1)
 	}
 	if rev != nil {
 		rev.Set(rev.Peek() + 1)
@@ -169,9 +191,9 @@ func (s *AppState) Touch(domains ...Domain) {
 	}
 	var threadSigs []*ui.Signal[uint64]
 	if touchAllThreadMsgs && len(s.threadMsgSigs) > 0 {
-		threadSigs = make([]*ui.Signal[uint64], 0, len(s.threadMsgSigs))
+		threadSigs = make([]*ui.Signal[uint64], 0, 2*len(s.threadMsgSigs))
 		for _, sig := range s.threadMsgSigs {
-			threadSigs = append(threadSigs, sig)
+			threadSigs = append(threadSigs, sig.rows, sig.messages)
 		}
 	}
 	s.sigMu.Unlock()
@@ -198,9 +220,9 @@ func (s *AppState) Notify() {
 	sigs := s.domainSigs
 	var threadSigs []*ui.Signal[uint64]
 	if len(s.threadMsgSigs) > 0 {
-		threadSigs = make([]*ui.Signal[uint64], 0, len(s.threadMsgSigs))
+		threadSigs = make([]*ui.Signal[uint64], 0, 2*len(s.threadMsgSigs))
 		for _, sig := range s.threadMsgSigs {
-			threadSigs = append(threadSigs, sig)
+			threadSigs = append(threadSigs, sig.rows, sig.messages)
 		}
 	}
 	s.sigMu.Unlock()

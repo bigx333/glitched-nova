@@ -934,6 +934,9 @@ func (s *Server) Start(ctx context.Context) error {
 			slog.Warn("hold the queued messages", "error", err)
 		}
 	}
+	if err := s.store.RestoreSandboxManagement(ctx, sandbox.LabelManaged); err != nil {
+		slog.Warn("restore sandbox management", "error", err)
+	}
 	if err := s.store.SettleCrewLinks(ctx); err != nil {
 		if s.lock != nil {
 			_ = s.lock.Unlock()
@@ -1443,7 +1446,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess, protocol.CapabilitySandboxDefaultSizes}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess, protocol.CapabilitySandboxDefaultSizes, protocol.CapabilityPlanAccess}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}

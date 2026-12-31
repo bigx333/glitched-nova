@@ -142,6 +142,8 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 	refuse(errors.New("no"))
 	settle()
 	hub.answer = nil
+	write("First")
+	tt.Compose("!", 1)
 	click("Send edited message", 0)
 	shows("after the hub took it", "My own", false)
 	if len(hub.texts) != 2 || st.ActiveMessages[tid][0].Text != "First!" {

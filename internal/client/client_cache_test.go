@@ -335,3 +335,167 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedEarlierSteps(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), ClientCacheFileName)
+	c, err := OpenClientCache(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Close() }()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true}
+	call := func(id string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, ThreadID: "t", RunID: "r", MessageID: "m", Phase: protocol.TurnPhaseDone, Title: "real " + id}
+	}
+	a, b, d := call("a"), call("b"), call("d")
+	var gap, smaller protocol.EarlierItems
+	gap.Add(a)
+	gap.Add(b)
+	gap.BeforeItemID = d.ID
+	smaller.Add(a)
+	smaller.BeforeItemID = b.ID
+	latest := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", RunID: "r", Text: "hello"}}, HighSeq: 27, ActiveRunID: "r", TurnItems: []protocol.TurnItem{d}, Earlier: []protocol.EarlierItems{gap}}
+	save := func(cur *protocol.TurnItemCursor, r protocol.MessageListResult) {
+		t.Helper()
+		params := p
+		params.BeforeItems = cur
+		if err := c.SaveThreadHistory(ctx, "hub", params, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(n, missing int) {
+		t.Helper()
+		page, ok := c.LoadThreadHistory(ctx, "hub", p)
+		if !ok || len(page.TurnItems) != n || len(page.Earlier) != missing || len(page.Messages) != 1 || page.Messages[0].Text != "hello" || page.HighSeq != 27 || page.ActiveRunID != "r" {
+			t.Fatalf("bad copy %+v", page)
+		}
+		for _, it := range page.TurnItems {
+			if it.Title != "real "+it.ID {
+				t.Fatalf("lost row %+v", it)
+			}
+		}
+	}
+	save(nil, latest)
+	check(1, 1)
+	save(&gap.TurnItemCursor, protocol.MessageListResult{TurnItems: []protocol.TurnItem{b}, Earlier: []protocol.EarlierItems{smaller}})
+	save(nil, latest)
+	check(2, 1)
+	save(&smaller.TurnItemCursor, protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
+	latest.Earlier[0].Failed++
+	failed := d
+	failed.Phase, failed.UpdatedAt = protocol.TurnPhaseFailed, time.Unix(2, 0)
+	update := latest
+	update.TurnItems = []protocol.TurnItem{failed}
+	save(nil, update)
+	d.Phase, d.UpdatedAt = protocol.TurnPhaseRunning, time.Unix(1, 0)
+	latest.TurnItems = []protocol.TurnItem{d}
+	save(nil, latest)
+	c.Close()
+	c, err = OpenClientCache(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(3, 0)
+	if got, _ := c.LoadThreadHistory(ctx, "hub", p); got.TurnItems[2].Phase != protocol.TurnPhaseFailed {
+		t.Fatal("a late partial page overwrote the cached failure")
+	}
+	// A complete replacement can still remove the deleted steps.
+	update.Earlier = nil
+	save(nil, update)
+	check(1, 0)
+}
+
+func TestCachedRunUsesOldestLoadedBoundary(t *testing.T) {
+	ctx := t.Context()
+	c, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true, Limit: 1}
+	a := protocol.TurnItem{ID: "a", RunID: "r", Phase: protocol.TurnPhaseFailed}
+	b := protocol.TurnItem{ID: "b", RunID: "r"}
+	d := protocol.TurnItem{ID: "d", MessageID: "m2", RunID: "r"}
+	var large, small protocol.EarlierItems
+	large.Add(a)
+	large.Add(b)
+	large.BeforeItemID = d.ID
+	small.Add(a)
+	small.BeforeID, small.BeforeItemID = "m2", b.ID
+	newer := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m2", RunID: "r", CreatedAt: time.Unix(2, 0)}},
+		TurnItems: []protocol.TurnItem{d}, Earlier: []protocol.EarlierItems{large}, HasMore: true}
+	older := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r", CreatedAt: time.Unix(1, 0)}},
+		TurnItems: []protocol.TurnItem{b}, Earlier: []protocol.EarlierItems{small}}
+	// The two message pages both carry a count for the unlinked failure.
+	save := func(page protocol.MessageListResult) {
+		t.Helper()
+		if err := c.SaveThreadHistory(ctx, "hub", p, page); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(newer)
+	p.BeforeID = "m2"
+	save(older)
+	p.BeforeID = ""
+	save(newer)
+	p.Limit = 2
+	got, ok := c.LoadThreadHistory(ctx, "hub", p)
+	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 || got.Earlier[0] != small {
+		t.Fatalf("expected one failure before b: %+v", got)
+	}
+	p.BeforeItems = &small.TurnItemCursor
+	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
+	p.BeforeItems = nil
+	if got, _ := c.LoadThreadHistory(ctx, "hub", p); len(got.TurnItems) != 3 || len(got.Earlier) != 0 {
+		t.Fatalf("a stale count survived loading the first call: %+v", got)
+	}
+}
+
+func TestCacheJoinsLatePageAtCurrentStep(t *testing.T) {
+	ctx := t.Context()
+	c, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true, Limit: 1}
+	save := func(page protocol.MessageListResult) {
+		t.Helper()
+		if err := c.SaveThreadHistory(ctx, "hub", p, page); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := protocol.TurnItem{ID: "b", RunID: "r", MessageID: "m2"}
+	opened := protocol.TurnItem{ID: "c", RunID: "r", MessageID: "m2", Phase: protocol.TurnPhaseFailed}
+	last := protocol.TurnItem{ID: "d", RunID: "r", MessageID: "m2"}
+	var start, current, older protocol.EarlierItems
+	start.Add(b)
+	start.Add(opened)
+	start.Limit, start.BeforeItemID, start.ThroughID = 1, last.ID, "m2"
+	m2 := protocol.Message{ID: "m2", RunID: "r", CreatedAt: time.Unix(2, 0)}
+	save(protocol.MessageListResult{Messages: []protocol.Message{m2},
+		TurnItems: []protocol.TurnItem{last}, Earlier: []protocol.EarlierItems{start}, HasMore: true})
+	// The item-only reply is saved before the older message page.
+	current.Add(b)
+	current.Limit, current.BeforeItemID, current.ThroughID = 1, opened.ID, "m2"
+	p.BeforeItems = &start.TurnItemCursor
+	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{opened}, Earlier: []protocol.EarlierItems{current}})
+	// A refresh appends m3 while the older page is in flight.
+	p.BeforeItems, p.Limit = nil, 2
+	save(protocol.MessageListResult{Messages: []protocol.Message{m2, {ID: "m3", RunID: "next", CreatedAt: time.Unix(3, 0)}},
+		TurnItems: []protocol.TurnItem{opened, last}, Earlier: []protocol.EarlierItems{current}, HasMore: true})
+	p.BeforeID, p.Limit, p.ExtendSteps = "m2", 1, &start
+	older.Add(protocol.TurnItem{ID: "a", RunID: "r", MessageID: "m1"})
+	older.BeforeID, older.Limit, older.NewerMessages = "m2", 1, 1
+	save(protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r", CreatedAt: time.Unix(1, 0)}},
+		Earlier: []protocol.EarlierItems{older}})
+	p.BeforeID, p.Limit, p.ExtendSteps = "", 3, nil
+	got, ok := c.LoadThreadHistory(ctx, "hub", p)
+	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 {
+		t.Fatalf("incomplete saved history: %+v", got)
+	}
+	if g := got.Earlier[0]; g.ThroughID != "m2" || g.Limit != 2 || g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
+		t.Fatalf("stale saved extension: %+v", g)
+	}
+}
