@@ -1042,7 +1042,7 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 
 		box.Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
-				theme.Icon("tray.full", 12, ui.Untrack(pFn).TextMuted)
+				theme.Icon("tray.full", 12, theme.Roles.TextMuted)
 				theme.SmallStrong.Apply(ui.Text(func() string {
 					title, _ := title(queuedItems())
 					return title
@@ -1526,7 +1526,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								).
 								Children(func() {
 									name := func() {
-										theme.Icon("doc.text", 12, ui.Untrack(pFn).TextMuted)
+										theme.Icon("doc.text", 12, theme.Roles.TextMuted)
 										theme.SmallStrong.Apply(ui.Text(a.Filename)).
 											Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.SingleLine(true))
 									}
@@ -1558,7 +1558,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 										})
 									})
 									rm.Children(func() {
-										theme.Icon("xmark", 9, ui.Untrack(pFn).TextMuted)
+										theme.Icon("xmark", 9, theme.Roles.TextMuted)
 									})
 								})
 						})
@@ -2409,8 +2409,7 @@ func renderPromptSuggestionBar(
 				}
 			})
 			acceptBtn.Children(func() {
-				p := ui.Untrack(pFn)
-				theme.Icon("sparkles", 11, p.AccentInk)
+				theme.Icon("sparkles", 11, theme.Roles.AccentInk)
 				theme.SmallStrong.Apply(ui.Text("⇥ Tab")).
 					Style(style.TextColor(func() style.Color { return pFn().AccentInk }), style.SingleLine(true))
 			})
@@ -2443,10 +2442,9 @@ func renderPromptSuggestionBar(
 			})
 			dismissBtn.Children(func() {
 				ui.DynamicOn(dismissHover.Get, func(hovered bool) {
-					p := ui.Untrack(pFn)
-					col := p.TextMuted
+					col := theme.Roles.TextMuted
 					if hovered {
-						col = p.Text
+						col = theme.Roles.Text
 					}
 					theme.Icon("xmark", 10, col)
 				})
@@ -2667,7 +2665,6 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 }
 
 func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
-	p := ui.Untrack(theme.Current)
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
 		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText.Peek())
@@ -2675,7 +2672,7 @@ func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions
 	theme.CardSurface(ui.Row().Key(keyPrefix+"-attach-bar"), theme.Palette{}).
 		Style(style.Width(style.Fill), style.Padding(theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
 		Children(func() {
-			theme.Icon("doc.text", theme.IconControl, p.TextMuted)
+			theme.Icon("doc.text", theme.IconControl, theme.Roles.TextMuted)
 			inp := theme.Field(cs.AttachPathText, theme.FieldSpec{Mono: true}).
 				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
 				OnSubmit(submitAttach)
@@ -3652,7 +3649,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 					}
 				})
 				diffChip.Children(func() {
-					theme.Icon("doc.on.doc", 12, ui.Untrack(pFn).TextMuted)
+					theme.Icon("doc.on.doc", 12, theme.Roles.TextMuted)
 					theme.Tabular(theme.Small.Apply(ui.Text(func() string {
 						return fmt.Sprintf("+%d", snapFn().additions)
 					}))).Style(style.TextColor(func() style.Color { return pFn().DiffAdd }), style.SingleLine(true))

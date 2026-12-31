@@ -226,7 +226,7 @@ func composerCodeLanguageButton(key string, lang func() string, pFn func() theme
 		).
 		Label(func() string { return "Code language: " + label() })
 	return btn.Children(func() {
-		fg := ui.Untrack(pFn).TextMuted
+		fg := theme.Roles.TextMuted
 		theme.Icon("chevron.left.forwardslash.chevron.right", 11, fg)
 		ui.Text(label).Style(theme.SmallStrong.StyleAttr(), style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true), style.MaxWidth(160))
 		theme.Icon("chevron.down", 9, fg)

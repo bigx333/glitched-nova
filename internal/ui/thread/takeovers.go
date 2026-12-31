@@ -351,12 +351,11 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 // renderTakeoverBar renders the minimized stack: one line reading
 // "● Needs you i/N · <title>". Clicking it or Expand restores the card.
 func renderTakeoverBar(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
-	p := ui.Untrack(theme.Current)
 	expand := func() { ts.Minimized.Set(false) }
 
 	bar := ui.Row().Key("takeover-bar-"+threadID).
 		Style(s.Width(s.Fill), s.Height(theme.SizeLarge.Height()+theme.Space4), s.Padding(0, theme.Space6, 0, theme.Space12), s.Align(s.Center), s.Gap(theme.Space6))
-	theme.PopoverSurface(bar, p)
+	theme.PopoverSurface(bar, theme.Palette{})
 
 	bar.Children(func() {
 		title := takeoverBarTitle(req, idx)
@@ -368,11 +367,11 @@ func renderTakeoverBar(st *state.AppState, ts *takeoverUIState, threadID string,
 			Label("Needs you: " + title)
 		body.OnClick(expand)
 		body.Children(func() {
-			theme.Dot(p.Warning)
-			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(s.SingleLine(true), s.NoShrink(true))
-			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).Style(s.SingleLine(true), s.NoShrink(true))
-			theme.Label(theme.Small, "·", p.TextFaint).Style(s.SingleLine(true), s.NoShrink(true))
-			theme.Label(theme.BodyStrong, title, p.Text).
+			theme.Dot(theme.ToneSolid(theme.ToneWarning))
+			theme.Label(theme.SmallStrong, "Needs you", theme.ToneInk(theme.ToneWarning)).Style(s.SingleLine(true), s.NoShrink(true))
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", idx+1, total), theme.Roles.TextFaint)).Style(s.SingleLine(true), s.NoShrink(true))
+			theme.Label(theme.Small, "·", theme.Roles.TextFaint).Style(s.SingleLine(true), s.NoShrink(true))
+			theme.Label(theme.BodyStrong, title, theme.Roles.Text).
 				Style(s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 		})
 		takeoverHeaderButton("takeover-bar-expand-"+threadID, "Expand", "Expand", func(fg func() s.Color) {
@@ -516,7 +515,6 @@ func renderClarifyTakeover(
 	composerFocused func() bool,
 ) {
 	c := ui.Current()
-	p := ui.Untrack(theme.Current)
 	guard := ts.Guard
 	questions := clarifyQuestions(req)
 	stepSig := ts.clarifyStep(req.Key())
@@ -767,9 +765,9 @@ func renderClarifyTakeover(
 				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).
 				Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						theme.Dot(p.Warning)
-						theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(s.SingleLine(true))
-						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).Style(s.SingleLine(true))
+						theme.Dot(theme.ToneSolid(theme.ToneWarning))
+						theme.Label(theme.SmallStrong, "Needs you", theme.ToneInk(theme.ToneWarning)).Style(s.SingleLine(true))
+						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", counterIdx, counterTotal), theme.Roles.TextFaint)).Style(s.SingleLine(true))
 					})
 
 					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2), s.NoShrink(true)).Children(func() {
@@ -791,8 +789,8 @@ func renderClarifyTakeover(
 			takeoverBody(st, threadID, "clarify-scroll-"+req.Key(), 0, func() {
 				// 2. Title and its age.
 				ui.Column().Key("clarify-title-blk-"+req.Key()).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-					theme.Label(theme.Title, cardTitle, p.Text)
-					theme.Label(theme.Small, relTime, p.TextMuted).Style(s.SingleLine(true))
+					theme.Label(theme.Title, cardTitle, theme.Roles.Text)
+					theme.Label(theme.Small, relTime, theme.Roles.TextMuted).Style(s.SingleLine(true))
 				})
 
 				// 3. Context: the description and a distinct question prompt.
@@ -801,13 +799,13 @@ func renderClarifyTakeover(
 				if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
 					ui.Column().Key("clarify-body-"+req.Key()).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
 						if desc != "" && desc != cardTitle {
-							theme.Label(theme.Body, desc, p.TextSecondary)
+							theme.Label(theme.Body, desc, theme.Roles.TextSecondary)
 						}
 						if prompt != "" && prompt != cardTitle && prompt != desc {
-							theme.Label(theme.BodyStrong, prompt, p.Text)
+							theme.Label(theme.BodyStrong, prompt, theme.Roles.Text)
 						}
 						if q.MultiSelect {
-							theme.Label(theme.Small, "Select one or more options", p.TextMuted)
+							theme.Label(theme.Small, "Select one or more options", theme.Roles.TextMuted)
 						}
 					})
 				}
@@ -825,20 +823,20 @@ func renderClarifyTakeover(
 							func() { toggleOption(optID) },
 							func() {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-									theme.Label(theme.BodyStrong, o.Label, p.Text)
+									theme.Label(theme.BodyStrong, o.Label, theme.Roles.Text)
 									if o.Recommended {
-										theme.Label(theme.Small, "· Recommended", p.TextMuted).Style(s.SingleLine(true))
+										theme.Label(theme.Small, "· Recommended", theme.Roles.TextMuted).Style(s.SingleLine(true))
 									}
 								})
 								if o.Description != "" {
-									theme.Label(theme.Small, o.Description, p.TextSecondary)
+									theme.Label(theme.Small, o.Description, theme.Roles.TextSecondary)
 								}
 							})
 					}
 
 					if allowOther {
 						optionRow("clarify-other-opt-"+req.Key()+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
-							theme.Label(theme.BodyStrong, "Other", p.Text)
+							theme.Label(theme.BodyStrong, "Other", theme.Roles.Text)
 						})
 
 						ui.Show(useOtherFn, func() {
@@ -854,7 +852,7 @@ func renderClarifyTakeover(
 										})
 									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
 										Ref(&ts.OtherInput).
-										Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
+										Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted })).
 										Label("Type a custom answer...").
 										OnChange(func() {
 											if !q.MultiSelect && strings.TrimSpace(otherSig.Peek()) != "" {
@@ -862,8 +860,8 @@ func renderClarifyTakeover(
 											}
 										})
 									guard.Keys(inpEl, ui.KeyEnter)
-									theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
-									theme.FieldFrame(inpEl, p, theme.SizeLarge)
+									theme.Body.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
+									theme.FieldFrame(inpEl, theme.Palette{}, theme.SizeLarge)
 								})
 						})
 					}
@@ -904,7 +902,6 @@ func renderClarifyTakeover(
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
-	p := ui.Untrack(theme.Current)
 
 	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
 	allowNow := answer("allow")
@@ -936,10 +933,10 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		}
 		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), noticeHeight, func() {
 			if req.Description != "" {
-				theme.Label(theme.Body, req.Description, p.TextSecondary)
+				theme.Label(theme.Body, req.Description, theme.Roles.TextSecondary)
 			}
 			if req.Reason != "" {
-				theme.Label(theme.Body, state.RequestReason(req), p.Text)
+				theme.Label(theme.Body, state.RequestReason(req), theme.Roles.Text)
 			}
 
 			if len(req.Files) > 0 {
@@ -964,10 +961,10 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					).
 					Children(func() {
 						if req.Command != "" {
-							theme.Label(theme.Mono, "$ "+req.Command, p.Text)
+							theme.Label(theme.Mono, "$ "+req.Command, theme.Roles.Text)
 						}
 						if target != "" {
-							theme.Label(theme.Mono, "Target: "+target, p.TextMuted)
+							theme.Label(theme.Mono, "Target: "+target, theme.Roles.TextMuted)
 						}
 					})
 			}
@@ -1031,7 +1028,6 @@ func takeoverHeader(ts *takeoverUIState, reqID, icon, title string, trailing fun
 // "Save to Thread" and "Save to Project" actions.
 func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
-	p := ui.Untrack(theme.Current)
 
 	guard := ts.Guard
 	crew := req.ThreadID != threadID // the value is for that thread alone
@@ -1059,7 +1055,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		}
 		takeoverBody(st, threadID, "env-scroll-"+req.Key(), noteHeight, func() {
 			if req.Description != "" {
-				theme.Label(theme.Body, req.Description, p.TextSecondary)
+				theme.Label(theme.Body, req.Description, theme.Roles.TextSecondary)
 			}
 
 			for _, field := range req.EnvFields {
@@ -1073,7 +1069,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Required {
 							label += " *"
 						}
-						theme.Label(theme.Mono, label, p.Text).Style(s.NoShrink(true))
+						theme.Label(theme.Mono, label, theme.Roles.Text).Style(s.NoShrink(true))
 						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 							desc := f.Description
 							if f.URL != "" {
@@ -1083,7 +1079,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 								}
 							}
 							if desc != "" {
-								theme.Label(theme.Small, desc, p.TextMuted)
+								theme.Label(theme.Small, desc, theme.Roles.TextMuted)
 							}
 							if f.URL != "" {
 								urlTarget := f.URL
@@ -1093,8 +1089,8 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 									c.OpenURL(urlTarget)
 								})
 								linkBtn.Children(func() {
-									theme.Label(theme.Small, urlTarget, p.TextLink).Style(s.SingleLine(true))
-									theme.Icon("arrow.up.right.square", 10, p.TextLink)
+									theme.Label(theme.Small, urlTarget, theme.Roles.TextLink).Style(s.SingleLine(true))
+									theme.Icon("arrow.up.right.square", 10, theme.Roles.TextLink)
 								})
 							}
 						})
@@ -1105,11 +1101,11 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
-							Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
+						inpEl := inp.Key("env-in-" + req.Key() + "-" + f.Key).
+							Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted }))
 
-						theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
-						theme.FieldFrame(inpEl, p, theme.SizeDefault)
+						theme.Mono.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
+						theme.FieldFrame(inpEl, theme.Palette{}, theme.SizeDefault)
 						if f.Secret {
 							theme.Button("env-rev-"+req.Key()+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
 								Label(func() string {
@@ -1139,11 +1135,11 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					s.Gap(theme.Space6),
 				).
 				Children(func() {
-					theme.Icon("doc.text", 12, p.InfoInk)
-					theme.Label(theme.Small, note, p.InfoInk).Style(s.Grow(1), s.Basis(0))
+					theme.Icon("doc.text", 12, theme.ToneInk(theme.ToneInfo))
+					theme.Label(theme.Small, note, theme.ToneInk(theme.ToneInfo)).Style(s.Grow(1), s.Basis(0))
 				})
 		} else if note != "" {
-			theme.Label(theme.Small, note, p.TextMuted)
+			theme.Label(theme.Small, note, theme.Roles.TextMuted)
 		}
 
 		ui.Row().Key("env-actions-"+req.Key()).
