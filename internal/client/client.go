@@ -387,6 +387,13 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 	}
 }
 
+// CanSend reports whether a call can go out on the current connection.
+func (c *Client) CanSend() bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.sendsLocked()
+}
+
 // sendsLocked reports whether the connection still sends. One that was given up
 // doesn't, though its WebSocket may answer a ping until it closes a moment later.
 // It needs connMu.

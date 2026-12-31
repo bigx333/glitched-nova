@@ -349,6 +349,11 @@ func (s *AppState) SetConnection(now ConnectionStatus) {
 	if now != ConnConnected || was == ConnConnected {
 		return
 	}
+	reads := s.gitReads
+	s.gitReads = nil
+	for _, read := range reads {
+		read()
+	}
 	s.outbox.links++
 	s.outbox.unlisted = true
 	s.tryAgain()

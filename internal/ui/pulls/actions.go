@@ -78,6 +78,22 @@ func mergeQuestion(pr *protocol.PullRequest) string {
 	return body
 }
 
+// problem checks the pull request again if the hub may have acted.
+func (m *State) problem(st *state.AppState, prID string, err error, action, failed string) {
+	read := func() {
+		if m.DetailLoading[prID] {
+			m.readAgain[prID] = true
+		} else if pr := Find(st, prID); pr != nil {
+			m.FetchDetail(st, *pr, true)
+		}
+	}
+	kind, title, body := st.GitProblem(err, action, failed, read)
+	st.PushToast(kind, title, body)
+	if action == "merge" && kind == state.ToastError {
+		read() // A refused merge may mean other commits or conflicts.
+	}
+}
+
 func (m *State) merge(st *state.AppState, seen protocol.PullRequest) {
 	prID, num := seen.ID, seen.Number
 	if Find(st, prID) == nil {
@@ -102,10 +118,7 @@ func (m *State) merge(st *state.AppState, seen protocol.PullRequest) {
 		return err
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Merge failed", err.Error())
-			if pr := Find(st, prID); pr != nil {
-				m.FetchDetail(st, *pr, true) // It may have other commits, or conflicts.
-			}
+			m.problem(st, prID, err, "merge", "Merge failed")
 			return
 		}
 		if pr := Find(st, prID); pr != nil {
@@ -155,7 +168,7 @@ func (m *State) Do(st *state.AppState, prID string, action Action) {
 		}, &updated)
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, failed, err.Error())
+			m.problem(st, prID, err, "change to the pull request", failed)
 			return
 		}
 		pr := Find(st, prID)
@@ -223,7 +236,7 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		}, &created)
 	}, sent, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Comment failed", err.Error())
+			m.problem(st, prID, err, "comment", "Comment failed")
 			return
 		}
 		if created.ID == "" {
@@ -278,7 +291,7 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 		}, &rev)
 	}, func() { clearSent(drafts.Review, body) }, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Review failed", err.Error())
+			m.problem(st, prID, err, "review", "Review failed")
 			return
 		}
 		if pr := Find(st, prID); pr != nil && rev.ID != "" {
@@ -464,7 +477,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 		clearSent(m.NewBody, strings.TrimSpace(params.Body))
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Create PR failed", err.Error())
+			st.PushToast(st.GitProblem(err, "pull request", "Create PR failed", func() { st.RefreshRepoPulls(repoPath) }))
 			return
 		}
 		if refreshedOK && len(refreshed.Pulls) > 0 {

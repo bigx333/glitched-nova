@@ -45,6 +45,7 @@ type State struct {
 	Comments      map[string][]protocol.PullComment
 	CommentsRev   *ui.Signal[uint64]
 
+	readAgain     map[string]bool      // a write lost its reply during an earlier read
 	detailAt      map[string]time.Time // when the detail was last read whole
 	DetailProblem map[string]string    // why it couldn't be, by pull request
 
@@ -81,6 +82,7 @@ func New() *State {
 		DetailLoading: make(map[string]bool),
 		Comments:      make(map[string][]protocol.PullComment),
 		CommentsRev:   ui.NewSignal(uint64(0)),
+		readAgain:     make(map[string]bool),
 		detailAt:      make(map[string]time.Time),
 		DetailProblem: make(map[string]string),
 		NewTitle:      ui.NewSignal(""),
@@ -313,6 +315,13 @@ func (m *State) FetchDetail(st *state.AppState, pr protocol.PullRequest, refresh
 		return cmp.Or(err, getErr)
 	}, func(err error) {
 		m.DetailLoading[prID] = false
+		if m.readAgain[prID] {
+			delete(m.readAgain, prID)
+			if current := Find(st, prID); current != nil {
+				m.FetchDetail(st, *current, true)
+			}
+			return
+		}
 		// What failed is asked again as the pull request is opened again.
 		m.DetailFetched[prID] = err == nil
 		m.DetailProblem[prID] = ""
@@ -409,7 +418,11 @@ func (m *State) ToggleViewed(st *state.AppState, prID, path string) {
 			state.Back(&file.Viewed, viewed, !viewed)
 			m.DiffRev.Set(m.DiffRev.Peek() + 1)
 		}
-		st.PushToast(state.ToastError, "File not marked", err.Error())
+		st.PushToast(st.GitProblem(err, "change", "File not marked", func() {
+			if pr := Find(st, prID); pr != nil {
+				m.FetchDiff(st, *pr, true)
+			}
+		}))
 	})
 }
 

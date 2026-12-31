@@ -117,6 +117,21 @@ func (s *AppState) pullsChanged(threadID string) {
 	}
 }
 
+// RefreshRepoPulls checks for a pull request whose creation wasn't
+// acknowledged. Merge the result as the path may be a thread's worktree.
+func (s *AppState) RefreshRepoPulls(repo string) {
+	hub, run := s.OnHub(s.RunAsync)
+	var result protocol.PRListResult
+	run(30*time.Second, func(ctx context.Context) (err error) {
+		result, err = hub.ListPulls(ctx, protocol.PRListParams{RepoPath: repo, Refresh: true})
+		return err
+	}, func(err error) {
+		if err == nil {
+			s.MergePulls(result.Pulls)
+		}
+	})
+}
+
 // AddCreatedPull records a PR this client just created. A pr.list started
 // before it may not list it yet, so PullsCreated tells such a list to merge
 // rather than replace.
@@ -294,7 +309,9 @@ func (s *AppState) callPRAutopilot(id string, ap *AutopilotState, method string,
 			ap.Value = out
 		}
 		if err != nil && !read {
-			s.PushToast(ToastError, "PR Autopilot", err.Error())
+			s.PushToast(s.GitProblem(err, "Autopilot change", "PR Autopilot", func() {
+				s.refreshPRAutopilot(id, ap)
+			}))
 		}
 		if read {
 			ap.loading = false

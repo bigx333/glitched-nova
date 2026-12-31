@@ -138,6 +138,7 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 // compared with, the retries, and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	s.gitReads = nil
 	s.Retries.forget()
 	clear(s.sentEditCalls)
 	for _, e := range s.messageEdits { // Views on screen keep theirs.

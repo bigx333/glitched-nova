@@ -347,6 +347,7 @@ type AppState struct {
 	// ToastInset is the height at the window's bottom that toasts leave free.
 	ToastInset          float32
 	Connection          ConnectionStatus
+	gitReads            []func() // checks of Git writes whose replies were lost
 	ConnectionError     string
 	Modal               *ModalState
 	BannerMessage       string
