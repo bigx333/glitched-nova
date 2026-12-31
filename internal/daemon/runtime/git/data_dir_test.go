@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -119,6 +120,125 @@ func TestDataDirIsNotInStatusOrDiff(t *testing.T) {
 				t.Errorf("tracked %v: diff of %q = %q, %v, want %q", tracked, filter, got, err, want)
 			}
 		}
+	}
+}
+
+func TestCommitWithIgnoredDataDir(t *testing.T) {
+	for _, how := range []string{"git.commitFiles", "git.commit", "Nova"} {
+		t.Run(how, func(t *testing.T) {
+			d := newDataDirRepo(t)
+			d.write(".gitignore", "/nova/data/\n*.log\n")
+			d.write("other.log", "ignored\n")
+			d.write("a.txt", "two\n")
+			d.write("nova/[new].txt", "new\n")
+			ctx := t.Context()
+			var err error
+			switch how {
+			case "git.commitFiles":
+				err = commitFiles(t, d.run, d.top, []string{".gitignore", "a.txt", "nova/[new].txt"}, nil)
+			case "git.commit":
+				_, err = d.run.CommitWith(Asked(ctx), d.top, "all", CommitOptions{})
+			case "Nova":
+				_, err = d.run.Commit(ctx, filepath.Join(d.top, "nova"), "all", nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := committed(t, d.top); got != "A .gitignore,M a.txt,A nova/[new].txt" {
+				t.Errorf("committed %q", got)
+			}
+			if got := d.git("ls-files", "nova/data", "other.log"); got != "" {
+				t.Errorf("ignored files in the index: %q", got)
+			}
+		})
+	}
+}
+
+func TestCommitLeavesTrackedDataDirAlone(t *testing.T) {
+	for _, ignored := range []bool{false, true} {
+		d := newDataDirRepo(t)
+		d.git("add", "nova/data/nova.db")
+		if ignored {
+			d.write(".gitignore", "/nova/data/\n")
+			d.git("add", ".gitignore")
+		}
+		d.commit()
+		d.write("nova/data/nova.db", "changed\n")
+		removeIn(t, d.top, "nova/readme.txt")
+		if _, err := d.run.Commit(t.Context(), d.top, "folder", []string{"nova"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := committed(t, d.top); got != "D nova/readme.txt" {
+			t.Errorf("committed %q", got)
+		}
+		if got := d.git("show", ":nova/data/nova.db"); got != "live" {
+			t.Errorf("database in the index = %q", got)
+		}
+		if st, err := d.run.Status(t.Context(), d.top); err != nil || !st.Clean {
+			t.Errorf("status = %+v, %v", st, err)
+		}
+	}
+}
+
+func TestCommitKeepsTheIndexOnStagingFailure(t *testing.T) {
+	gittest.NoIdentity(t)
+	d := newDataDirRepo(t)
+	d.write("nova/readme.txt", "already staged\n")
+	d.git("add", "nova/readme.txt")
+	d.write("nova/new.txt", "new\n")
+	d.write("a.txt", "changed\n")
+	d.write(".git/info/attributes", "a.txt filter=fail\n")
+	d.git("config", "filter.fail.clean", "false")
+	d.git("config", "filter.fail.required", "true")
+	head, index := d.git("rev-parse", "HEAD"), d.git("ls-files", "-s")
+	ctx := Asked(t.Context())
+	if _, err := d.run.Commit(ctx, d.top, "all", nil); err == nil || !strings.Contains(err.Error(), "add -u") {
+		t.Fatalf("staging the tracked file: %v", err)
+	}
+	if got := d.git("ls-files", "-s"); got != index {
+		t.Errorf("index after failed staging = %q, want %q", got, index)
+	}
+
+	// Once staging succeeds, a signing failure leaves both changes staged.
+	d.write(".git/info/attributes", "")
+	if _, err := d.run.CommitWith(ctx, d.top, "signed", CommitOptions{Sign: true}); err == nil || !strings.Contains(err.Error(), "no key to sign with") {
+		t.Fatalf("signing without a key: %v", err)
+	}
+	if got := d.git("diff", "--cached", "--name-only"); got != "a.txt\nnova/new.txt\nnova/readme.txt" {
+		t.Errorf("staged after failed signing = %q", got)
+	}
+	if got := d.git("rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved to %s", got)
+	}
+}
+
+func TestCommitIncludesMovedSubmodule(t *testing.T) {
+	_, sub := commitRepo(t, "file")
+	d := newDataDirRepo(t)
+	d.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "mod")
+	d.commit()
+	d.git("config", "submodule.mod.ignore", "all")
+	mod := filepath.Join(d.top, "mod")
+	gitIn(t, mod, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "next")
+	want := gitIn(t, mod, "rev-parse", "HEAD")
+	d.write("a.txt", "already staged\n")
+	d.git("add", "a.txt")
+	if _, err := d.run.Commit(t.Context(), d.top, "all", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.git("rev-parse", "HEAD:mod"); got != want {
+		t.Errorf("committed submodule = %s, want %s", got, want)
+	}
+}
+
+func TestCommitAfterRemovingAllTrackedFiles(t *testing.T) {
+	d := newDataDirRepo(t)
+	d.git("rm", "-q", "a.txt", "nova/readme.txt")
+	if _, err := d.run.Commit(t.Context(), d.top, "remove both", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.git("ls-tree", "-r", "--name-only", "HEAD"); got != "" {
+		t.Errorf("committed files = %q", got)
 	}
 }
 
