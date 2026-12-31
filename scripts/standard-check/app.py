@@ -40,19 +40,43 @@ def seed():
     for d in ("rt", "shots", "home", "work"):
         (RUN / d).mkdir(parents=True, exist_ok=True)
     (RUN / "rt").chmod(0o700)
-    (RUN / "home/.gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
+    (RUN / "home/.gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[http]\n\tproxy = http://127.0.0.1:9\n")
     repo = RUN / "work/webshop"
     if not repo.exists():
         (repo / "src").mkdir(parents=True)
         (repo / "README.md").write_text("# webshop\n\nA small shop.\n")
         (repo / "src/cart.js").write_text("export function total(items) {\n  return items.length\n}\n")
         (repo / "src/app.js").write_text("import { total } from './cart.js'\n\nconst cart = []\ntotal(cart)\n" + "".join(f"// line {i}\n" for i in range(5, 200)))
-        for a in (["init", "-q"], ["add", "."], ["commit", "-qm", "First version"]):
+        for a in (["init", "-q"], ["add", "."], ["commit", "-qm", "First version"], ["remote", "add", "origin", "https://github.com/acme-standin/webshop.git"]):
             sh("git", "-C", repo, *a, check=True)
+
+
+def bus():
+    """A D-Bus of its own with a stand-in for the desktop's notifications (see notifier.py)."""
+    f = RUN / "bus"
+    if not (f.exists() and sh("dbus-send", "--bus=" + f.read_text(), "--print-reply", "--dest=org.freedesktop.DBus", "/", "org.freedesktop.DBus.ListNames")):
+        f.write_text(sh("dbus-daemon", "--session", "--fork", "--print-address").strip())
+        ENV["DBUS_SESSION_BUS_ADDRESS"] = f.read_text()
+        subprocess.Popen(["/usr/bin/python3", str(HERE / "notifier.py"), str(RUN / "notices.log")], env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(1)
+    ENV["DBUS_SESSION_BUS_ADDRESS"] = f.read_text()
+
+
+def notices():
+    """The system notifications so far, as [id, title, body]."""
+    import json
+    f = RUN / "notices.log"
+    return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+
+def click_notice(nid):
+    bus()
+    sh("dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.Notifications", "/org/freedesktop/Notifications", "standin.Test.Click", f"uint32:{nid}")
 
 
 def start():
     seed()
+    bus()
     SOCK.unlink(missing_ok=True)
     with open(RUN / "gui.log", "a") as f:
         subprocess.Popen([NOVA, "--data-dir", str(DATA)], env=ENV, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
@@ -150,8 +174,7 @@ def new(prompt, wait=1.0, project="webshop", send=True):
         press("home-proj-btn"); time.sleep(0.4)
         typ(project); time.sleep(0.4)
         key("Return"); time.sleep(0.4)
-    focus("home-editor")
-    typ(prompt)
+    put(prompt)
     if send:
         key("Return")
     time.sleep(wait)
@@ -261,3 +284,68 @@ def start_phone():
 def tap(pattern, wait=0.5):
     hit(pattern)
     time.sleep(wait)
+
+
+def menu(title, item):
+    """Chooses an item of the menu of a thread's row."""
+    x, y, w, h = bounds(rf'"{re.escape(title)}" .*key=trow')
+    click(int(x + 60), int(y + 12), 3)
+    time.sleep(0.5)
+    tap(rf'menuItem\] "{item}')
+
+
+def header():
+    """The title over the open chat."""
+    m = re.search(r'"([^"]*)" key=chat-hdr-thr', snap())
+    return m[1] if m else ""
+
+
+def hub_pids():
+    """The processes of this run's hub."""
+    return [int(l.split()[0]) for l in sh("ps", "-eo", "pid,args").splitlines() if f"daemon --data-dir {DATA}" in l]
+
+
+class Wire:
+    """A connection to the hub that can be cut: forwards port to the hub's."""
+
+    def __init__(self, port, to):
+        import socket, threading
+        self.up, self.open = True, []
+        srv = socket.create_server(("127.0.0.1", port), reuse_port=False)
+
+        def pipe(a, b):
+            try:
+                while data := a.recv(65536):
+                    b.sendall(data)
+            except OSError:
+                pass
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        def serve():
+            while True:
+                a, _ = srv.accept()
+                if not self.up:
+                    a.close()
+                    continue
+                b = socket.create_connection(("127.0.0.1", to))
+                self.open += [a, b]
+                for x, y in ((a, b), (b, a)):
+                    threading.Thread(target=pipe, args=(x, y), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def cut(self):
+        self.up = False
+        for s in self.open:
+            try:
+                s.shutdown(2)
+            except OSError:
+                pass
+        self.open = []
+
+    def mend(self):
+        self.up = True

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks rows of docs/standard-behavior.md in the running app.
 
-    check.py chat|scroll|composer|queue|cards|restart ...   (all without names)
+    check.py chat|scroll|composer|queue|cards|restart|list|new|diff|back|conn|set ...   (all without names)
 
 Prints "ROW ok|NO what was seen". A NO is a difference from the row, not a
 fault of the run. Rows that need an eye are named with their picture in
@@ -210,6 +210,127 @@ def cards_rows():
     press(find("-perm-picker")); time.sleep(0.5); shot("card-access"); print("   picture card-access: PERM-13 (an explanation for each mode), PERM-15 (is plan mode there?)"); key("Escape")
 
 
+def row_at(y0):
+    """The title of the sidebar row at a height."""
+    for m in re.finditer(r'"([^"]*)" key=trow\S* .*?bounds=[\d.-]+,([\d.-]+),[\d.]+x([\d.]+)', snap("--full")):
+        if float(m[2]) <= y0 < float(m[2]) + float(m[3]):
+            return m[1]
+
+
+def tree(title):
+    """The folder in which a thread works."""
+    return pathlib.Path(db(f"select worktree_path from threads where title='{title}' order by created_at desc limit 1"))
+
+
+def list_rows():
+    new("sc:title please", 5); row_("LIST-04", header() == "Written title of the check", header())
+    new("sc:gap list", 1); new("sc:perm list", 1); new("sc:plan list", 2.5); new("sc:err list", 1); new("sc:longtool list", 1); new("sc:x mine", 8)
+    s = snap("--full"); shot("list")
+    row_("LIST-03", all(t in s for t in ("Approve plan", "Allow Bash", "API Error: 500")) , "plan, approval and failure are named")
+    print("   picture list: LIST-01 (sc:gap list ended unseen: is there a mark?), LIST-02 (sc:longtool list shows that it works)")
+    menu("sc:x mine", "Rename"); key("ctrl+a"); typ("no"); key("Escape"); time.sleep(0.5); kept = header() == "sc:x mine"
+    menu("sc:x mine", "Rename"); key("ctrl+a"); typ("Renamed by hand"); click(560, 450); time.sleep(0.8)
+    row_("LIST-05", kept and header() == "Renamed by hand", header())
+    key("ctrl+k"); time.sleep(0.6); typ("gap list"); time.sleep(0.8); shot("palette"); key("Return"); time.sleep(1)
+    row_("LIST-08", header() == "sc:gap list", f"Enter opened {header()!r}, the message field has {field()!r}")
+    new("sc:bg secs=6 move", 1.5); open_thread("sc:gap list", 0.5); ui("wheel", "key=sb-threads-scroll", "0", "-5000"); time.sleep(0.4)
+    move(110, 640); aim = row_at(642); time.sleep(10); move(112, 642); click(112, 642); time.sleep(1)
+    row_("LIST-07", header() == aim, f"aimed at {aim!r}, opened {header()!r}")
+    print("   the times in the list tick only when something happens: compare a row with the time in its chat after two idle minutes")
+
+
+def new_rows():
+    open_thread("sc:gap list"); key("ctrl+n"); time.sleep(0.6); typ("typed"); time.sleep(0.4)
+    row_("NEW-01", field() == "typed", f"typed without a click: {field()!r}")
+    s = snap(); row_("NEW-03", all(k in s for k in ("Host: ", "Project: webshop", "Base branch: ")), "computer, project and branch")
+    tap("key=home-runon-btn"); s = snap(); row_("NEW-04", "New Worktree" in s and "Current Checkout" in s, "both to choose from"); key("Escape")
+    put("an unsent draft"); open_thread("sc:gap list"); key("ctrl+n"); time.sleep(0.8)
+    row_("NEW-02", field() == "an unsent draft", repr(field()))
+    new("sc:edit archive", 5); w = tree("sc:edit archive"); menu("sc:edit archive", "Archive"); time.sleep(2)
+    row_("NEW-05", (w / "notes.txt").exists(), "uncommitted changes are there after archiving")
+
+
+def diff_rows():
+    import json
+    new("sc:edit diff", 5); s = snap(); row_("DIFF-01 (first turn)", "Diff stat +4" in s, "the count at the composer")
+    put("only a question"); key("Return"); time.sleep(4); left = len(sh("git", "-C", tree("sc:edit diff"), "status", "--short").splitlines())
+    row_("DIFF-01 (next turn)", "Diff stat" in snap(), f"the count after a turn without changes, with {left} uncommitted file"); shot("diff-later")
+    hit(r'\[button\] "Open diff for'); time.sleep(1.5); (tree("sc:edit diff") / "other.txt").write_text("other\n"); press(find("diff-refresh")); time.sleep(1.5)
+    b = bounds(r'insertion\] "TWO'); move(int(b[0] + 20), int(b[1] + 8)); time.sleep(0.4); click(int(b[0] - 36), int(b[1] + 10)); time.sleep(0.8)
+    typ("say it better"); time.sleep(0.3); key("Return"); time.sleep(3)
+    row_("DIFF-02", "notes.txt:2" in str(got()[-1]["message"]["content"]), str(got()[-1]["message"]["content"]))
+    press(find("diff-git-commit")); time.sleep(0.8); s = snap(); shot("commit"); row_("DIFF-03", "checkBox" in s[s.find("diff-commit-msg"):], "files to choose from"); press(find("diff-commit-cancel"))
+    new("sc:edit pr", 5)
+    pr = [dict(number=7, title="Fix the cart total", headRefName=db("select branch from threads where title='sc:edit pr' order by created_at desc limit 1"),
+               statusCheckRollup=[dict(__typename="CheckRun", name="unit tests", status="COMPLETED", conclusion="FAILURE")])]
+    (RUN / "pr.json").write_text(json.dumps(pr)); time.sleep(62); put("x"); key("Return"); time.sleep(4); s = snap(); shot("pr")
+    row_("DIFF-04", re.search(r"#7 Fix the cart total[^\n]* open", s), "the state in the thread's overview")
+    row_("DIFF-05 (seen)", "unit tests" in s, "the failed check is named in the thread")
+    press(find(r"#7 Fix the cart total")); time.sleep(2.5); shot("pr-open"); print("   picture pr-open: is there one action that hands the failed check to the agent?")
+    pr[0]["state"] = "MERGED"; (RUN / "pr.json").write_text(json.dumps(pr)); time.sleep(75); row_("DIFF-04 (open page)", "merged" in route().lower(), "the open page of the pull request follows GitHub")
+
+
+def back_rows():
+    n = len(notices()); new("sc:subs back", 6); s = snap(); shot("subs")
+    row_("BACK-01 (rows)", "Check the cart" in s and "Check the search" in s, "a row for each subagent")
+    row_("BACK-01 (own text)", "The subagent looked" not in s, "a subagent's text doesn't stand among the agent's own")
+    new("sc:bg secs=12 back", 3); s = snap(); row_("BACK-02", "Watch the build" in s and re.search(r'"Stop', s), "the running command by its name"); shot("background")
+    open_thread("sc:subs back"); time.sleep(16); new("sc:gap unseen", 0.6); open_thread("sc:subs back"); time.sleep(12)
+    mine = [x for x in notices()[n:] if x[1] == "sc:gap unseen"]
+    new("sc:gap watched", 12)
+    row_("BACK-04", len(mine) == 1 and not [x for x in notices()[n:] if x[1] == "sc:gap watched"], f"unseen: {mine}, watched: none")
+    if mine:
+        click_notice(mine[0][0]); time.sleep(1.2); row_("BACK-07", header() == "sc:gap unseen", header())
+    new("sc:ask back", 0.1); open_thread("sc:subs back"); time.sleep(7); row_("BACK-05", len([x for x in notices() if x[1] == "sc:ask back"]) >= 1, notices()[-1])
+    n = len(notices()); new("sc:longtool back", 2); press(find('"Stop"')); time.sleep(2); stop(); start(); time.sleep(4); row_("BACK-06", len(notices()) == n, "nothing after a stop and a restart")
+
+
+def conn_rows():
+    """The hub ends during a turn; then the app at a hub whose line is cut."""
+    import json
+    new("sc:slow n=20 conn", 3)
+    for q in ("waits one", "waits two"):
+        put(q); press(find('"Queue"')); time.sleep(0.6)
+    n = len(got())
+    for p in hub_pids():
+        os.kill(p, signal.SIGKILL)
+    time.sleep(14); s = snap(); shot("hub-ended")
+    row_("CONN-03", "paragraph 1 of" in s and re.search("restart|continu", " ".join(texts()), re.I), f"the reply stays: {'paragraph 1 of' in s}; it says: {[t for t in texts() if t == 'Stopped']}")
+    row_("CONN-04", s.find("waits one") < s.find("waits two") and len(got()) == n and re.search("paused", s, re.I), f"nothing sent: {len(got()) == n}; it says: " + str(re.findall(r'"(Runs next[^"]*|[^"]*[Pp]aused[^"]*)"', s)))
+    new("sc:longtool quit", 2); quit_window(); time.sleep(1.5); row_("CONN-05", "Active Agent Runs" in sh("wmctrl", "-l"), "asked before quitting with work under way")
+    sh("xdotool", "search", "--name", "Active Agent Runs", "windowactivate"); key("Escape"); time.sleep(1); stop()
+    with open(RUN / "daemon.log", "a") as f:
+        subprocess.Popen([NOVA, "daemon", "--data-dir", str(DATA)], env=ENV, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+    time.sleep(3); pair = json.loads(sh(NOVA, "pair", "--data-dir", DATA, "--json"))
+    wire = Wire(27999, int(pair["localAddress"].rsplit(":", 1)[1])); SOCK.unlink(missing_ok=True); (RUN / "home2").mkdir(exist_ok=True)
+    far = RUN / f"far{int(time.time())}"
+    hub = hub_pids()[0]; os.kill(hub, signal.SIGSTOP)  # a hub that takes a while
+    with open(RUN / "gui2.log", "a") as f:
+        gui = subprocess.Popen([NOVA, "--data-dir", str(far), "--hub", "http://127.0.0.1:27999", "--hub-pair", pair["code"]], env=ENV | {"HOME": str(RUN / "home2")}, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
+    try:
+        while not (SOCK.exists() and win()):
+            time.sleep(0.1)
+        ui("open", "--socket", SOCK); time.sleep(1); shot("first-start"); row_("LIST-09", "No threads" not in snap(), "while the list isn't there yet, see picture first-start"); os.kill(hub, signal.SIGCONT); time.sleep(5)
+        new("sc:x far", 3); put("a draft"); wire.cut(); time.sleep(2); s = snap()
+        row_("CONN-01", "Reconnecting" in s and "sc:x far" in s and field() == "a draft", "says so, and keeps the messages and the draft")
+        put("sent while cut"); key("Return"); time.sleep(4); shot("cut"); n = len(got()); wire.mend(); time.sleep(15)
+        row_("CONN-02", len(got()) == n + 1, texts()[-4:])
+    finally:
+        os.kill(hub, signal.SIGCONT); gui.terminate(); gui.wait(); start()
+
+
+def set_rows():
+    import json
+    at = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + h * 3600))
+    (RUN / "usage.json").write_text(json.dumps(dict(session={}, subscription_type="max", rate_limits_available=True, rate_limits=dict(five_hour=dict(utilization=54, resets_at=at(2)), seven_day=dict(utilization=81, resets_at=at(70))))))
+    stop(); start(); time.sleep(2); new("sc:x tokens=120000 meter", 3); s = snap(); b = bounds("key=ctx-meter"); move(int(b[0] + 20), int(b[1] + 8)); time.sleep(1.5); shot("meter")
+    row_("SET-01", "(60%)" in s, "picture meter: does the hover give the numbers?")
+    row_("SET-02", "Claude Code usage limits" in s, "picture meter: the ring at the foot of the sidebar")
+    hit('key="?sb-usage-btn'); time.sleep(1); s = snap(); shot("usage"); row_("SET-03", "54%" in s and "81%" in s and s.count("Resets in") == 2, "each limit with its reset"); key("Escape")
+    (RUN / "usage.json").rename(RUN / "usage.off"); stop(); start(); time.sleep(2); hit('key="?sb-usage-btn'); time.sleep(1); s = snap(); shot("no-usage")
+    row_("SET-04", "Claude Code usage" in s and "returned no usage" in s and not re.search(r'"0%"', s), "without numbers, with the reason"); key("Escape")
+
+
 def restart_rows():
     new("sc:x restart", 1.5); put("before quitting"); stop(); start(); open_thread("sc:x restart", 1.2)
     row_("COMP-04", "before quitting" in field(), repr(field()))
@@ -246,7 +367,7 @@ def phone_rows():
     press(find("mobile-access-pill")); time.sleep(0.6); row_("PERM-15 (picker)", "Plan mode" in snap(), "plan mode in the access sheet"); shot("phone-access"); click(190, 90)
 
 
-GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, phone=phone_rows)
+GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows)
 
 if __name__ == "__main__":
     fresh = not DATA.exists()

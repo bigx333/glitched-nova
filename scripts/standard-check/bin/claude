@@ -34,6 +34,7 @@ SID = arg("--resume") or str(uuid.uuid4())
 MODEL = arg("--model", "claude-haiku-5-5")
 MODE = arg("--permission-mode", "default")
 LOCK = threading.Lock()
+USAGE = os.path.join(os.path.dirname(os.environ.get("STANDIN_LOG", "/nowhere/x")), "usage.json")
 
 
 def log(line):
@@ -58,6 +59,7 @@ class Turn:
     def __init__(self, prompt):
         self.prompt, self.stop, self.answers = prompt, threading.Event(), queue.Queue()
         self.steers, self.parent = queue.Queue(), None
+        self.context = int((re.search(r"tokens=(\d+)", prompt) or [0, "900"])[1])  # how full the context is
 
     def sleep(self, s):
         if self.stop.wait(s):
@@ -68,7 +70,7 @@ class Turn:
 
     def block(self, kind, chunks, pause):
         mid = "msg_" + uuid.uuid4().hex[:20]
-        self.ev(type="message_start", message={"id": mid, "role": "assistant", "model": MODEL, "content": [], "usage": {"input_tokens": 900, "output_tokens": 1}})
+        self.ev(type="message_start", message={"id": mid, "role": "assistant", "model": MODEL, "content": [], "usage": {"input_tokens": self.context, "output_tokens": 1}})
         self.ev(type="content_block_start", index=0, content_block={"type": kind, kind: ""})
         done = ""
         for ch in chunks:
@@ -323,6 +325,8 @@ def longtool(t):
 
 
 def echo(t):
+    if "--system-prompt" in ARGS:  # Nova asks for a title: only sc:title gets one, so that the checks find the others
+        raise Failed("no title", 500)
     t.text("You wrote: " + t.prompt[:200] + (f" … ({len(t.prompt)} characters in all)" if len(t.prompt) > 200 else ""))
 
 
@@ -338,7 +342,46 @@ def gap(t):
     t.text("New text. " * 40, 0.08)
 
 
-SCENARIOS = dict(slow=slow, order=order, tools=tools, fail=fail, edit=edit, editask=lambda t: edit(t, True), todo=todo, todostop=lambda t: todo(t, 1), tasks=tasks,
+def bg(t):
+    """A command that goes on after the turn; a second turn starts by itself at its end."""
+    secs = int((re.search(r"secs=(\d+)", t.prompt) or [0, "25"])[1])
+    task = "b" + uuid.uuid4().hex[:8]
+    tid = t.start("Bash", {"command": f"sleep {secs}", "description": "Watch the build", "run_in_background": True})
+    out(type="system", subtype="task_started", task_id=task, tool_use_id=tid, description="Watch the build", task_type="local_bash")
+    out(type="system", subtype="background_tasks_changed", tasks=[{"task_id": task, "task_type": "local_bash", "description": "Watch the build"}])
+    t.end(tid, "Command running in background with ID: " + task)
+    t.text("The build is watched in the background.")
+
+    def later():
+        time.sleep(secs)
+        out(type="system", subtype="background_tasks_changed", tasks=[])
+        out(type="system", subtype="task_notification", task_id=task, tool_use_id=tid, status="completed", summary="Watch the build completed")
+        NEXT.put({"message": {"content": "the build ended"}})
+    threading.Thread(target=later, daemon=True).start()
+
+
+def subs(t):
+    """Two subagents, one after the other in the stream, both open for a while."""
+    ids = [t.start("Agent", {"description": d, "prompt": d + " and report back", "subagent_type": "general-purpose"}) for d in ("Check the cart", "Check the search")]
+    for i, tid in enumerate(ids):
+        out(type="system", subtype="task_started", task_id=f"a{i}", tool_use_id=tid, description=("Check the cart", "Check the search")[i], task_type="local_agent", is_backgrounded=False)
+    for tid in ids:
+        t.parent = tid
+        t.tool("Read", {"file_path": os.getcwd() + "/src/cart.js"}, "     1\texport function total(items) {", 3)
+        t.text("The subagent looked at the file.")
+    t.sleep(3)
+    t.parent = None
+    for i, tid in enumerate(ids):
+        t.end(tid, [{"type": "text", "text": "Nothing found."}])
+        out(type="system", subtype="task_notification", task_id=f"a{i}", tool_use_id=tid, status="completed", summary="done")
+    t.text("Both subagents are done.")
+
+
+def title(t):
+    t.text("Written title of the check" if "--system-prompt" in ARGS else "Done.")
+
+
+SCENARIOS = dict(title=title, bg=bg, subs=subs, slow=slow, order=order, tools=tools, fail=fail, edit=edit, editask=lambda t: edit(t, True), todo=todo, todostop=lambda t: todo(t, 1), tasks=tasks,
                  emptytodo=emptytodo, compact=compact, limit=limit, retry=retry, err=err, code=code, perm=perm, ask=ask, plan=plan, sub=sub, longtool=longtool, fill=fill, gap=gap)
 
 NEXT, CURRENT = queue.Queue(), [None]
@@ -356,9 +399,10 @@ def run():
         out(type="system", subtype="init", model=MODEL, cwd=os.getcwd(), tools=["Bash", "Read", "Edit"], permissionMode=MODE)
         m2 = re.search(r"sc:(\w+)", t.prompt)
         res = dict(type="result", subtype="success", is_error=False, result="", num_turns=1, duration_ms=1000, total_cost_usd=0.01,
-                   usage={"input_tokens": 900, "output_tokens": 90, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})
+                   usage={"input_tokens": 900, "output_tokens": 90, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                   modelUsage={MODEL: {"inputTokens": 900, "outputTokens": 90, "contextWindow": 200000}})
         try:
-            SCENARIOS.get(m2[1] if m2 else "", echo)(t)
+            (echo if "--system-prompt" in ARGS and m2 and m2[1] != "title" else SCENARIOS.get(m2[1] if m2 else "", echo))(t)
         except Stopped:
             res.update(subtype="error_during_execution", is_error=True, result="")
         except Failed as e:
@@ -393,6 +437,8 @@ for line in sys.stdin:
         r = {}
         if sub_ == "initialize":
             r = {"models": MODELS, "commands": [{"name": "compact", "description": "Compact the conversation"}, {"name": "review", "description": "Review a pull request"}, {"name": "init", "description": "Write CLAUDE.md"}], "account": {"email": "standin@example.com", "subscriptionType": "max"}}
+        if sub_ == "get_usage" and os.path.exists(USAGE):  # without the file, the usage can't be read
+            r = json.load(open(USAGE))
         if sub_ == "set_permission_mode":
             MODE = m["request"].get("mode", MODE)
         out(type="control_response", response={"subtype": "success", "request_id": m["request_id"], "response": r})
