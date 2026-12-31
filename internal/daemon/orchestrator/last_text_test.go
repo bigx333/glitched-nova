@@ -237,3 +237,56 @@ func TestNobodyEndsARunWithoutItsText(t *testing.T) {
 		return len(r.eng.unstored) == 0 && !r.eng.endUnstored(r.th.ID)
 	}, "a text is still kept")
 }
+
+// An edit that has held up the queue since an earlier turn doesn't send it either.
+func TestEditedQueueWaitsForTheLastText(t *testing.T) {
+	for _, action := range []string{protocol.QueueEditSave, protocol.QueueEditCancel, "remove"} {
+		t.Run(action, func(t *testing.T) {
+			r := newLastTextRig(t)
+			free := failWrites(t, r.st, finalTexts)
+			r.say("The end.")
+			r.end()
+			var ids []string
+			for _, text := range []string{"next", "behind"} {
+				sent, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: text})
+				if err != nil || sent.Queued == nil {
+					t.Fatalf("a message doesn't wait: %+v, %v", sent, err)
+				}
+				ids = append(ids, sent.Queued.ID)
+			}
+			edit := func(action string) {
+				t.Helper()
+				if _, err := r.eng.QueueEdit(t.Context(), protocol.MessageQueueEditParams{ThreadID: r.th.ID, ItemID: ids[0], EditID: "e", Action: action, Text: "next"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queued := func() int {
+				queue, err := r.st.ListQueuedMessages(context.Background(), r.th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(queue)
+			}
+			edit(protocol.QueueEditBegin)
+			r.eng.holdForEdit(t.Context(), protocol.QueuedMessage{ID: ids[0]})
+			want := 2
+			if action == "remove" {
+				want = 1
+				if err := r.eng.QueueCancel(t.Context(), "", r.th.ID, ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				edit(action)
+			}
+			time.Sleep(300 * time.Millisecond)
+			if n, turns := queued(), len(r.sess.SentTurns()); n != want || turns != 1 {
+				t.Errorf("%d wait and %d turns were sent before the text is stored", n, turns)
+			}
+			free()
+			waitUntil(t, 10*time.Second, func() bool { return queued() == want-1 }, "the queue didn't go on")
+			if text, _ := r.chat(); !strings.HasPrefix(text, "The end.|") {
+				t.Errorf("the chat has %q", text)
+			}
+		})
+	}
+}
