@@ -35,9 +35,8 @@ func TestReconnectKeepsTheChatAndDraft(t *testing.T) {
 	}
 }
 
-// BACK-04, BACK-05, BACK-06, BACK-07. The hub can repeat an event on
-// reconnect. Each new question, approval and completion should still have
-// just one notification leading to the right conversation.
+// BACK-04, BACK-05, BACK-06, BACK-07. Replaying a question, approval or
+// completion should leave just one notification for the right conversation.
 func TestRepeatedEventsNotifyOncePerRequestAndRun(t *testing.T) {
 	for _, app := range []string{"desktop", "phone"} {
 		t.Run(app, func(t *testing.T) {
@@ -59,7 +58,11 @@ func TestRepeatedEventsNotifyOncePerRequestAndRun(t *testing.T) {
 					st.ApplyRealtimeEvent(ev)
 					b.handleSideEffectsOnUI(st, ev, nil)
 					if done := f.n.posted; done != nil {
-						<-done
+						select {
+						case <-done:
+						case <-time.After(5 * time.Second):
+							t.Fatalf("timed out waiting for the %s notification to finish", d.Kind)
+						}
 					}
 				}
 				if want == "" {
@@ -93,16 +96,16 @@ func TestRepeatedEventsNotifyOncePerRequestAndRun(t *testing.T) {
 	}
 }
 
-// BACK-06. A thread first appears with an old answer, is listed again
-// after reconnect, disappears into the archive and comes back unchanged.
-func TestRestoringFinishedThreadsGivesNoNewNotification(t *testing.T) {
+// BACK-06. On one live connection, refresh the list, hide a finished
+// thread and show it again. Its old reply should stay silent.
+func TestRelistingFinishedThreadGivesNoNewNotification(t *testing.T) {
 	end := time.Now().UTC().Add(-time.Hour)
 	thread := protocol.Thread{ID: "old", Title: "Old work", Status: protocol.ThreadStatusIdle, LastTurnEndedAt: &end}
-	var archived atomic.Bool
+	var hidden atomic.Bool
 	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
 		switch method {
 		case protocol.MethodThreadList:
-			if !archived.Load() {
+			if !hidden.Load() {
 				return protocol.ThreadListResult{Threads: []protocol.Thread{thread}}, nil
 			}
 		case protocol.MethodThreadGet:
@@ -121,7 +124,7 @@ func TestRestoringFinishedThreadsGivesNoNewNotification(t *testing.T) {
 	r := newCDCRefresher(t.Context(), b, st)
 	defer r.stop()
 	for _, visible := range []bool{true, true, false, true} {
-		archived.Store(!visible)
+		hidden.Store(!visible)
 		if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads}); err != nil {
 			t.Fatal(err)
 		}
