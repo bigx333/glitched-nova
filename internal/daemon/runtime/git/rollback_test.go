@@ -443,9 +443,9 @@ func TestRollbackWritesFilesAsGitDoes(t *testing.T) {
 	rig.write(".git/info/exclude", ".gitattributes\n")
 	rig.write("dir/.gitattributes", "*.txt text eol=crlf\n") // git doesn't have it.
 	rig.write("dir/b.txt", "mine\r\n")
+	rig.write("a.txt", "mine\n")
 	p := rig.preview()
-	rig.git("config", "core.autocrlf", "true") // Now a.txt would change too, once it is written.
-	os.Remove(filepath.Join(rig.top, "a.txt"))
+	rig.git("config", "core.autocrlf", "true")
 	if rig.preview().State == p.State {
 		t.Error("another outcome has the same state")
 	}
@@ -460,8 +460,12 @@ func TestRollbackWritesFilesAsGitDoes(t *testing.T) {
 
 func TestRollbackLeavesOutWhatASparseCheckoutDoes(t *testing.T) {
 	rig := newRollbackRig(t)
+	rig.write("dir/c.txt", "c\n")
+	rig.git("add", "-A")
+	rig.git("commit", "-qm", "c")
 	rig.checkpoint()
 	rig.write("dir/b.txt", "newer\n")
+	rig.git("rm", "-q", "dir/c.txt")
 	rig.git("commit", "-qam", "newer")
 	rig.git("sparse-checkout", "set", "--no-cone", "/a.txt")
 	rig.write("a.txt", "mine\n")
@@ -470,11 +474,41 @@ func TestRollbackLeavesOutWhatASparseCheckoutDoes(t *testing.T) {
 		t.Fatalf("the preview has %+v", p.Files)
 	}
 	u := rig.rollback(p.State)
-	if got := rig.git("status", "--porcelain"); rig.read("a.txt") != "one\n" || rig.read("dir/b.txt") != "none" || got != "M  dir/b.txt" {
+	if got := rig.git("status", "--porcelain"); rig.read("a.txt") != "one\n" || rig.read("dir/b.txt") != "none" || got != "M  dir/b.txt\nA  dir/c.txt" {
 		t.Errorf("a.txt is %q, dir/b.txt %q, and git says %q", rig.read("a.txt"), rig.read("dir/b.txt"), got)
 	}
 	if err := rig.undo(u.ID); err != nil || rig.all() != before {
 		t.Errorf("undo: %v", err)
+	}
+}
+
+func TestRollbackLeavesWhoMayReadAFile(t *testing.T) {
+	rig := newRollbackRig(t)
+	rig.checkpoint()
+	mode := func(name string) fs.FileMode {
+		info, err := os.Stat(filepath.Join(rig.top, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode()
+	}
+	for name, mode := range map[string]fs.FileMode{"dir/b.txt": 0o600, "a.txt": 0o700} {
+		if err := os.Chmod(filepath.Join(rig.top, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.write("other.txt", "mine\n")
+	rig.git("add", "-A") // For git a.txt has changed.
+	p := rig.preview()
+	if len(p.Files) != 2 || p.Files[0].Path != "a.txt" || p.Files[1].Path != "other.txt" {
+		t.Fatalf("the preview has %+v", p.Files)
+	}
+	u := rig.rollback(p.State)
+	if mode("a.txt") != 0o600 || mode("dir/b.txt") != 0o600 {
+		t.Errorf("a.txt is %v and b.txt %v", mode("a.txt"), mode("dir/b.txt"))
+	}
+	if err := rig.undo(u.ID); err != nil || mode("a.txt") != 0o700 || mode("dir/b.txt") != 0o600 {
+		t.Errorf("undo: %v, a.txt is %v and b.txt %v", err, mode("a.txt"), mode("dir/b.txt"))
 	}
 }
 

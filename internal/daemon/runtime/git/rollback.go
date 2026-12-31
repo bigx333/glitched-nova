@@ -259,6 +259,9 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 		}
 	}
 
+	if err := r.leaveOut(ctx, p); err != nil {
+		return nil, err
+	}
 	if p.staged, p.bytes, err = r.storedObjects(ctx, top, p.staged); err != nil {
 		return nil, err
 	}
@@ -297,15 +300,10 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 // foresee finds what the files are after the rollback, and names those that the
 // user would see change.
 func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t RollbackTarget) (err error) {
-	r := m.runner
 	if !p.tooBig {
 		if p.after, err = m.outcome(ctx, p, t); err != nil {
 			return err
 		}
-	}
-	modes := true
-	if v, err := r.RunText(ctx, p.top, PriorityInteractive, nil, "config", "--type=bool", "--get", "core.fileMode"); err == nil {
-		modes = v != "false"
 	}
 	for name, st := range p.paths {
 		want, inTree := p.inTree[name]
@@ -329,8 +327,7 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 			if p.after == nil {
 				same = len(entries) == 1 && entries[0] == want && !p.changed[name]
 			} else {
-				after := p.after[name]
-				same = after.Kind == st.Kind && after.Sum == st.Sum && (!modes || (after.Mode^st.Mode)&0o100 == 0)
+				same = p.after[name] == st
 			}
 			if same && !staged {
 				continue
@@ -410,11 +407,28 @@ func (m *SnapshotManager) outcome(ctx context.Context, p *rollbackPlan, t Rollba
 	if _, _, err := m.runner.RunWithStdin(ctx, p.ready, PriorityInteractive, env, strings.NewReader(names.String()), "checkout-index", "-f", "-q", "-z", "--stdin"); err != nil {
 		return nil, err
 	}
+	modes := true
+	if v, err := m.runner.RunText(ctx, p.top, PriorityInteractive, nil, "config", "--type=bool", "--get", "core.fileMode"); err == nil {
+		modes = v != "false"
+	}
 	after := make(map[string]pathState, len(p.paths))
-	for name := range p.paths {
-		if after[name], err = stateAt(p.ready, name); err != nil {
+	for name, was := range p.paths {
+		next, err := stateAt(p.ready, name)
+		if err != nil {
 			return nil, err
 		}
+		if next.Kind == stateFile && was.Kind == stateFile {
+			// git only knows whether a file can be run. Who may read it stays.
+			run := next.Mode&0o100 != 0
+			switch next.Mode = was.Mode; {
+			case !modes || run == (was.Mode&0o100 != 0):
+			case run:
+				next.Mode |= was.Mode & 0o444 >> 2
+			default:
+				next.Mode &^= 0o111
+			}
+		}
+		after[name] = next
 		if _, ok := p.inTree[name]; !ok && p.paths[name].Kind == stateDir && obstacle(p.ready, name) == "" {
 			after[name] = p.paths[name] // It stays.
 		}
@@ -621,6 +635,37 @@ func (r *Runner) unlikeIndex(ctx context.Context, p *rollbackPlan) (map[string]b
 	_, _, _ = r.Run(ctx, p.top, PriorityInteractive, env, "update-index", "-q", "--refresh")
 	p.changed, err = list()
 	return touched, err
+}
+
+// leaveOut adds the files of the tree to p.skipped that aren't there and that
+// the rules of a sparse checkout leave out.
+func (r *Runner) leaveOut(ctx context.Context, p *rollbackPlan) error {
+	if on, err := r.RunText(ctx, p.top, PriorityInteractive, nil, "config", "--type=bool", "--get", "core.sparseCheckout"); err != nil || on != "true" {
+		return nil // It fails if it isn't set.
+	}
+	var ask strings.Builder
+	missing := map[string]bool{}
+	for name, st := range p.paths {
+		if want, ok := p.inTree[name]; ok && want.mode != gitlinkMode && st.Kind == stateNone && !p.skipped[name] {
+			missing[name] = true
+			ask.WriteString(name + "\x00")
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	out, _, err := r.RunWithStdin(ctx, p.top, PriorityInteractive, nil, strings.NewReader(ask.String()), "sparse-checkout", "check-rules", "-z")
+	if err != nil {
+		return fmt.Errorf("can't tell which files the sparse checkout leaves out, which needs git 2.41: %w", err)
+	}
+	for _, name := range strings.Split(string(out), "\x00") {
+		delete(missing, name)
+	}
+	if len(missing) > 0 && p.skipped == nil {
+		p.skipped = map[string]bool{}
+	}
+	maps.Copy(p.skipped, missing)
+	return nil
 }
 
 // dontAssume has git look at files that it was told to take for unchanged.
@@ -862,9 +907,6 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		if err := u.move(u.After, plan.ready); err != nil {
 			return err
 		}
-		if u.Moving = false; u.save() != nil {
-			return fmt.Errorf("can't write to %s", u.folder)
-		}
 		// So that git needn't compare the new files. It fails if others have changed.
 		_, _, _ = m.runner.Run(ctx, top, PriorityInteractive, map[string]string{"GIT_INDEX_FILE": next}, "update-index", "-q", "--refresh")
 		was, err := os.Stat(next)
@@ -875,17 +917,25 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		if err != nil {
 			return err
 		}
-		to := index["GIT_INDEX_FILE"]
-		if err := os.WriteFile(to, data, 0o666); err != nil {
+		// withIndex takes what is there, so it must be complete.
+		own := index["GIT_INDEX_FILE"] + ".new"
+		defer os.Remove(own)
+		if err := writeSynced(own, 0o666, bytes.NewReader(data)); err != nil {
 			return err
 		}
-		return os.Chtimes(to, was.ModTime(), was.ModTime()) // See copyIndex.
+		if err := os.Chtimes(own, was.ModTime(), was.ModTime()); err != nil { // See copyIndex.
+			return err
+		}
+		return os.Rename(own, index["GIT_INDEX_FILE"])
 	})
 	ctx = context.WithoutCancel(ctx)
 	switch {
-	case err != nil && !began:
+	case err != nil && (!began || u != nil && !u.Moving):
 		if u != nil {
 			_ = os.RemoveAll(u.folder)
+		}
+		if errors.Is(err, ErrUndoChanged) {
+			err = ErrRollbackChanged
 		}
 		if errors.Is(err, ErrRollbackChanged) || errors.Is(err, ErrRollbackTooBig) {
 			return nil, err
@@ -902,6 +952,8 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 	case u == nil:
 		return nil, nil
 	}
+	u.Moving = false
+	_ = u.save() // Otherwise an undo only checks less strictly for files that are gone.
 	kept := m.undoFolders(p.ThreadID)
 	for _, old := range kept[:max(0, len(kept)-MaxRollbackCopies)] {
 		_ = os.RemoveAll(old)
@@ -1249,17 +1301,25 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 			return err
 		}
 	}
-	u.Moving = true
-	if err := u.save(); err != nil {
-		return err
-	}
 	// look looks again right before a path is changed.
+	stopped, removed := u.Moving, map[string]bool{}
 	look := func(name string) (pathState, error) {
 		now, err := stateAt(u.Top, name)
-		if err == nil && now.Kind != stateNone && now != u.Before[name] && now != u.After[name] {
+		gone := now.Kind == stateNone && (stopped || removed[name])
+		if err == nil && !gone && now != u.Before[name] && now != u.After[name] {
 			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
 		}
 		return now, err
+	}
+	for _, name := range names { // Copying takes time.
+		if _, err := look(name); err != nil {
+			return err
+		}
+	}
+	u.Moving = true
+	if err := u.save(); err != nil {
+		u.Moving = stopped
+		return err
 	}
 	for _, name := range slices.Backward(names) { // What is in a folder comes before it.
 		now, err := look(name)
@@ -1276,6 +1336,7 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		if err := os.Remove(place(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		removed[name] = true
 	}
 	for _, name := range names {
 		next := to[name]
