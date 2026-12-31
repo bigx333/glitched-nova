@@ -43,6 +43,44 @@ func TestMergeStepsKeepsPositionOnUndatedCompletion(t *testing.T) {
 	}
 }
 
+func TestMergeStepsKeepsPlaceOnSameMessage(t *testing.T) {
+	place := &Place{Text: 12, Thought: 3}
+	live := TurnItem{ID: "x", Phase: TurnPhaseRunning, MessageID: "m", Place: place}
+	for _, tc := range []struct {
+		message     string
+		place, want *Place
+	}{
+		{"m", nil, place},
+		{"other", nil, nil},
+		{"m", &Place{}, &Place{}},
+	} {
+		done := TurnItem{ID: "x", Phase: TurnPhaseDone, MessageID: tc.message, Place: tc.place}
+		page := MessageListResult{TurnItems: []TurnItem{done}}
+		page.MergeSteps([]TurnItem{live}, nil)
+		if got := page.TurnItems[0]; got.Phase != TurnPhaseDone || !got.AtPlace(tc.message, tc.want) {
+			t.Errorf("completion on %q with place %v: got %+v, want place %v", tc.message, tc.place, got, tc.want)
+		}
+	}
+}
+
+func TestMergeStepsBorrowedCreationTimeDoesNotDateFailure(t *testing.T) {
+	at := time.Unix(100, 0)
+	live := []TurnItem{
+		{ID: "z", Phase: TurnPhaseDone, CreatedAt: at},
+		{ID: "a", Phase: TurnPhaseRunning, CreatedAt: at, Ordinal: 1},
+	}
+	failed := MessageListResult{TurnItems: []TurnItem{{ID: "a", Phase: TurnPhaseFailed, Error: "failed"}}}
+	failed.MergeSteps(live, nil)
+	if got := failed.TurnItems[1]; got.ID != "a" || got.Phase != TurnPhaseFailed || !got.CreatedAt.Equal(at) || got.Ordinal != 1 {
+		t.Fatalf("failure lost its position: %+v", failed.TurnItems)
+	}
+	done := MessageListResult{TurnItems: []TurnItem{{ID: "a", Phase: TurnPhaseDone}}}
+	done.MergeSteps(failed.TurnItems, nil)
+	if got := done.TurnItems[1]; got.ID != "a" || got.Phase != TurnPhaseDone || got.Error != "" || !got.CreatedAt.Equal(at) || got.Ordinal != 1 {
+		t.Fatalf("later undated success should replace the failure in place: %+v", done.TurnItems)
+	}
+}
+
 func TestEarlierTodosCountByPlace(t *testing.T) {
 	var g EarlierItems
 	for _, pos := range []int{0, 2, 2, 0} {
