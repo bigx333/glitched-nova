@@ -36,12 +36,16 @@ func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	as := e.session(th.ID)
-	e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+	e.allowPlan(ctx, as, req, "", func(after protocol.PermissionMode) error {
 		if after != ask {
 			t.Fatalf("stale plan grant %s", after)
 		}
-		if _, live := e.LivePermissionModes(th); live != protocol.PermissionPlan {
-			t.Fatalf("grant before delivery: %s", live)
+		if _, live := e.LivePermissionModes(th); live != ask {
+			t.Fatalf("access on delivery: %s", live)
+		}
+		e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: ask})
+		if !e.canSteer(th.ID, nil) {
+			t.Fatal("early mode report stopped the turn")
 		}
 		return provider.ErrRequestNotFound
 	})
@@ -141,5 +145,66 @@ func TestUnappliedPermissionIsDismissed(t *testing.T) {
 	saved, err := st.GetRuntimeRequest(ctx, req.ID)
 	if err != nil || saved.Status != protocol.RequestStatusDismissed || saved.Resolution == nil || saved.Resolution.Decision != "dismiss" {
 		t.Fatalf("stored %+v, err %v", saved, err)
+	}
+}
+
+func TestPlanPickAboveRunningAccessIsRefused(t *testing.T) {
+	ctx := t.Context()
+	e, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	full := protocol.PermissionFullAccess
+	if _, err := e.SaveThreadSettings(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	_, answered, err := e.AnswerRequest(ctx, "", pickedPlan(req.ID, full))
+	var why *protocol.RPCError
+	if answered || !errors.As(err, &why) || why.Code != protocol.ErrCodePrecondition || why.Message == "" {
+		t.Fatalf("answered %t, error %v", answered, err)
+	}
+	if got, err := st.GetRuntimeRequest(ctx, req.ID); err != nil || got.Status != protocol.RequestStatusPending || len(mock.Sessions()[0].RecordedResolutions()) != 0 {
+		t.Fatalf("plan changed despite refusal: %s, %v", got.Status, err)
+	}
+}
+
+func TestPlanPickDoesNotAnnounceLowerAccessUntilDelivered(t *testing.T) {
+	const full, ask = protocol.PermissionFullAccess, protocol.PermissionSupervised
+	ctx := t.Context()
+	e, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	th.ActiveRunID = req.RunID
+	e.allowPlan(ctx, e.session(th.ID), req, ask, func(after protocol.PermissionMode) error {
+		begun, running := e.LivePermissionModes(th)
+		if after != ask || begun != full || running != ask {
+			t.Fatalf("during delivery: answer %q, upper bound %q, agent limit %q", after, begun, running)
+		}
+		return nil
+	})
+	if begun, running := e.LivePermissionModes(th); begun != ask || running != ask {
+		t.Fatalf("confirmed: %q, %q", begun, running)
+	}
+}
+
+func TestPlanPickNoLongerAvailableAtDelivery(t *testing.T) {
+	ctx := t.Context()
+	e, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionAutoEdit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	// The card was accepted, but the agent reported a lower mode before delivery.
+	e.handleProviderEvent(ctx, e.session(th.ID), provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionSupervised})
+	e.deliverRequestResolution(ctx, th.ID, req.ID, pickedPlan(req.ID, protocol.PermissionAutoEdit).Resolution)
+	waitUntil(t, 5*time.Second, func() bool { return !e.HasActiveRun(th.ID) }, "agent still waiting for the answered plan")
+	if len(mock.Sessions()[0].RecordedResolutions()) != 0 || planOf(t, st, th.ID).Problem == "" {
+		t.Error("expected a refusal with a reason, without releasing the plan")
 	}
 }

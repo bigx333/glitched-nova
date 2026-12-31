@@ -51,7 +51,9 @@ func TestPhoneOffersToContinueAfterARestart(t *testing.T) {
 
 func TestPhoneSaysThatAChatContinuesAfterARestart(t *testing.T) {
 	st, _, tt := toolsChat(t, 320, 1, false)
-	st.Backend, st.Connection = &mockMobileBackend{}, state.ConnConnected
+	th, _ := st.FindThread(toolsThread)
+	hub := &archiveBackend{&mockMobileBackend{}, *th}
+	st.Backend, st.Connection = hub, state.ConnConnected
 	changeChat(st, tt, func() {
 		st.UpdateThreadCopies(toolsThread, func(th *protocol.Thread) {
 			th.Status, th.ActiveRunID, th.LastRunStatus, th.ContinuesSoon = protocol.ThreadStatusIdle, "", protocol.RunStatusAborted, true
@@ -63,5 +65,19 @@ func TestPhoneSaysThatAChatContinuesAfterARestart(t *testing.T) {
 	wantNoTexts(t, tt, chat.Continue)
 	if r := findRect(t, tt, text); r.X < 0 || r.X+r.W > 320 {
 		t.Errorf("the text is at %+v", r)
+	}
+
+	// The phone keeps the chat open without a desktop tab. Its roster
+	// still has the old state when neither of the new lists includes it.
+	changeChat(st, tt, func() {
+		st.ApplyCaptainRosters([]protocol.Thread{{ID: "cap"}}, map[string][]protocol.Thread{"cap": {*th}}, st.NextRosterGen(), st.RequestsSeq())
+		st.ShowThreads(nil)
+		st.ShowSubagents(nil)
+		st.RefreshOpenThreads()
+	})
+	advanceFrames(tt, 200*time.Millisecond)
+	wantNoTexts(t, tt, text)
+	if got, ok := st.KnownThread(toolsThread); !ok || got.ContinuesSoon {
+		t.Fatalf("chat still waiting: %+v", got)
 	}
 }

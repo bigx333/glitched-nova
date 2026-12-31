@@ -389,3 +389,32 @@ func TestACPSupervisedWithoutMatchingMode(t *testing.T) {
 		t.Fatal("allowed unverified read-only access")
 	}
 }
+
+func TestClaudePickedAccessClosesOlderGrants(t *testing.T) {
+	for _, granted := range []bool{false, true} {
+		s, _ := planSession(protocol.PermissionAutoEdit)
+		w := &modeWire{s: s, reply: `"subtype":"success","response":{"mode":"default"}`}
+		s.stdin = w
+		if granted {
+			s.allowedTools["Edit"] = true
+		}
+		s.ask(t, "old", "Bash", `{"command":"x"}`)
+		s.ask(t, "plan", protocol.ToolExitPlan, planInput)
+		err := s.RespondRequest(t.Context(), "plan", map[string]any{"decision": "allow", "access": "supervised", "afterPlan": "supervised"})
+		if granted {
+			if err != ErrPlanAccess {
+				t.Errorf("plan may inherit an earlier grant: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RespondRequest(t.Context(), "old", map[string]any{"decision": "always"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.last(t); got["behavior"] != "allow" || got["updatedPermissions"] != nil {
+			t.Errorf("old card should allow only this call: %v", got)
+		}
+	}
+}

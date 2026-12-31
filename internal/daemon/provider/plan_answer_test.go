@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -129,5 +130,67 @@ func TestPlanChangesAreTheUsersWords(t *testing.T) {
 	}
 	if got := w.last(t); got["behavior"] != "deny" || got["message"] != planChangesText+"Skip step 1" {
 		t.Errorf("answer = %v", got)
+	}
+}
+
+// Claude Code can only go to full access if it was started for that.
+func TestClaudeSaysWhichAccessAPlanCanHave(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		s, _ := planSession(protocol.PermissionPlan)
+		s.req.FullAfterPlan = launched
+		if got := s.PlanAccessProblem(protocol.PermissionFullAccess); (got == "") != launched {
+			t.Errorf("started for it %v: %q", launched, got)
+		}
+		if got := s.PlanAccessProblem(protocol.PermissionAutoEdit); got != "" {
+			t.Errorf("to accept edits: %q", got)
+		}
+	}
+}
+
+// modeWire is Claude Code's stdin. It answers a set_permission_mode with reply.
+type modeWire struct {
+	wire
+	s     *claudeSession
+	reply string
+}
+
+func (w *modeWire) Write(p []byte) (int, error) {
+	var f struct {
+		RequestID string `json:"request_id"`
+		Request   struct{ Subtype string }
+	}
+	if json.Unmarshal(p, &f) == nil && f.Request.Subtype == "set_permission_mode" {
+		go w.s.handleLine([]byte(`{"type":"control_response","response":{"request_id":"` + f.RequestID + `",` + w.reply + `}}`))
+	}
+	return w.wire.Write(p)
+}
+
+// A plan with a picked access is let go only once Claude Code has said that it is
+// in exactly that mode.
+func TestClaudeBeginsAPlanOnlyWithTheConfirmedAccess(t *testing.T) {
+	const ask, edits, full = protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	named := func(mode string) string { return `"subtype":"success","response":{"mode":"` + mode + `"}` }
+	for _, tc := range []struct {
+		picked protocol.PermissionMode
+		reply  string
+		begins bool
+	}{
+		{ask, named("default"), true},
+		{ask, named("manual"), true},
+		{ask, named("acceptEdits"), false},
+		{edits, named("acceptEdits"), true},
+		{edits, named("default"), false},
+		{full, named("bypassPermissions"), true},
+		{full, `"subtype":"error","error":"not launched with it"`, false},
+		{edits, `"subtype":"success"`, false},
+	} {
+		s, _ := planSession(protocol.PermissionPlan)
+		w := &modeWire{s: s, reply: tc.reply}
+		s.stdin = w
+		s.ask(t, "1", protocol.ToolExitPlan, planInput)
+		err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(tc.picked), "afterPlan": string(tc.picked)})
+		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || (err == nil) != tc.begins || err != nil && !errors.Is(err, ErrPlanAccess) {
+			t.Errorf("%s, answered %s: begins %v, %v", tc.picked, tc.reply, begins, err)
+		}
 	}
 }

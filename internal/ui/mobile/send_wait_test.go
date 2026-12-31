@@ -169,6 +169,31 @@ func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
 	}
 }
 
+func TestPhoneCompositionTakesAWaitingMessageBack(t *testing.T) {
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+	typeDraft(tt, sh, "Look")
+	st.Connection = state.ConnReconnecting
+	pickFrom(t, tt, "Files")
+	tapByLabel(t, tt, "Send message")
+	if !sh.waits() {
+		t.Fatal("send did not wait for the upload")
+	}
+	sh.ComposerEl.Focus()
+	tt.Frame()
+	tt.Compose(" here", 5)
+	if !sh.composerText.Composing() || sh.draftTextSig.Peek() != "Look" {
+		t.Fatal("expected an uncommitted edit")
+	}
+	st.Connection = state.ConnConnected
+	sh.uploadNext(st)
+	tt.Frame()
+	if len(be.sent) != 0 || sh.waits() {
+		t.Fatalf("sent %+v, waits %v", be.sent, sh.waits())
+	}
+	tt.TextInputState().Client.UnmarkText()
+	wantDraft(t, tt, sh, "after upload", "Look here", "notes.txt")
+}
+
 func TestPhoneNewLineTakesAWaitingMessageBack(t *testing.T) {
 	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
 	typeDraft(tt, sh, "Look")

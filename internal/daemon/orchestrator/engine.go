@@ -248,7 +248,7 @@ type Engine struct {
 	rested   map[string]restedSession // by thread, see rest.go
 
 	defaultAccessMu sync.RWMutex // Order inherited access changes with plan delivery.
-	turnModes sync.Map // Run ID to the protocol.PermissionMode it may use, until it ends.
+	turnModes       sync.Map     // Run ID to the protocol.PermissionMode it may use, until it ends.
 
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
@@ -328,6 +328,7 @@ type activeSession struct {
 	accessMu sync.Mutex // Serializes mode requests and answers that end plan mode.
 
 	promptSugEpoch    uint64 // of the thread, as the session began
+	givenPlan         string // The request of the last plan that the agent took with a picked access.
 	threadID          string
 	providerID        string
 	modelID           string
@@ -2000,16 +2001,21 @@ func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.
 
 // StopThread interrupts an in-flight turn (Teardown=false -> TurnControl.StopTurn)
 // or tears down the whole provider subprocess (Teardown=true -> TurnControl.Cancel).
-func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error {
+// Once a subagent's teardown returns without an error, the end of its run is stored.
+func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) (err error) {
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	var finish func(context.Context)
+	var ending string // The run whose end is waited for.
 	defer func() {
-		unlock()
+		unlock() // What ends the run may need the lock.
 		if finish != nil {
 			finish(ctx)
+		}
+		if err == nil && ending != "" {
+			err = e.awaitRunEnd(ctx, ending)
 		}
 	}()
 
@@ -2025,6 +2031,14 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	target, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
+	}
+	var backgroundErr error
+	if !p.Teardown && (target.Status == protocol.ThreadStatusBackground || target.Status == protocol.ThreadStatusIdle) {
+		backgroundErr = e.stopBackground(ctx, p.ThreadID, "")
+		if backgroundErr != nil && target.Status == protocol.ThreadStatusIdle {
+			return backgroundErr // No turn remains to interrupt.
+		}
+		// Still interrupt a held turn even if an individual request failed.
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
 	// After it, as a thread that waits no more may hear from its subagents.
@@ -2100,8 +2114,32 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if cold {
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
+	} else if p.Teardown && target.Subagent != nil {
+		ending = target.ActiveRunID
 	}
-	return nil
+	return backgroundErr
+}
+
+// awaitRunEnd waits until the end of a stopped run is stored, about as long as
+// a removed session keeps trying to.
+func (e *Engine) awaitRunEnd(ctx context.Context, runID string) error {
+	limit := time.NewTimer(e.lastTextLimit)
+	defer limit.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		run, err := e.store.GetRun(ctx, runID)
+		if err == nil && run.CompletedAt != nil || errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		select {
+		case <-tick.C:
+			continue
+		case <-ctx.Done():
+		case <-limit.C:
+		}
+		return protocol.NewRPCError(protocol.ErrCodePrecondition, "the subagent was told to stop, but the end of its run isn't saved yet", true)
+	}
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
@@ -2251,6 +2289,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if err := checkEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
+	if err := checkPlanAccess(existing, p.Resolution); err != nil {
+		return protocol.RuntimeRequest{}, false, err
+	}
 	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
@@ -2348,6 +2389,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
 		return existing, false, nil // Nobody would carry it out.
+	}
+	if resCopy.Access != "" {
+		if err := e.canCarryOut(ctx, existing.ThreadID, resCopy.Access); err != nil {
+			return protocol.RuntimeRequest{}, false, err
+		}
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -2450,7 +2496,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		// Only the call that asked takes a secret: any other way would store it.
 		unused = !own || !e.giveOwnAnswer(ctx, resolved, p.Resolution)
 	} else if own {
+		as := e.liveSession(resolved.ThreadID)
 		took := e.giveOwnAnswer(ctx, resolved, resCopy)
+		if as != nil && resCopy.Access != "" {
+			as.mu.Lock()
+			if as.givenPlan == resolved.ID {
+				resolved.AccessGiven = resCopy.Access
+			}
+			as.mu.Unlock()
+		}
 		// A permission cannot be delivered later. For example, ACP may
 		// have cancelled a stale card with no one-time approval option.
 		unused = !took && resolved.Kind == protocol.RequestKindPermission && protocol.Allows(resCopy.Decision)
@@ -6520,9 +6574,10 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
 		as.mu.Unlock()
 	}
-	if !hasTurn {
+	if !hasTurn && !e.retryingEnd(threadID) {
 		// No session has the thread's run, if it has one. Taking it away
-		// tells a turn whose session still starts not to begin.
+		// tells a turn whose session still starts not to begin. An end that
+		// is still to be stored does that itself.
 		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
 	}
 	if as != nil {
@@ -6644,7 +6699,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
 	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
-		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+		e.allowPlan(ctx, as, req, resolution.Access, func(after protocol.PermissionMode) error {
 			as.mu.Lock()
 			valid := !as.closed && as.stop == stopNothing && as.activeRunID == req.RunID
 			as.mu.Unlock()

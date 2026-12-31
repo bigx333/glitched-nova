@@ -98,6 +98,18 @@ func (c *permissionCards) canGrant(opened uint64, req protocol.RuntimeRequest) b
 	return opened == c.revision && !req.OnceOnly
 }
 
+// ErrPlanAccess is the answer of RespondRequest if the agent didn't confirm the
+// access that the user picked for its plan. What the process has now isn't known, so it must not go on.
+var ErrPlanAccess = errors.New("Claude Code didn't confirm the access you picked, so Nova stopped it before it began the plan.")
+
+// PlanAccessSession is implemented by sessions that may not be able to carry out
+// a plan with some access.
+type PlanAccessSession interface {
+	// PlanAccessProblem says to the user, beside the name of access, why the plan
+	// that waits can't be carried out with it, or "".
+	PlanAccessProblem(access protocol.PermissionMode) string
+}
+
 // PromptSuggestionController is an optional interface implemented by live
 // provider sessions that support runtime toggling of prompt prediction.
 type PromptSuggestionController interface {

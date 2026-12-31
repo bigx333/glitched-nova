@@ -9,6 +9,10 @@ import (
 // leave plan mode.
 const ToolExitPlan = "ExitPlanMode"
 
+// CapabilityPlanAccess is advertised by a daemon that knows
+// RuntimeRequestResolution.Access.
+const CapabilityPlanAccess = "plan-access"
+
 // EndsPlan reports whether allowing r ends plan mode.
 func (r RuntimeRequest) EndsPlan() bool {
 	return r.Kind == RequestKindPermission && strings.EqualFold(r.ToolName, ToolExitPlan)
@@ -38,6 +42,7 @@ type PlanCall struct {
 	Plan     string `json:"plan"`
 	Decision string `json:"planDecision,omitempty"` // of the answer, "" before it
 	Note     string `json:"planNote,omitempty"`     // what the user wants changed
+	Problem  string `json:"planProblem,omitempty"`  // why the agent didn't begin an allowed one
 }
 
 // PlanCall returns the plan that t handed in, if any.

@@ -503,6 +503,9 @@ type Thread struct {
 	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
 	// blank if the thread's machine doesn't know what the thread had before.
 	PlanEntry string `json:"planEntry,omitempty"`
+	// AccessAfterPlan is what a thread in plan mode goes back to after it. An
+	// older machine leaves it blank.
+	AccessAfterPlan PermissionMode `json:"accessAfterPlan,omitempty"`
 	// LivePermissionMode is the most the running turn may use. It stays at
 	// the old mode until the agent confirms a reduction. Older machines may omit it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
@@ -538,6 +541,9 @@ type ProviderRetry struct {
 // BackgroundTask is something that an agent started and that runs on after its
 // turn. Its name can be empty.
 type BackgroundTask struct {
+	// StopID is an opaque handle for this live task. Absent on older
+	// machines and for agents that can't stop one task.
+	StopID    string    `json:"stopId,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 }
@@ -809,6 +815,11 @@ type RuntimeRequestResolution struct {
 	// Outcome is what came of an allowed ToolCrossThreadSend, set by the hub.
 	// It is empty while the message is on its way.
 	Outcome string `json:"outcome,omitempty"`
+	// Access is what the agent carries out its plan with, as the user saw or
+	// picked it: exactly that, whatever the thread has by now. It goes only with a
+	// yes to a plan, and only to a machine with CapabilityPlanAccess: an older one
+	// ignores it. Without it the thread goes back to what it had before.
+	Access PermissionMode `json:"access,omitempty"`
 }
 
 // ToolCrossThreadSend is the ToolName of a card on which the user allows an
@@ -851,6 +862,13 @@ type RuntimeRequest struct {
 	Files      []RequestedFile           `json:"files,omitempty"`
 	// ProviderID is the agent that asks. The thread's can be another by now.
 	ProviderID string                    `json:"providerId,omitempty"`
+	// FullAccessProblem is why the agent can't carry out this plan, which waits,
+	// with full access. It is blank if it can.
+	FullAccessProblem string `json:"fullAccessProblem,omitempty"`
+	// AccessGiven is the picked access that the agent took with the yes to its plan.
+	// Only the result of that very answer has it: not if the agent refused, nor if
+	// the answer is sent again.
+	AccessGiven PermissionMode `json:"accessGiven,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
@@ -2109,6 +2127,7 @@ type HostSSHConfig struct {
 
 // HostSandboxMeta links a sandbox-backed Host to its SandboxAdapter instance.
 type HostSandboxMeta struct {
+	Managed        bool              `json:"managed"` // Keep false distinct from a pre-management record.
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
@@ -2293,6 +2312,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	Managed      bool              `json:"-"` // kept in HostSandboxMeta
 	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`

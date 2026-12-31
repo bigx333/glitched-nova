@@ -182,7 +182,11 @@ func (s *Server) keepSandboxProjects(ctx context.Context, h protocol.Host, proje
 func (s *Server) unrecordedCaptains(ctx context.Context, captains []protocol.Thread) []string {
 	ids := []string{} // Never nil, see CaptainListResult.
 	for _, c := range captains {
-		if !s.isRemoteHost(c.HostID) || !s.managesSandbox(ctx, c.HostID) {
+		if !s.isRemoteHost(c.HostID) {
+			continue
+		}
+		// A cached Captain is still unrecorded even if the machine was only listed.
+		if _, ok := s.sandboxOnRecord(ctx, c.HostID); !ok {
 			continue
 		}
 		if _, err := s.store.RemoteCaptain(ctx, c.ID); errors.Is(err, store.ErrNotFound) {
