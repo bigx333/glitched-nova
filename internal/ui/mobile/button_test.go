@@ -1,9 +1,12 @@
 package mobile
 
 import (
+	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -38,6 +41,33 @@ func TestButtonAndToastContrast(t *testing.T) {
 				"danger": theme.ToneDanger, "info": theme.ToneInfo,
 			} {
 				check("tonal "+tone, buttonFaceOf(p, ButtonTonal, v))
+			}
+		}
+	}
+}
+
+func TestMountedDisabledButtonContrast(t *testing.T) {
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(style.Padding(12), style.Background(style.Palette.Background)).Children(func() {
+			Button("remove", ButtonSpec{Variant: ButtonDangerFilled, Label: "Remove", Disabled: true})
+		})
+	}, 390, 84)
+	defer tt.Close()
+	tt.SetScale(3) // Sample solid pixels inside the label strokes.
+	for _, dark := range []bool{false, true} {
+		tt.SetDark(dark)
+		tt.Advance(time.Second)
+		r, ok := tt.Find("Remove")
+		if !ok {
+			t.Fatal("missing Remove button")
+		}
+		p := theme.PaletteFor(dark, theme.Overrides{})
+		f := disabledFace(p)
+		colors := colorsIn(tt.Image(), r)
+		for name, want := range map[string]style.Color{"label": f.ink, "fill": theme.Over(f.fill, p.Panel)} {
+			if colors[color.RGBA{R: want.R, G: want.G, B: want.B, A: 255}] == 0 {
+				t.Errorf("dark=%v: no disabled %s pixels in %v", dark, name, want)
 			}
 		}
 	}

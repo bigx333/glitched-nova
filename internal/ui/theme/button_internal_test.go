@@ -1,9 +1,12 @@
 package theme
 
 import (
+	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestButtonAndToastContrast(t *testing.T) {
@@ -53,5 +56,49 @@ func TestCustomDarkTextContrast(t *testing.T) {
 		if text <= secondary || secondary <= muted || muted < ContrastText {
 			t.Errorf("%s: text %.3f:1, secondary %.3f:1, muted %.3f:1, want distinct levels at or above %.1f:1", name, text, secondary, muted, ContrastText)
 		}
+	}
+}
+
+func TestMountedDestructiveButtonContrast(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ApplySystemTheme(Overrides{})
+		ui.Column().Style(style.Padding(12)).Children(func() {
+			Button("remove", ButtonSpec{Variant: ButtonDangerFilled, Label: "Remove"}).OnClick(func() {})
+		})
+	}, 160, 72)
+	defer tt.Close()
+	const scale = 3 // Sample solid pixels inside the label strokes.
+	tt.SetScale(scale)
+	for _, dark := range []bool{false, true} {
+		tt.SetDark(dark)
+		tt.Advance(time.Second)
+		r, ok := tt.Find("Remove")
+		if !ok {
+			t.Fatal("missing Remove button")
+		}
+		f := buttonFaceOf(PaletteFor(dark, Overrides{}), ButtonDangerFilled)
+		check := func(state string, fill style.Color) {
+			t.Helper()
+			tt.Advance(time.Second)
+			img := tt.Image()
+			px := img.RGBAAt(int((r.X+6)*scale), int(r.Center().Y*scale))
+			if got := style.RGB(px.R, px.G, px.B); got != fill {
+				t.Errorf("dark=%v %s: fill %v, want %v", dark, state, got, fill)
+			}
+			ink := color.RGBA{R: f.fgHover.R, G: f.fgHover.G, B: f.fgHover.B, A: 255}
+			for y := int((r.Y + 4) * scale); y < int((r.Y+r.H-4)*scale); y++ {
+				for x := int((r.X + 8) * scale); x < int((r.X+r.W-8)*scale); x++ {
+					if img.RGBAAt(x, y) == ink {
+						return
+					}
+				}
+			}
+			t.Errorf("dark=%v %s: no label pixels in %v", dark, state, ink)
+		}
+		tt.MoveTo(r.Center())
+		check("hover", f.hover)
+		tt.Press(r.Center(), 0)
+		check("pressed", f.pressed)
+		tt.Release(r.Center())
 	}
 }
