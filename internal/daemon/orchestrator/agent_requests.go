@@ -48,6 +48,8 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 		req.ID = uuid.NewString()
 	}
 
+	e.keepPlan(ctx, as, req) // Before anybody can answer: the answer goes beside it.
+
 	as.mu.Lock()
 	as.openRequests[req.ID] = req
 	as.requestNames[req.ID] = name
@@ -69,7 +71,6 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 		return
 	}
 	req = created
-	e.keepPlan(ctx, as, req)
 	e.ClearPromptSuggestion(as.threadID)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
 	e.publishRequest(ctx, req, protocol.HintInsert, now)

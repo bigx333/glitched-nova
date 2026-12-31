@@ -96,6 +96,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", AfterPlan: full}}); err != nil {
 				t.Fatal(err)
 			}
+			waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()[0].RecordedResolutions()) > 0 }, "the agent got no answer")
 			if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 1 || got[0].Resolution["afterPlan"] != string(c.agent) {
 				t.Errorf("the agent got %+v, want %s", got, c.agent)
 			}
@@ -132,6 +133,7 @@ func TestPlanToChangeStaysInPlanMode(t *testing.T) {
 	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny", Note: "Skip 1", AfterPlan: protocol.PermissionFullAccess}}); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()[0].RecordedResolutions()) > 0 }, "the agent got no answer")
 	got := mock.Sessions()[0].RecordedResolutions()
 	if len(got) != 1 || got[0].Resolution["note"] != "Skip 1" || got[0].Resolution["afterPlan"] != nil {
 		t.Errorf("the agent got %+v", got)

@@ -2228,7 +2228,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	e.answerAsk(resolved, dec == "allow")
-	e.planAnswered(ctx, resolved)
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
@@ -6131,6 +6130,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	}
 
 	as.mu.Lock()
+	req := as.openRequests[requestID]
 	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
@@ -6145,6 +6145,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
 	}
+	e.planAnswered(ctx, as, req, resolution) // The call may close once the agent has the answer.
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any

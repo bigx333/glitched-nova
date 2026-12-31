@@ -57,11 +57,9 @@ func (e *Engine) keepPlan(ctx context.Context, as *activeSession, req protocol.R
 	})
 }
 
-// planAnswered keeps the answer to a plan beside it. The agent hasn't got it
-// yet, so the call is still open.
-func (e *Engine) planAnswered(ctx context.Context, req protocol.RuntimeRequest) {
-	as := e.liveSession(req.ThreadID)
-	if as == nil || req.Plan() == "" || req.Resolution == nil {
+// planAnswered keeps the answer to a plan beside it, before the agent gets it.
+func (e *Engine) planAnswered(ctx context.Context, as *activeSession, req protocol.RuntimeRequest, answer protocol.RuntimeRequestResolution) {
+	if req.Plan() == "" {
 		return
 	}
 	as.mu.Lock()
@@ -75,7 +73,7 @@ func (e *Engine) planAnswered(ctx context.Context, req protocol.RuntimeRequest) 
 		as.mu.Unlock()
 		return
 	}
-	item.Meta, _ = json.Marshal(protocol.PlanCall{Plan: req.Plan(), Decision: req.Resolution.Decision, Note: req.Resolution.Note})
+	item.Meta, _ = json.Marshal(protocol.PlanCall{Plan: req.Plan(), Decision: answer.Decision, Note: answer.Note})
 	item.UpdatedAt = e.nowFn()
 	shown := *item
 	as.mu.Unlock()
