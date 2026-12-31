@@ -1936,55 +1936,37 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if s.launches.dismissCrew(p.ID) {
+		_, hostID, ended := s.endStart(ctx, p.ID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			return s.deleteRemoteThread(ctx, hostID, p)
+		var res any = protocol.OKResult{OK: true}
+		if hostID != "" {
+			res, err = s.deleteRemoteThread(ctx, hostID, p)
+		} else {
+			err = s.deleteThreadHere(ctx, p)
 		}
-		if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		s.untrackNewbornCaptain(p.ID)
-		th, _ := s.store.GetThread(ctx, p.ID)
-		if th.Kind == protocol.ThreadKindCaptain {
-			s.releaseCrew(ctx, p.ID)
-		}
-		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
-		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
-			return nil, err
-		}
-		s.engine.ClearPromptSuggestion(p.ID)
-		s.engine.CleanupThreadMCPConfig(p.ID)
-		s.engine.DeleteThreadSecrets(p.ID)
-		s.engine.WithdrawAsksAbout(ctx, p.ID)
-		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		if th.Subagent != nil {
-			s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
-		}
-		s.cleanupThreadVisualFiles(p.ID)
-		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
-		_ = s.snapshots.GCThread(p.ID)
-		s.engine.NotifyThreadChanged(p.ID)
-		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
-			ProjectID: th.ProjectID,
-			ThreadID:  p.ID,
-		})
-		return protocol.OKResult{OK: true}, nil
+		s.launches.dismissCrew(p.ID, false) // The failed start of it, if any.
+		return res, nil
 
 	case protocol.MethodThreadArchive:
 		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
-			s.launches.dismissCrew(p.ID)
-			th.Archived = true
-			return th, nil
+		hostID := ""
+		if !p.Value {
+			hostID = s.resolveThreadHost(ctx, p.ID)
+		} else if starting, at, ended := s.endStart(ctx, p.ID); ended {
+			starting.Archived = true
+			return starting, nil
+		} else {
+			hostID = at
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+		if hostID != "" {
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadArchive, p, &remote); err != nil {
 				return nil, err
@@ -2222,10 +2204,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := s.unstartedCrew(ctx, p.ThreadID); ok && s.launches.dismissCrew(p.ThreadID) {
+		_, hostID, ended := s.endStart(ctx, p.ThreadID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
@@ -3008,6 +2991,40 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
+	if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+		return err
+	}
+	s.untrackNewbornCaptain(p.ID)
+	th, _ := s.store.GetThread(ctx, p.ID)
+	if th.Kind == protocol.ThreadKindCaptain {
+		s.releaseCrew(ctx, p.ID)
+	}
+	_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+	if err := s.cleanupSubagents(ctx, th, &p); err != nil {
+		return err
+	}
+	s.engine.ClearPromptSuggestion(p.ID)
+	s.engine.CleanupThreadMCPConfig(p.ID)
+	s.engine.DeleteThreadSecrets(p.ID)
+	s.engine.WithdrawAsksAbout(ctx, p.ID)
+	if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+		return err
+	}
+	if th.Subagent != nil {
+		s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
+	}
+	s.cleanupThreadVisualFiles(p.ID)
+	_ = s.store.DeleteThreadArtifactBlobs(p.ID)
+	_ = s.snapshots.GCThread(p.ID)
+	s.engine.NotifyThreadChanged(p.ID)
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
+		ProjectID: th.ProjectID,
+		ThreadID:  p.ID,
+	})
+	return nil
 }
 
 // --- 9. captain.* ---

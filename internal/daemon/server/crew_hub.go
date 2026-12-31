@@ -449,13 +449,13 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	// that is still starting is on no machine that anything can go to.
 	mayReach := func(threadID string) (callTarget, error) {
 		t := callTarget{ID: threadID, CaptainID: captainID, Crew: captainID, Found: true}
-		th, launch := s.launches.crewThread(threadID) // First, as a start that ends leaves a link.
+		th, launch := s.unstartedCrew(ctx, threadID) // First, as a start that ends leaves a link.
 		link, err := s.store.CrewLink(ctx, threadID)
 		linked := err == nil && link.CaptainID == captainID
 		if !linked && !(launch && errors.Is(err, store.ErrNotFound) && s.crewCaptainOf(ctx, th) == captainID) {
 			return t, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
 		}
-		if t.HostID = s.remoteID(link.HostID); !linked || launch && th.LastError == "" {
+		if t.HostID = s.remoteID(link.HostID); !linked || launch && !s.mayBeMade(th) {
 			t.HostID = protocol.CloudProviderHostPrefix
 		}
 		t.Here = t.HostID == ""
