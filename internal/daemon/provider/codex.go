@@ -1037,6 +1037,11 @@ type codexSession struct {
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
 	// runUsage sums the per-response deltas of Codex turn usageTurnID.
 	usageTotal        *protocol.TokenUsage
+	contextTokens     int64 // in the context, as last told
+	compacting        bool
+	compactingFrom    int64 // contextTokens as a compaction began
+	compactedTo       int64 // what Codex counts in the context since then
+	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
 	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
@@ -2505,7 +2510,12 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		})
 
 	case "thread/compacted": // What older versions send.
-		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+		s.stateMu.Lock()
+		told, before := s.compactItems, s.contextTokens
+		s.stateMu.Unlock()
+		if !told {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
+		}
 
 	case "item/completed":
 		var p struct {
@@ -2514,7 +2524,15 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+			s.stateMu.Lock()
+			s.compactItems = true
+			how := CompactedEvent{Before: s.compactingFrom}
+			if s.compactedTo < how.Before {
+				how.After = s.compactedTo
+			}
+			s.compacting, s.compactingFrom, s.compactedTo = false, 0, 0
+			s.stateMu.Unlock()
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &how})
 			return
 		}
 		s.handleItemCompleted(params, rawLine)
@@ -2636,6 +2654,13 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 	}
 	it := wrapper.Item
 	if it.ID == "" {
+		return
+	}
+	if it.Type == "contextCompaction" {
+		s.stateMu.Lock()
+		s.compactItems, s.compacting, s.compactingFrom, s.compactedTo = true, true, s.contextTokens, 0
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventCompacting})
 		return
 	}
 	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" {
@@ -2880,6 +2905,11 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		if p.TokenUsage.Total != nil {
 			total := p.TokenUsage.Total.usage()
 			delta = codexUsageDelta(s.usageTotal, total, last)
+			if s.usageTotal != nil && s.usageTotal.TotalTokens == total.TotalTokens {
+				// No response used tokens: Codex has counted the context anew, as
+				// it does before it says that a compaction is over.
+				s.compactedTo = last.TotalTokens
+			}
 			s.usageTotal = &total
 		}
 		// Count only the turn in progress; a late update for a finished
@@ -2910,6 +2940,15 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		}
 	}
 
+	if ctxTokens.TotalTokens > 0 {
+		s.stateMu.Lock()
+		s.contextTokens = ctxTokens.TotalTokens
+		if s.compacting && s.compactingFrom == 0 {
+			// A session that was just resumed tells the size only now, first the old one.
+			s.compactingFrom = s.contextTokens
+		}
+		s.stateMu.Unlock()
+	}
 	var ctxUsage *protocol.ContextUsage
 	if p.TokenUsage.ModelContextWindow > 0 && ctxTokens.TotalTokens > 0 {
 		ctxUsage = &protocol.ContextUsage{
