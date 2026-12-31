@@ -2000,10 +2000,6 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.scroll.ScrollTo(0, 5000)
 		}},
-		{name: "machine-add-ssh", setup: func(g *mobileGallery) {
-			perHub(g.sh, pages.NewPages).Settings.AddMachineMode.Set(1)
-			openMachineItem(addMachineItem)(g)
-		}},
 		{name: "machines-end", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)
 			fillMachines(g.st)

@@ -272,7 +272,7 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 			GroupRow("mach-add-peer", GroupRowSpec{
 				Leading:  func() { IconTile("externaldrive", nil) },
 				Title:    "Add machine to this hub",
-				Subtitle: "Over Tailscale, by address or SSH. The phone stays on this hub.",
+				Subtitle: "Over Tailscale or by address. The phone stays on this hub.",
 				Chevron:  true,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
