@@ -435,6 +435,8 @@ type activeSession struct {
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
 	ledgerNotifications map[string]bool
+	// automaticSteers are the steers that weren't the user's.
+	automaticSteers map[string]bool
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -1097,6 +1099,8 @@ type turnSteerEffectPayload struct {
 	Notification  bool     `json:"notification,omitempty"`
 	StopEpoch     uint64   `json:"stopEpoch,omitempty"` // The thread's stops when it was sent.
 	News          bool     `json:"news,omitempty"`      // Crew news, which stays unread until the provider has it.
+	// StartedBy tells whose the steer is. Empty is the user's.
+	StartedBy protocol.RunStarter `json:"startedBy,omitempty"`
 }
 
 type turnInterruptEffectPayload struct {
@@ -1535,6 +1539,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		Text:          p.Text,
 		AttachmentIDs: attIDs,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
+		StartedBy:     p.StartedBy,
 	})
 
 	hint := protocol.HintEvent{
@@ -1553,6 +1558,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		messageID:     userMsg.ID,
 		text:          p.Text,
 		attachmentIDs: attIDs,
+		startedBy:     p.StartedBy,
 	})
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
@@ -2598,7 +2604,7 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	if err := e.RecordCommand(ctx, commandID, "message.queueSendNow", threadID); err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
+	return e.sendWithoutUserMessage(startedFor(ctx, target.StartedBy), threadID, target.Text, attIDs, delivery, target.Mode)
 }
 
 // joins has the run that a message goes into count as the user's, if the
@@ -4189,7 +4195,11 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 					if text == "" && len(attIDs) == 0 {
 						continue
 					}
-					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
+					var ids []string
+					for _, st := range groups[notification] {
+						ids = append(ids, st.ID)
+					}
+					_ = e.redispatchSteer(startedFor(context.Background(), as.steersBy(ids...)), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
 				}
 				for _, id := range news {
 					e.newsNotSteered(threadID, id, stopEpoch)
@@ -4841,7 +4851,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				}
 				return
 			}
-			if err := e.enqueueSteerRedispatch(context.Background(), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
+			if err := e.enqueueSteerRedispatch(startedFor(context.Background(), as.steersBy(st.ID)), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
 				// Keep it in the ledger: the session-end drain re-dispatches it.
 				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
 			}
@@ -5696,7 +5706,7 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			attIDs = append(attIDs, a.ID)
 		}
 		if internal {
-			_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			_, _ = e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode)
 			return
 		}
 		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
@@ -5740,7 +5750,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			e.newsNotSteered(p.ThreadID, p.SteerID, p.StopEpoch)
 			return nil
 		}
-		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
+		return e.redispatchSteer(startedFor(ctx, p.StartedBy), p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
 	e.finalReports.Delete(p.ThreadID) // What the run says from now on isn't in it.
 	if as == nil {
@@ -5788,6 +5798,12 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			as.ledgerNotifications = make(map[string]bool)
 		}
 		as.ledgerNotifications[p.SteerID] = true
+	}
+	if p.StartedBy == protocol.RunByItself {
+		if as.automaticSteers == nil {
+			as.automaticSteers = make(map[string]bool)
+		}
+		as.automaticSteers[p.SteerID] = true
 	}
 	as.mu.Unlock()
 	e.armSteer(as, p.SteerID, p.Notification)
@@ -5852,7 +5868,7 @@ func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (a
 	if len(steerIDs) == 0 || as.closed {
 		return func() {}
 	}
-	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)}
+	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...), startedBy: as.steersByLocked(steerIDs...)}
 	as.followUp = fu
 	return func() {
 		as.mu.Lock()
@@ -5865,7 +5881,7 @@ func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (a
 
 // createFollowUpRun inserts the run a follow-up turn after an errored run
 // streams into. openFollowUpTurn sets the thread's runtime state.
-func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (protocol.Run, error) {
+func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession, by protocol.RunStarter) (protocol.Run, error) {
 	now := e.nowFn()
 	existing, _ := e.store.ListRuns(ctx, as.threadID)
 	run := protocol.Run{
@@ -5876,9 +5892,7 @@ func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (prot
 		ModelID:    as.modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
-	}
-	if len(existing) > 0 { // What it answers went into that one.
-		run.StartedBy = existing[len(existing)-1].StartedBy
+		StartedBy:  by,
 	}
 	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO runs (
@@ -5956,6 +5970,7 @@ func (e *Engine) enqueueSteerRedispatch(ctx context.Context, threadID, steerID, 
 		Text:        text,
 		Attachments: e.resolveAttachments(ctx, attachmentIDs),
 		Mode:        mode,
+		StartedBy:   starterOf(ctx, mode == queuedMessageModeNotification),
 	})
 	if err != nil {
 		log.Printf("orchestrator: queue undelivered steer %s for thread %s: %v", steerID, threadID, err)
@@ -5981,6 +5996,7 @@ func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectP
 		Text:        p.Text,
 		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
 		Mode:        steerQueueMode(p.Notification),
+		StartedBy:   p.StartedBy,
 	}
 	enqueueAndHint := func(fn func() (protocol.QueuedMessage, error)) error {
 		saved, err := fn()

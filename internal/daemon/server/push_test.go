@@ -135,6 +135,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		return at
 	}
 	end := done(crew.ID, time.Time{})
+	wants("crew that the user started", crew.ID, "Finished")
 	send(crew)
 	wants("crew that the user wrote to", crew.ID, "Finished")
 	end = done(crew.ID, end)

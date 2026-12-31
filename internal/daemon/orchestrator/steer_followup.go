@@ -33,6 +33,8 @@ type followUpTurn struct {
 	// because the provider started the turn on its own.
 	runID   string
 	steerID string
+	// startedBy tells whose a new run is.
+	startedBy protocol.RunStarter
 	// extraSteers were written while the follow-up was awaited. The provider
 	// may answer them inside the follow-up or as turns of their own.
 	extraSteers []string
@@ -466,7 +468,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	// again if another path takes the follow-up before the reopen.
 	runID, newRunOrdinal := fu.runID, 0
 	if runID == "" {
-		run, err := e.createFollowUpRun(ctx, as)
+		run, err := e.createFollowUpRun(ctx, as, fu.startedBy)
 		if err != nil {
 			e.finishFollowUpIfArmed(as, fu, true)
 			return

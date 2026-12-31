@@ -521,6 +521,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		Attachments: attachments,
 		Mode:        mode,
 		CreatedAt:   now,
+		StartedBy:   starterOf(ctx, mode == queuedMessageModeNotification),
 	}
 
 	hint := protocol.HintEvent{
@@ -537,9 +538,9 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ThreadID:    thread.ID,
 		ProjectionStatements: append([]sqlite.Statement{
 			{
-				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
-				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano()},
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, started_by)
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), string(qm.StartedBy)},
 			},
 		}, projections...),
 		Events: []store.EventInput{
@@ -575,6 +576,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		Notification:  notification,
 		News:          len(news) > 0,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
+		StartedBy:     starterOf(ctx, notification),
 	})
 	if len(news) > 0 {
 		e.steeredNews.Store(steerID, news)
@@ -587,7 +589,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 				SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
-			joins(redispatchedBy(notification), thread.ActiveRunID),
+			joins(starterOf(ctx, notification), thread.ActiveRunID),
 		}, projections...),
 		Effects: []store.EffectInput{
 			{
@@ -604,15 +606,6 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		e.steeredNews.Delete(steerID)
 	}
 	return err
-}
-
-// redispatchedBy tells whose words go to an agent without a user message of
-// their own: a notification, or else a steer that is delivered again.
-func redispatchedBy(notification bool) protocol.RunStarter {
-	if notification {
-		return protocol.RunByItself
-	}
-	return protocol.RunByUser
 }
 
 func (e *Engine) startNotificationTurnLocked(
@@ -655,7 +648,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
-		StartedBy:  redispatchedBy(notification),
+		StartedBy:  starterOf(ctx, notification),
 	}
 
 	e.turnModes.Store(run.ID, permMode)

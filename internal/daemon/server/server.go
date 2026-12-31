@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2317,13 +2318,13 @@ func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
 	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
 }
 
-// startedBy is for the runs that a call starts. If it comes from an app, a
-// thread's first run is left open: the thread may be crew.
-func startedBy(ctx context.Context) protocol.RunStarter {
+// startedBy tells whose a message is: automatic if an agent calls, else what the
+// hub says that passes it on, if one does, else the user's.
+func startedBy(ctx context.Context, said protocol.RunStarter) protocol.RunStarter {
 	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 		return protocol.RunByItself
 	}
-	return ""
+	return cmp.Or(said, protocol.RunByUser)
 }
 
 func rpcScopeFromContext(ctx context.Context) protocol.Scope {
