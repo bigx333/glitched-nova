@@ -74,6 +74,15 @@ func parseObject(s string) (o object, whole bool) {
 	return o, false
 }
 
+// afterFirst returns what follows the JSON value that s begins with.
+func afterFirst(s string) string {
+	dec := json.NewDecoder(strings.NewReader(s))
+	if _, err := value(dec); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s[dec.InputOffset():])
+}
+
 // mend closes what a cut JSON text has open.
 func mend(s string) string {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "..."), "…")
@@ -159,11 +168,24 @@ func value(dec *json.Decoder) (any, error) {
 // otherwise as text.
 func Result(output string, names Names) (fields []Field, text string) {
 	s := strings.TrimSpace(output)
-	if o, _ := parseObject(s); o != nil {
-		if fields = o.fields(names); len(fields) > 0 {
+	if o, whole := parseObject(s); o != nil {
+		fields = o.fields(names)
+		rest := afterFirst(s)
+		switch {
+		case !whole && len(fields) == 0:
+			return nil, output // It only begins like an object.
+		case rest == "" && len(fields) == 0:
+			return nil, "Done"
+		case rest == "":
 			return fields, ""
+		case strings.HasPrefix(rest, "{") && afterFirst(rest) != "":
+			return nil, output // a log, with an object on each line
 		}
-		return nil, "Done"
+		more, text := Result(rest, names)
+		if fields = append(fields, more...); len(fields) > 0 && empty.MatchString(text) {
+			text = ""
+		}
+		return fields, text
 	}
 	if strings.HasPrefix(s, "[") {
 		if v, err := value(json.NewDecoder(strings.NewReader(s))); err == nil {

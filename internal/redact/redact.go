@@ -17,7 +17,7 @@ const MinLength = 8
 
 // Text replaces each of values in s, MinLength bytes or longer, with
 // its name in brackets, longest first, so a value contained inside another
-// matches the longer one.
+// matches the longer one. It finds them as JSON writes them too.
 func Text(s string, values map[string]string) string {
 	s, _ = redact(s, values, false)
 	return s
@@ -45,9 +45,9 @@ func Cut(s string, values map[string]string) string {
 		return s
 	}
 	for _, h := range hiddenValues(values) {
-		for n := min(len(h.value)-1, len(body)); n >= minCut; n-- {
-			if strings.HasSuffix(body, h.value[:n]) {
-				return body[:len(body)-n] + "[" + h.name + "]..."
+		for i := range len(body) {
+			if _, begun := find(body[i:], h.value); begun >= minCut {
+				return body[:i] + "[" + h.name + "]..."
 			}
 		}
 	}
@@ -60,8 +60,8 @@ func Tail(s string, values map[string]string) string {
 	s = Text(s, values)
 	for _, h := range hiddenValues(values) {
 		for n := min(len(h.value)-1, len(s)); n >= minCut; n-- {
-			if strings.HasPrefix(s, h.value[len(h.value)-n:]) {
-				return "[" + h.name + "]" + s[n:]
+			if end, _ := find(s, h.value[len(h.value)-n:]); end > 0 {
+				return "[" + h.name + "]" + s[end:]
 			}
 		}
 	}
@@ -87,18 +87,20 @@ func redact(s string, values map[string]string, hold bool) (string, string) {
 	if len(hidden) == 0 {
 		return s, ""
 	}
-	longest := len(hidden[0].value)
 	var out strings.Builder
 	i := 0
 	for i < len(s) {
-		if hold && len(s)-i < longest && couldStart(s[i:], hidden) {
-			break
+		if hold && slices.ContainsFunc(hidden, func(h secret) bool {
+			_, begun := find(s[i:], h.value)
+			return begun >= 0
+		}) {
+			break // More streamed text could complete it.
 		}
 		matched := false
 		for _, h := range hidden {
-			if strings.HasPrefix(s[i:], h.value) {
+			if end, _ := find(s[i:], h.value); end > 0 {
 				out.WriteString("[" + h.name + "]")
-				i += len(h.value)
+				i += end
 				matched = true
 				break
 			}
@@ -110,38 +112,6 @@ func redact(s string, values map[string]string, hold bool) (string, string) {
 		}
 	}
 	return out.String(), s[i:]
-}
-
-// couldStart reports whether rest, shorter than some value, is a prefix of
-// one of them so more streamed text could complete it.
-func couldStart(rest string, hidden []secret) bool {
-	return slices.ContainsFunc(hidden, func(h secret) bool {
-		return len(rest) < len(h.value) && strings.HasPrefix(h.value, rest)
-	})
-}
-
-// Output is Text for what a tool printed: it may be a JSON document, or have
-// some among its lines, with secrets written as JSON escapes them.
-func Output(s string, values map[string]string) string {
-	if len(hiddenValues(values)) == 0 {
-		return s
-	}
-	s = Text(s, values)
-	document := func(s string) (string, bool) {
-		in := strings.TrimSpace(s)
-		if !strings.HasPrefix(in, "{") && !strings.HasPrefix(in, "[") && !strings.HasPrefix(in, `"`) || !json.Valid([]byte(in)) {
-			return s, false
-		}
-		return string(JSON(json.RawMessage(s), values)), true
-	}
-	if whole, ok := document(s); ok {
-		return whole
-	}
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i], _ = document(l)
-	}
-	return strings.Join(lines, "\n")
 }
 
 // JSON is Text for a JSON document: it redacts each decoded string
@@ -162,7 +132,7 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
-			s := Output(v, values) // JSON in a string has its own escapes.
+			s := Text(v, values)
 			changed = changed || s != v
 			return s
 		case []any:

@@ -9,5 +9,4 @@ var (
 	RedactCut    = redact.Cut
 	RedactTail   = redact.Tail
 	RedactJSON   = redact.JSON
-	RedactOutput = redact.Output
 )

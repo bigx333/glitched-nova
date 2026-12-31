@@ -2995,10 +2995,8 @@ func (it codexItemPayload) output() string {
 	if json.Unmarshal([]byte(text), &same) == nil && reflect.DeepEqual(same, structured) {
 		return text // Many tools give their answer in both forms.
 	}
-	// On one line, where redact.Output finds it.
-	var line bytes.Buffer
-	_ = json.Compact(&line, result.Structured)
-	return strings.TrimSpace(text + "\n" + line.String())
+	// The data comes first: long texts lose their end.
+	return strings.TrimSpace(string(result.Structured) + "\n" + text)
 }
 
 // input returns the arguments of the call as a JSON object, or "".

@@ -221,9 +221,9 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 				renderToolFields(f)
 			})
 		})
-		ui.Show(func() bool { return !hasFields() || failed() != "" }, func() {
+		ui.Show(func() bool { return !hasFields() || text() != "" || failed() != "" }, func() {
 			codeWell(func() {
-				ui.Show(func() bool { return !hasFields() && (text() != "" || failed() == "") }, func() {
+				ui.Show(func() bool { return text() != "" || !hasFields() && failed() == "" }, func() {
 					LabelBind(Mono, func() string { return nonEmpty(text(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
 				})
 				ui.Show(func() bool { return failed() != "" }, func() {

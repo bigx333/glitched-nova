@@ -23,21 +23,68 @@ func TestSecretsWithinJSON(t *testing.T) {
 	}
 }
 
-func TestSecretsInOutput(t *testing.T) {
+func TestSecretsInTextWithJSON(t *testing.T) {
 	values := map[string]string{"KEY": `pa"ss\wo<rd&12345`, "PEM": "first line\nsecond line"}
 	line, _ := json.Marshal(map[string]string{"text": values["KEY"]})
 	for in, want := range map[string]string{
-		"OK\n" + string(line) + "\nend":    "OK\n" + `{"text":"[KEY]"}` + "\nend",
-		`[1] ` + values["KEY"]:             "[1] [KEY]",
-		`["` + "x" + `"] ` + values["PEM"]: `["x"] [PEM]`,
-		"  indented\n{not json":            "  indented\n{not json",
+		"OK\n" + string(line) + "\nend":                        "OK\n" + `{"text":"[KEY]"}` + "\nend",
+		`[1] ` + values["KEY"]:                                 "[1] [KEY]",
+		`["` + "x" + `"] ` + values["PEM"]:                     `["x"] [PEM]`,
+		"```json\n{\n  \"text\": " + string(line) + "\n}\n```": "```json\n{\n  \"text\": {\"text\":\"[KEY]\"}\n}\n```",
+		"  indented\n{not json":                                "  indented\n{not json",
 	} {
-		if got := Output(in, values); got != want {
+		if got := Text(in, values); got != want {
 			t.Errorf("%q reads %q, not %q", in, got, want)
 		}
 	}
 	// What follows a document is no part of it, and stays.
 	if got := string(JSON(json.RawMessage(string(line)+" and "+values["KEY"]), values)); !strings.HasSuffix(got, " and [KEY]") {
 		t.Error(got)
+	}
+}
+
+// However a secret is written and cut into pieces, a stream shows none of it.
+func TestSecretsInAStreamOfJSON(t *testing.T) {
+	const secret = "pa\"ss\\wo<rd&é😀1\n2345"
+	values := map[string]string{"KEY": secret}
+	texts := []string{secret}
+	for range 3 {
+		last := texts[len(texts)-1]
+		b, _ := json.Marshal(last)
+		texts = append(texts, strings.Trim(string(b), `"`))
+	}
+	texts = append(texts, `pa\u0022ss\\wo\u003Crd\u0026\u00e9\ud83d\ude001\u000a2345`)
+	for _, written := range texts {
+		in := "before " + written + " after"
+		for size := 1; size <= len(in); size++ {
+			got, kept := "", ""
+			for i := 0; i < len(in); i += size {
+				shown, k := Stream(kept+in[i:min(i+size, len(in))], values, false)
+				got, kept = got+shown, k
+			}
+			shown, _ := Stream(kept, values, true)
+			if got += shown; got != "before [KEY] after" {
+				t.Fatalf("%s in pieces of %d reads %q", written, size, got)
+			}
+		}
+		for n := len("before ") + 40; n < len("before ")+len(written); n++ {
+			if got := Cut(in[:n]+"...", values); got != "before [KEY]..." {
+				t.Errorf("cut to %q reads %q", in[:n], got)
+			}
+		}
+	}
+	for _, s := range []string{`C:\new\path\`, `\\\`, `\u12`, `\ud83d\u0041`, "pa"} {
+		if got := Text(s, values); got != s {
+			t.Errorf("%q reads %q", s, got)
+		}
+	}
+}
+
+func BenchmarkText(b *testing.B) {
+	values := map[string]string{"A": `pa"ss\wo<rd&12345`, "B": "sk-ant-0123456789", "C": "ghp_0123456789"}
+	s := strings.Repeat(`{"path":"C:\\new","text":"some \"words\" of a page"}`+"\n", 20000)
+	b.SetBytes(int64(len(s)))
+	for b.Loop() {
+		Text(s, values)
 	}
 }

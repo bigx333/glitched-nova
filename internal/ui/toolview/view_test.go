@@ -183,6 +183,25 @@ func TestEditOfOnlySpaceShows(t *testing.T) {
 	}
 }
 
+func TestResultInMoreThanOnePiece(t *testing.T) {
+	for _, tc := range []struct{ output, fields, text string }{
+		{"{\"code\":\"CAP-1\"}\n{\"ok\":true}", "Code=CAP-1", ""},
+		{"{\"ok\":true}\n{\"code\":\"CAP-1\"}", "Code=CAP-1", ""},
+		{"{\"code\":\"CAP-1\"}\nOK", "Code=CAP-1", ""},
+		{"{\"code\":\"CAP-1\"}\nMade the issue.", "Code=CAP-1", "Made the issue."},
+		{"{\"a\":1}\n{\"a\":2}\n{\"a\":3}", "", "{\"a\":1}\n{\"a\":2}\n{\"a\":3}"},
+		{"{not json", "", "{not json"},
+	} {
+		fields, text := Result(tc.output, names)
+		if texts(fields) != tc.fields || text != tc.text {
+			t.Errorf("%s gives %q and %q", tc.output, texts(fields), text)
+		}
+		if SaysNothing(protocol.TurnItem{Phase: protocol.TurnPhaseDone}, tc.output) {
+			t.Errorf("%s is hidden", tc.output)
+		}
+	}
+}
+
 func TestDiff(t *testing.T) {
 	for _, tc := range []struct{ old, new, want string }{
 		{"a\nb\nc\nd\ne", "a\nb\nX\nd\ne", "  a\n  b\n- c\n+ X\n  d\n  e"},

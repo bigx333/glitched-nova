@@ -4247,8 +4247,8 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		if cp.InputJSON != "" {
 			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
 		}
-		cp.OutputPreview = secrets.RedactOutput(cp.OutputPreview, vals)
-		cp.Error = secrets.RedactOutput(cp.Error, vals)
+		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
+		cp.Error = secrets.Redact(cp.Error, vals)
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
