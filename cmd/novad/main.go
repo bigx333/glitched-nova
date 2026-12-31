@@ -182,15 +182,19 @@ func parseDaemonFlags(args []string, stdout, stderr io.Writer) (daemonFlags, err
 	return df, nil
 }
 
+func listenAddrOf(df daemonFlags, paths lifecycle.Paths) string {
+	if addr := strings.TrimSpace(df.listen); addr != "" {
+		return addr
+	}
+	return fmt.Sprintf("127.0.0.1:%d", paths.Port)
+}
+
 func resolveDaemonStartup(df daemonFlags) (paths lifecycle.Paths, listenAddr string, tokens *lifecycle.TokenPair, err error) {
 	paths, err = resolveCLIPaths(df.dataDir, df.port, df.dev)
 	if err != nil {
 		return lifecycle.Paths{}, "", nil, err
 	}
-	listenAddr = strings.TrimSpace(df.listen)
-	if listenAddr == "" {
-		listenAddr = fmt.Sprintf("127.0.0.1:%d", paths.Port)
-	}
+	listenAddr = listenAddrOf(df, paths)
 
 	remoteTok, tokErr := lifecycle.ReadRemoteTokenWithEnv(df.remoteTokenFile, df.remoteTokenEnv)
 	// Only "nothing configured" means no remote access: a file that was named
@@ -224,26 +228,32 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if df.newTokenFile != "" {
 		return takeOverAndServe(df, stdout, stderr)
 	}
-	return serve(df, stdout, stderr, func() {})
+	return serve(df, nil, stdout, stderr, func() {})
 }
 
 // serve runs the daemon until it is stopped. It calls started once it listens.
-func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
+// Without a claim it gets one first, and changes nothing if it can't.
+func serve(df daemonFlags, claim *lifecycle.Claim, stdout, stderr io.Writer, started func()) error {
+	defer func() { claim.Release() }()
 	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
 	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
 	if err != nil {
 		return err
 	}
+	explicitListen := strings.TrimSpace(df.listen) != ""
+	defaultPort := lifecycle.DefaultPort(paths.Mode)
+	if claim == nil {
+		fallback := !explicitListen && (df.port < 0 || df.port == defaultPort)
+		claim, err = lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddrOf(df, paths), fallback)
+		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+			return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
+		} else if err != nil {
+			return err
+		}
+	}
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
 	}
-	lock, err := lifecycle.AcquireLock(paths.DataDir)
-	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
-	} else if err != nil {
-		return err
-	}
-	defer lock.Unlock()
 	// Only now: the last one to have the lock may have changed the token.
 	_, listenAddr, tokens, err := resolveDaemonStartup(df)
 	if err != nil {
@@ -268,9 +278,6 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 		remoteToken = tokens.Full
 	}
 
-	explicitListen := strings.TrimSpace(df.listen) != ""
-	defaultPort := lifecycle.DefaultPort(paths.Mode)
-	allowEphemeralFallback := !explicitListen && (df.port < 0 || df.port == defaultPort)
 	strictListenAddr := explicitListen || (df.port > 0 && df.port != defaultPort)
 
 	sandboxGitHub, err := setUpSandboxGitHub(paths.DataDir)
@@ -279,17 +286,17 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	}
 
 	srv, err := server.New(server.Config{
-		SandboxGitHub:          sandboxGitHub,
-		DataDir:                paths.DataDir,
-		SkipLock:               true, // has it above
-		ListenAddr:             listenAddr,
-		Version:                appVersion,
-		BuildID:                lifecycle.ExecutableBuildID(buildID),
-		SocketPath:             paths.SocketFile,
-		Tokens:                 tokens,
-		RemoteToken:            remoteToken,
-		AllowEphemeralFallback: allowEphemeralFallback,
-		StrictListenAddr:       strictListenAddr,
+		SandboxGitHub:    sandboxGitHub,
+		DataDir:          paths.DataDir,
+		Listener:         claim.Listener,
+		SkipLock:         true, // has it, like the port
+		ListenAddr:       listenAddr,
+		Version:          appVersion,
+		BuildID:          lifecycle.ExecutableBuildID(buildID),
+		SocketPath:       paths.SocketFile,
+		Tokens:           tokens,
+		RemoteToken:      remoteToken,
+		StrictListenAddr: strictListenAddr,
 		// Signals stay caught: a stop also sends SIGTERM, which would end the
 		// daemon in the middle of its shutdown.
 		OnShutdown: requestStop,

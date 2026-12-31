@@ -115,6 +115,15 @@ func startNovad(t *testing.T, cwd, exe, as string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// take is takeOver, without what the caller has to give up.
+func take(t *testing.T, dir, addr, staged, active string) (kept bool, err error) {
+	t.Helper()
+	claim, lock, err := takeOver(t.Context(), dir, addr, staged, active)
+	claim.Release()
+	_ = lock.Unlock()
+	return claim == nil && err == nil, err
+}
+
 func portOf(addr string) string {
 	_, port, _ := net.SplitHostPort(addr)
 	return port
@@ -219,16 +228,17 @@ func TestTakeOver(t *testing.T) {
 		{name: "its token's file is gone", as: "ready", active: token, tokenIs: "gone"},
 		{name: "its token can't be read", as: "ready", active: token, tokenIs: "a directory", fails: "isn't clear which token", leave: true},
 		{name: "its token's file can't be looked at", as: "ready", active: token, tokenIs: "a loop", fails: "isn't clear which token", leave: true},
-		{name: "has no lock", as: "ready?", active: token, leave: true},
-		{name: "has no lock and another token", as: "ready?", leave: true},
+		{name: "has a lock that isn't seen", as: "ready?", active: token, kept: true},
+		{name: "has a lock that isn't seen and another token", as: "ready?"},
+		{name: "another version has a lock that isn't seen", exe: otherVersion, as: "silent?", active: token},
 		{name: "isn't ready", as: "busy", active: token, fails: unclear, leave: true},
 		{name: "isn't ready and has another token", as: "busy", fails: unclear, leave: true},
 		{name: "is too slow", as: "silent", fails: unclear, leave: true},
 		{name: "doesn't say who it is", as: "nobody", active: token, fails: unclear, leave: true},
-		{name: "gives up its lock", as: "leaves", active: token, fails: "by something else meanwhile. Try again", leave: true},
-		{name: "gives up its lock and has another token", as: "leaves", fails: "by something else meanwhile. Try again", leave: true},
-		{name: "another data directory", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}, leave: true},
-		{name: "doesn't stop", as: "ready!", fails: "did not stop within 1s, so no new one was started: daemon lock already held (pid {pid})", leave: true},
+		{name: "gives up its lock", as: "leaves", active: token, kept: true},
+		{name: "gives up its lock and has another token", as: "leaves"},
+		{name: "another data directory", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}, fails: "address already in use: the novad with process ID {pid} uses it, for another data folder", leave: true},
+		{name: "doesn't stop", as: "ready!", fails: "did not stop within 1s, so no new one was started: process {pid} still runs", leave: true},
 		{name: "is starting", as: "busy+", args: takingOver, fails: "still starting. Try again later, or stop and start the sandbox if that doesn't help: daemon lock already held (pid {pid})", leave: true},
 		{name: "under another program", as: "ready", active: token, args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}", "--remote-token-file", "{dir}/remote-token"}, fails: "process {pid} uses", leave: true},
 	} {
@@ -273,7 +283,8 @@ func TestTakeOver(t *testing.T) {
 				}
 			}
 
-			kept, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active)
+			claim, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active)
+			kept := claim == nil && err == nil
 			fails := strings.ReplaceAll(tc.fails, "{pid}", fmt.Sprint(old.Process.Pid))
 			if kept != tc.kept || (err != nil) != (fails != "") || err != nil && !strings.Contains(err.Error(), fails) {
 				t.Errorf("kept %v, error %v", kept, err)
@@ -281,6 +292,10 @@ func TestTakeOver(t *testing.T) {
 			if held, _, _ := lifecycle.IsLockHeld(starts); !held {
 				t.Error("other starts don't have to wait")
 			}
+			if held, holder, _ := lifecycle.IsLockHeld(dir); claim != nil && (!held || holder != os.Getpid()) {
+				t.Error("it doesn't have the lock that it claims")
+			}
+			claim.Release()
 			_ = lock.Unlock()
 			want := token
 			if tc.fails != "" {
@@ -320,8 +335,7 @@ func TestTakeOverLeavesANewHolderAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = next.Process.Kill(); _ = next.Wait() })
-		kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
-		_ = lock.Unlock()
+		kept, err := take(t, dir, addr, staged, active)
 		if kept || err == nil || !strings.Contains(err.Error(), "by something else meanwhile") {
 			t.Errorf("%s: kept %v, error %v", before, kept, err)
 		}
@@ -360,13 +374,12 @@ func TestTakeOverDoesNotTrustAnotherProgram(t *testing.T) {
 			}
 			// It is told to listen there, but doesn't yet.
 			old := startNovad(t, dir, exe, "ready", "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active, "--remote-token-env", "NO_LISTENER")
-			kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
-			_ = lock.Unlock()
+			kept, err := take(t, dir, addr, staged, active)
 			srv.Close()
-			if kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
+			if kept || err == nil || !strings.Contains(err.Error(), "address already in use") {
 				t.Errorf("%s, %s: kept %v, error %v", reply, before, kept, err)
 			}
-			if !slices.Equal(asked, []string{"GET /healthz []"}) {
+			if len(asked) > 0 { // The system says who has the port.
 				t.Errorf("%s, %s: the other program was asked %q", reply, before, asked)
 			}
 			if held, pid, _ := lifecycle.IsLockHeld(dir); !held || pid != old.Process.Pid {
@@ -568,20 +581,18 @@ func TestTakeOverLeavesAFrozenNovadAlone(t *testing.T) {
 			t.Fatal("it doesn't listen")
 		}
 	}
-	take := func(token string) (bool, error) {
+	takeWith := func(token string) (bool, error) {
 		t.Helper()
 		if err := lifecycle.WriteRemoteToken(staged, token); err != nil {
 			t.Fatal(err)
 		}
-		kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
-		_ = lock.Unlock()
-		return kept, err
+		return take(t, dir, addr, staged, active)
 	}
 	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
 	for _, token := range []string{"its-token", "another"} {
-		if kept, err := take(token); kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
+		if kept, err := takeWith(token); kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
 			t.Errorf("%s: kept %v, error %v", token, kept, err)
 		}
 	}
@@ -589,7 +600,7 @@ func TestTakeOverLeavesAFrozenNovadAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	askNovadTimeout = origAsk
-	if kept, err := take("its-token"); !kept || err != nil {
+	if kept, err := takeWith("its-token"); !kept || err != nil {
 		t.Errorf("once it goes on: kept %v, error %v", kept, err)
 	}
 	if status := ticketStatus(t, addr, "its-token"); status != http.StatusOK {

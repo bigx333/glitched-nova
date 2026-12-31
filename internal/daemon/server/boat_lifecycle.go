@@ -235,6 +235,43 @@ func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
 	})
 }
 
+// findOldNovads finds the Boat machines where a setup by an older hub failed and
+// left the novad from before it running. Their next use sets them up again. One
+// that works is left alone until it is done. It looks once at each: a setup by
+// this hub notes itself that it failed.
+func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
+	if s.cfg.SkipSandboxBootstrap {
+		return
+	}
+	slots := make(chan struct{}, 8)
+	s.eachRunningSandbox(ctx, func(h protocol.Host) {
+		if _, done := s.setupsLookedAt.Load(h.ID); done || h.Sandbox.ProviderID != protocol.SandboxProviderBoat ||
+			h.Status == protocol.HostStatusProvisioning || h.Sandbox.NeedsBootstrap {
+			return
+		}
+		slots <- struct{}{}
+		defer func() { <-slots }()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		left, err := sandbox.OldNovadLeft(ctx, s.sandboxes, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+		if err == nil && left {
+			var health protocol.HealthStatus
+			if health, err = s.hosts.ProbeHostHealth(ctx, h.ID); err == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0) {
+				return
+			}
+		}
+		if err != nil {
+			slog.Warn("look at the setup of a sandbox", "host", h.ID, "err", withoutURLSecrets(err.Error()))
+			return // The next pass tries again.
+		}
+		if left {
+			slog.Info("an older novad runs in a sandbox after a failed setup", "host", h.ID)
+			s.noteSetupFailed(ctx, h.ID)
+		}
+		s.setupsLookedAt.Store(h.ID, true)
+	})
+}
+
 // A websocket may still look connected after Boat starts archiving. Confirm
 // the state before the first remote RPC, never replay a possibly delivered turn.
 func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {

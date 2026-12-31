@@ -41,6 +41,9 @@ func (s *Server) RenewBoatsForTest(ctx context.Context, now time.Time) { s.renew
 // MeetSandboxesForTest runs one round of connecting to sandboxes that work.
 func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx, time.Now()) }
 
+// FindOldNovadsForTest runs one round of looking for setups that failed.
+func (s *Server) FindOldNovadsForTest(ctx context.Context) { s.findOldNovads(ctx, time.Now()) }
+
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
 func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {
