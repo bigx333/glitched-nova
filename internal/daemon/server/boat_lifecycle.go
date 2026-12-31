@@ -386,20 +386,21 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 // enterHost is asked before work goes to a machine. If an older novad was left alone
 // there, as it worked, and is done, this replaces it first, so that no new work starts
 // on it. A message has seen to that when it comes here.
-func (s *Server) enterHost(ctx context.Context, hostID, method string) error {
-	if err := s.enterSandbox(ctx, hostID, method); err != nil || !hosts.MayWake(ctx, hostID) || s.cfg.SkipSandboxBootstrap {
-		return err
+func (s *Server) enterHost(ctx context.Context, hostID, method string) (func(), error) {
+	leave, err := s.enterSandbox(ctx, hostID, method)
+	if err != nil || !hosts.MayWake(ctx, hostID) || s.cfg.SkipSandboxBootstrap {
+		return leave, err
 	}
 	if strings.HasPrefix(method, "terminal.") && method != protocol.MethodTerminalCreate {
-		return nil // A terminal that is open is work itself, and each key comes here.
+		return leave, nil // A terminal that is open is work itself, and each key comes here.
 	}
 	h, err := s.store.GetHost(ctx, strings.TrimSpace(hostID))
 	if err != nil || !h.Enabled || h.Sandbox == nil || !h.Sandbox.SetupFailed || h.Sandbox.SandboxState != sandbox.StateRunning ||
 		h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusStopped {
-		return nil // The call itself wakes it, or says what is wrong.
+		return leave, nil // The call itself wakes it, or says what is wrong.
 	}
 	_, err = s.connectAwake(ctx, h.ID, true)
-	return err
+	return leave, err
 }
 
 // prepareHost is one attempt to have a machine ready. It decides once whether that

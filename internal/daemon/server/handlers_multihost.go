@@ -1614,9 +1614,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		hostID := sandboxHostID(providerID, sandboxID) // Of the sandbox that runs it, whatever p.HostID is.
-		if err := s.enterSandbox(ctx, hostID, req.Method); err != nil {
+		leave, err := s.enterSandbox(ctx, hostID, req.Method)
+		if err != nil {
 			return nil, err
 		}
+		defer leave()
 		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)

@@ -328,7 +328,8 @@ func TestDeletingACaptainOnAVMFreesItsCrew(t *testing.T) {
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	// Its VM goes with it, which the user has to confirm.
-	if _, err := f.app.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: f.kirk.ID, DeleteSandbox: true}); err != nil {
+	_, refusal := f.app.ThreadDelete(ctx, f.kirk.ID)
+	if _, err := f.app.ThreadDeleteWith(ctx, agreedThreadDelete(t, f.kirk.ID, refusal)); err != nil {
 		t.Fatal(err)
 	}
 	f.wantFreed(t, painter.ID)

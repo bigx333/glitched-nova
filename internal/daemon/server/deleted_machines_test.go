@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -131,6 +132,23 @@ func (h *sandboxHub) delete(method, id string, confirm ...string) error {
 		params[c] = true
 	}
 	return h.cli.Call(h.ctx, method, params, nil)
+}
+
+// Agree only to the sandbox losses in a refusal, as the app does.
+func agreedThreadDelete(t *testing.T, id string, err error) protocol.ThreadDeleteParams {
+	t.Helper()
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 {
+		t.Fatalf("expected one sandbox question, got %v", err)
+	}
+	return protocol.ThreadDeleteParams{ID: id, Agreed: []string{ask[0].AgreeID()}}
+}
+
+func (h *sandboxHub) deleteAsAsked(id string) error {
+	h.t.Helper()
+	p := agreedThreadDelete(h.t, id, h.delete(protocol.MethodThreadDelete, id))
+	_, err := h.cli.ThreadDeleteWith(h.ctx, p)
+	return err
 }
 
 // wantKept checks that a thread is listed and that all n messages are readable.
@@ -397,9 +415,9 @@ func TestDeleteWhenProviderStateBecomesUnknown(t *testing.T) {
 	}
 }
 
-// Hold the last delete on the machine until another chat starts. Deleting the
-// first crew thread tells us that the hub has already checked for work.
-func TestDeleteChecksAgainAfterTakingThreadsOff(t *testing.T) {
+// Hold an admitted call immediately before the peer sees it. The hub must
+// wait for it before counting work, without removing even the first crew chat.
+func TestDeleteWaitsForAdmittedWorkBeforeRemovingAnyChat(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
 	old := h.thread("Old", 1)
@@ -415,27 +433,169 @@ func TestDeleteChecksAgainAfterTakingThreadsOff(t *testing.T) {
 	if len(ask) != 1 {
 		t.Fatalf("preview = %+v", ask)
 	}
-	unlock, err := h.peer.Engine().LockThread(h.ctx, last.ID)
-	if err != nil {
-		t.Fatal(err)
+	ready, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := h.hub.Hosts().ProxyRPC(h.ctx, h.hostID, protocol.MethodThreadCreate, hosts.AtSend(func(context.Context) (any, error) {
+			close(ready)
+			<-release
+			return protocol.ThreadCreateParams{Title: "Admitted", WorktreeMode: "scratch"}, nil
+		}))
+		sent <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-sent:
+		t.Fatalf("call did not reach the connection: %v", err)
 	}
-	unlock = sync.OnceFunc(unlock)
-	defer unlock()
 	deleted := make(chan error, 1)
 	go func() {
 		_, err := h.cli.ThreadDeleteWith(h.ctx, protocol.ThreadDeleteParams{ID: last.ID, Agreed: []string{ask[0].AgreeID()}})
 		deleted <- err
 	}()
 	eventually(t, 5*time.Second, func() bool {
-		_, err := h.peer.Store().GetThread(h.ctx, crew.ID)
-		return err != nil
-	}, "the hub didn't start taking threads off")
+		return h.hub.SandboxIsBlocked(h.hostID) || len(deleted) != 0
+	}, "the hub did not close the sandbox")
+	select {
+	case err := <-deleted:
+		t.Fatalf("deletion passed an admitted call: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	for _, id := range []string{crew.ID, last.ID} {
+		if _, err := h.peer.Store().GetThread(h.ctx, id); err != nil {
+			t.Fatalf("removed %s before checking: %v", id, err)
+		}
+	}
+	if _, err := h.hub.Hosts().ProxyRPC(h.ctx, h.hostID, protocol.MethodThreadCreate, protocol.ThreadCreateParams{Title: "Too late"}); err == nil {
+		t.Fatal("a new call got in during the drain")
+	}
 	h.startWork(old.ID)
-	unlock()
-	err = <-deleted
-	h.wantRefused(err, "1 chat is still working and will be stopped")
-	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].WorkingThreads != 1 {
-		t.Fatalf("missing new confirmation: %+v", ask)
+	resume()
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	h.wantRefused(<-deleted, "1 chat is still working and will be stopped")
+	for _, id := range []string{crew.ID, last.ID} {
+		if _, err := h.peer.Store().GetThread(h.ctx, id); err != nil {
+			t.Fatalf("refusal removed %s: %v", id, err)
+		}
+	}
+	if h.hub.SandboxIsBlocked(h.hostID) {
+		t.Error("refusal left the sandbox closed")
+	}
+}
+
+func TestDeleteTreatsAnUnfinishedCallAsUnknown(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	h.thread("Chat", 1)
+	before, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.hub.Hosts().ProxyRPC(h.ctx, h.hostID, protocol.MethodThreadCreate, hosts.AtSend(func(context.Context) (any, error) {
+			close(ready)
+			<-release
+			return nil, errors.New("cancelled before send")
+		}))
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("never admitted: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
+	defer cancel()
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: before.AgreeID()}
+	_, err = h.cli.SandboxDelete(ctx, p)
+	h.wantRefused(err, "can't tell", "still working")
+	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || !ask[0].WorkingUnknown || ask[0].CoveredBy(p.Agreed) {
+		t.Fatalf("missing unknown confirmation: %+v", ask)
+	}
+	if h.hub.SandboxIsBlocked(h.hostID) {
+		t.Fatal("the sandbox is still closed")
+	}
+	resume()
+	<-done
+	if _, err := h.cli.SandboxDelete(ctx, p); err != nil {
+		t.Fatalf("a failed call was still counted: %v", err)
+	}
+}
+
+func TestDeleteOnlyStopsTheWorkThatWasNamed(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	one, two := h.thread("First", 1), h.thread("Second", 1)
+	h.startWork(one.ID)
+	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || ask.WorkingThreads != 1 {
+		t.Fatalf("preview = %+v, %v", ask, err)
+	}
+	if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, one.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatal(err)
+	}
+	h.startWork(two.ID)
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}
+	_, err = h.cli.SandboxDelete(h.ctx, p)
+	h.wantRefused(err, "1 chat is still working")
+	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
+	if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, two.ID, protocol.ThreadStatusWorking, "another-run", false); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.cli.SandboxDelete(h.ctx, p)
+	h.wantRefused(err, "1 chat is still working")
+}
+
+func TestDeleteOnlyLosesTheMessagesThatWereNamed(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	one, two := h.thread("First", 1), h.thread("Second", 1)
+	cannotCopy := func(id string) {
+		t.Helper()
+		if err := h.hub.Store().UpsertRemoteThreadHistoryCache(h.ctx, h.hostID, protocol.MessageListParams{ThreadID: id}, protocol.MessageListResult{HighSeq: 1 << 40}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cannotCopy(one.ID)
+	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || ask.UncopiedThreads != 1 {
+		t.Fatalf("preview = %+v, %v", ask, err)
+	}
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}
+	h.say(one.ID, 1, 2)
+	_, err = h.cli.SandboxDelete(h.ctx, p)
+	h.wantRefused(err, "lost")
+	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
+	cannotCopy(two.ID)
+	h.say(two.ID, 1, 2)
+	_, err = h.cli.SandboxDelete(h.ctx, p)
+	h.wantRefused(err, "2 chats", "lost")
+	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteLastChatDoesNotCoverANewerMessage(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	last := h.thread("Last", 1)
+	p := agreedThreadDelete(t, last.ID, h.delete(protocol.MethodThreadDelete, last.ID))
+	err := h.changeAfterCopy(protocol.MethodThreadDelete, p, func() { h.say(last.ID, 1, 2) })
+	h.wantRefused(err, "Nothing was deleted")
+	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].CoveredBy(p.Agreed[0]) {
+		t.Fatalf("expected a new question for the new message, got %+v", ask)
+	}
+	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err != nil {
+		t.Fatalf("the last chat is gone: %v", err)
 	}
 }
 
@@ -453,14 +613,8 @@ func TestDeleteChecksForFinishedChatsAfterCopy(t *testing.T) {
 		h.say(th.ID, 1, 2)
 		newChat = h.thread("New", 1)
 	})
-	h.wantRefused(err, "2 chats", "lost")
-	ask := protocol.SandboxDeletesToConfirm(err)
-	if len(ask) != 1 || !ask[0].MayLoseMessages() || ask[0].UncopiedThreads != 2 || ask[0].WorkingThreads != 0 {
-		t.Fatalf("after copy: %+v", ask)
-	}
-	// Even the original answer suffices after a fresh copy catches up.
-	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
-		t.Fatal(err)
+	if err != nil {
+		t.Fatalf("the changed chats could be copied without losing anything: %v", err)
 	}
 	h.wantKept(th.ID, 2)
 	h.wantKept(newChat.ID, 1)
@@ -507,7 +661,7 @@ func TestDeleteLastThreadAsksAndKeepsTheOthers(t *testing.T) {
 		t.Fatalf("a refused delete removed the thread: %v", err)
 	}
 
-	if err := h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox"); err != nil {
+	if _, err := h.cli.ThreadDeleteWith(h.ctx, agreedThreadDelete(t, last.ID, err)); err != nil {
 		t.Fatal(err)
 	}
 	if n := h.adapter.deleteCalls.Load(); n != 1 {
@@ -567,7 +721,7 @@ func TestDeleteCaptainDeletesItsCrewAndKeepsTheOthers(t *testing.T) {
 	h.say(crew.ID, 0, 2)
 
 	h.wantRefused(h.delete(protocol.MethodThreadDelete, captain.ID), "blue-box")
-	if err := h.delete(protocol.MethodThreadDelete, captain.ID, "deleteSandbox"); err != nil {
+	if err := h.deleteAsAsked(captain.ID); err != nil {
 		t.Fatal(err)
 	}
 	h.wantGone(captain.ID)
@@ -846,7 +1000,7 @@ func TestFailedDeleteWithTheLastThreadKeepsTheSandboxListed(t *testing.T) {
 				last = h.thread("Last", 1).ID
 			}
 			h.adapter.failDelete.Store(true)
-			if err := h.delete(protocol.MethodThreadDelete, last, "deleteSandbox"); err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+			if err := h.deleteAsAsked(last); err == nil || !strings.Contains(err.Error(), "provider unavailable") {
 				t.Errorf("err = %v, want the provider's", err)
 			}
 			h.wantKept(old.ID, 2)
@@ -1130,8 +1284,10 @@ func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
 	publishVisual(t, h.ctx, h.peer, th.ID, "vis_fine", protocol.VisualKindImage, testImage(t))
 	publishVisual(t, h.ctx, h.peer, other.ID, "vis_other", protocol.VisualKindImage, testImage(t))
 
-	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not copy everything", "some images or other visuals of 1 of the chats could not be saved", "allowHistoryLoss")
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+	err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm")
+	h.wantRefused(err, "could not copy everything", "some images or other visuals of 1 of the chats could not be saved", "allowHistoryLoss")
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"), "Update the app")
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: protocol.SandboxDeletesToConfirm(err)[0].AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{th.ID: "vis_fine", other.ID: "vis_other"} {
@@ -1157,7 +1313,7 @@ func TestThreadLeavesTheSandboxDespiteUnsavedVisuals(t *testing.T) {
 	})
 	publishVisual(t, h.ctx, h.peer, old.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
 	h.adapter.failDelete.Store(true)
-	if err := h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox", "allowHistoryLoss"); err == nil {
+	if err := h.deleteAsAsked(last.ID); err == nil {
 		t.Fatal("the sandbox that could not be deleted was reported deleted")
 	}
 	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err == nil {

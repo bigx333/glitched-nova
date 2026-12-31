@@ -127,8 +127,9 @@ func TestArchivedCrewElsewhereIsListedAndDeleted(t *testing.T) {
 	on(workshop.ID, 1)
 
 	del := protocol.ThreadDeleteParams{ID: painter.ID}
-	wantRefusal(t, "deleting it with its VM", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil), protocol.ErrCodeConflict, "would also delete the sandbox")
-	del.DeleteSandbox, del.AllowHistoryLoss = true, true
+	refusal := f.app.Call(ctx, protocol.MethodThreadDelete, del, nil)
+	wantRefusal(t, "deleting it with its VM", refusal, protocol.ErrCodeConflict, "would also delete the sandbox")
+	del = agreedThreadDelete(t, del.ID, refusal)
 	wantOK(t, "deleting it as the user confirms", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil))
 	archived("after deleting one", builder.ID)
 	if left, err := f.adapter.List(ctx, nil); err != nil || len(left) != 1 {

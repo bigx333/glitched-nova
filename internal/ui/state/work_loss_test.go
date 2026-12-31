@@ -58,8 +58,9 @@ var (
 )
 
 func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
+	box := protocol.SandboxDeletePreview{SandboxID: "sb", Name: "blue-box"}
 	be := &lossyHub{refusals: []error{
-		protocol.NewSandboxDeleteNeedsConfirm("", "", protocol.SandboxDeletePreview{SandboxID: "sb", Name: "blue-box"}),
+		protocol.NewSandboxDeleteNeedsConfirm("", "", box),
 		protocol.NewWorkLossNeedsConfirm(oneLoss),
 		protocol.NewWorkLossNeedsConfirm(oneLoss, otherLoss), // it came since
 	}}
@@ -80,7 +81,7 @@ func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
 	if asked := confirm(t, st); !strings.Contains(asked, "2 folders") || !strings.Contains(asked, ".env") {
 		t.Errorf("asked %q", asked)
 	}
-	want := protocol.ThreadDeleteParams{ID: "t", Agreed: []string{"sandbox-delete-0:sb", "one", "one", "other"}}
+	want := protocol.ThreadDeleteParams{ID: "t", Agreed: []string{box.AgreeID(), "one", "one", "other"}}
 	if done != 1 || st.Modal != nil || len(be.threads) != 4 || !reflect.DeepEqual(be.threads[3], want) {
 		t.Errorf("done %d, calls %+v", done, be.threads)
 	}

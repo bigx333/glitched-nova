@@ -56,6 +56,9 @@ type SandboxDeletePreview struct {
 	WorkingThreads int `json:"workingThreads,omitempty"`
 	// WorkingUnknown means the sandbox may be running but couldn't be asked.
 	WorkingUnknown bool `json:"workingUnknown,omitempty"`
+	// LossIDs identify individual runs and the ends of chats at risk. They
+	// are opaque to the app and never include the messages themselves.
+	LossIDs []string `json:"lossIds,omitempty"`
 	// OnlyRemove is set if the sandbox can only be removed from Nova: it is gone,
 	// or the login of the provider that is signed in can't delete it, nor say
 	// whether it still exists. MadeWith names the login that can, if known.
@@ -85,11 +88,17 @@ func (p SandboxDeletePreview) AgreeID() string {
 	if p.WorkingUnknown {
 		work = "unknown"
 	}
+	// Mark even an empty list, so the hub can tell a new risk from an
+	// older app that cannot send the list back.
+	work += ".v2"
+	if len(p.LossIDs) != 0 {
+		work += "." + strings.Join(p.LossIDs, ".")
+	}
 	return action + "-" + work + ":" + p.SandboxID
 }
 
-// CoveredBy reports whether id covers this deletion. A previous count covers
-// fewer working chats. An older app never agreed to stop any.
+// CoveredBy allows losses to disappear, but not to be replaced by others
+// of the same count. A count from an older app cannot name a run or message.
 func (p SandboxDeletePreview) CoveredBy(id string) bool {
 	action, sandbox, ok := strings.Cut(id, ":")
 	if !ok || sandbox == "" || sandbox != p.SandboxID {
@@ -97,6 +106,18 @@ func (p SandboxDeletePreview) CoveredBy(id string) bool {
 	}
 	if p.OnlyRemove {
 		return action == agreeSandbox+"remove"
+	}
+	action, losses, _ := strings.Cut(action, ".")
+	if len(p.LossIDs) > 0 {
+		allowed := make(map[string]bool)
+		for id := range strings.SplitSeq(losses, ".") {
+			allowed[id] = true
+		}
+		for _, id := range p.LossIDs {
+			if !allowed[id] {
+				return false
+			}
+		}
 	}
 	work, ok := strings.CutPrefix(action, agreeSandbox+"delete")
 	if !ok {

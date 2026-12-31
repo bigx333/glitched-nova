@@ -2437,9 +2437,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if isCaptain && p.NoCaptain != nil {
 			return nil, p.NoCaptain
 		}
-		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
+		leave, err := s.enterSandbox(ctx, p.TargetHostID, req.Method)
+		if err != nil {
 			return nil, err
 		}
+		defer leave()
 		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
 		owner, err := s.threadOnRecord(ctx, p.ThreadID)
 		if err != nil {

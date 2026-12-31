@@ -1643,16 +1643,15 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	}
 
 	// The last one takes the sandbox along, so it needs a confirmation.
-	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
-		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
-	}
+	_, refusal := cli.ThreadDelete(ctx, t2.ID)
+	yes := agreedThreadDelete(t, t2.ID, refusal)
 	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("a yes for another sandbox: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true}); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, yes); err != nil {
 		t.Fatalf("ThreadDelete t2: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {
@@ -2689,7 +2688,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: cap1.ID, DeleteSandbox: true}); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, agreedThreadDelete(t, cap1.ID, err)); err != nil {
 		t.Fatalf("ThreadDelete cap1: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {

@@ -76,6 +76,21 @@ func TestSandboxAgreementLimitsWorkAndHistorySeparately(t *testing.T) {
 	}
 }
 
+func TestSandboxAgreementOnlyCoversTheListedLosses(t *testing.T) {
+	p := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyFailed, WorkingThreads: 1, LossIDs: []string{"run1", "chat1-end"}}
+	id := p.AgreeID()
+	for _, ids := range [][]string{{"run2", "chat1-end"}, {"run1", "chat1-new-end"}, {"run1", "chat1-end", "chat2-end"}} {
+		p.LossIDs = ids
+		if p.CoveredBy(id) {
+			t.Errorf("the first answer covered %v", ids)
+		}
+	}
+	p.LossIDs = []string{"run1"}
+	if !p.CoveredBy(id) || p.CoveredBy("sandbox-delete-unsaved-1:a") {
+		t.Error("only an answer naming the run should still count after the copy catches up")
+	}
+}
+
 // The last answer about a sandbox is the one that counts.
 func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
 	a, b := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}, SandboxDeletePreview{SandboxID: "b", Copy: SandboxCopyCurrent}

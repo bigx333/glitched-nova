@@ -110,8 +110,9 @@ type Config struct {
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
-	// EnterHost is asked before anything but a passive call goes to a host.
-	EnterHost func(ctx context.Context, hostID, method string) error
+	// EnterHost admits non-passive calls. Call leave even on a failed
+	// connection, and only after a sent call has returned.
+	EnterHost func(ctx context.Context, hostID, method string) (leave func(), err error)
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
@@ -1991,6 +1992,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 // ProxyCommand is ProxyRPC for a request with a command ID. Its error is
 // ErrNotSent if the request never got as far as the connection.
 func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
+	if !IsPassiveRemoteMethod(method) && m.cfg.EnterHost != nil {
+		leave, err := m.cfg.EnterHost(ctx, hostID, method)
+		if leave != nil {
+			defer leave()
+		}
+		if err != nil {
+			return nil, client.NotSent(err)
+		}
+	}
 	cli, params, release, err := m.prepareCall(ctx, hostID, method, params)
 	if release != nil {
 		defer release()
@@ -2019,11 +2029,6 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 // then makes the parameters. The caller calls release, if any, when it is done.
 func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params any) (cli *client.Client, _ any, release func(), err error) {
 	passive := IsPassiveRemoteMethod(method)
-	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
-			return nil, nil, nil, err
-		}
-	}
 	wakePolicy := wakeAllSandboxes
 	if passive {
 		wakePolicy = wakeNonBoatSandboxes
@@ -2051,7 +2056,11 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	if IsPassiveRemoteMethod(method) {
 		wakePolicy = wakeNonBoatSandboxes
 	} else if m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+		leave, err := m.cfg.EnterHost(ctx, hostID, method)
+		if leave != nil {
+			defer leave()
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
