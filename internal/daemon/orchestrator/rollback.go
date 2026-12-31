@@ -96,6 +96,9 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	if err != nil {
 		return nil, err
 	}
+	if e.endUnstored(p.ThreadID) { // The end of the turn is yet to make its checkpoint.
+		return nil, fmt.Errorf("%w: the last reply of this thread isn't saved yet", store.ErrConflict)
+	}
 	if target.Dir != "" && p.State != "" { // Before a run is stopped for nothing.
 		if now, err := e.snapshots.PreviewRollback(ctx, target); err != nil {
 			return nil, err

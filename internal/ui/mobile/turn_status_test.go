@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/timeline"
 )
@@ -170,6 +171,47 @@ func TestTurnFoldsOnlyAtTheEnd(t *testing.T) {
 			advanceFrames(tt, time.Second)
 			saysNow(t, tt, "ended, at the start", true, "Worked for 1m 00s")
 			saysNow(t, tt, "ended, at the start", false, "Long line.")
+		})
+	}
+}
+
+// A closed thought shows its first four lines, and a button only if there is more.
+func TestLongThoughtOffersAllOfIt(t *testing.T) {
+	const rest = "the end of it"
+	for name, tc := range map[string]struct {
+		thought string
+		more    bool
+	}{
+		"four lines": {"one\n\ntwo\nthree\nfour", false},
+		"five lines": {"one\n\ntwo\nthree\nfour\nfive\n" + rest, true},
+		"wraps":      {strings.Repeat("a long line that has to wrap ", 60) + "\n1\n2\n3\n4\n" + rest, true},
+		"one line":   {strings.Repeat("a long line that has to wrap ", 60), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothApps(t, addMessage(protocol.Message{ID: "a", Role: agent, Text: "Answered", Reasoning: tc.thought}), func(t *testing.T, _ *state.AppState, tt *ui.Tester) {
+				saysNow(t, tt, "closed", tc.more, chat.ShowAll)
+				saysNow(t, tt, "closed", false, rest)
+				if !tc.more {
+					return
+				}
+				if err := tt.Focus(chat.ShowAll); err != nil {
+					t.Fatal(err)
+				}
+				tt.Key(0, ui.KeyEnter)
+				advanceFrames(tt, time.Second)
+				if !tt.Focused("Thinking") {
+					t.Error("the keyboard loses its place")
+				}
+				saysNow(t, tt, "open", false, chat.ShowAll)
+				if strings.Contains(tc.thought, rest) {
+					saysNow(t, tt, "open", true, rest)
+				}
+				if err := tt.Click("Thinking"); err != nil {
+					t.Fatal(err)
+				}
+				advanceFrames(tt, time.Second)
+				saysNow(t, tt, "closed again", true, chat.ShowAll)
+			})
 		})
 	}
 }

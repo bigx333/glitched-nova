@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -94,7 +95,7 @@ func (r *Runner) signingArgs(ctx context.Context, dir string) (settings []string
 		key = own("user.email") // As gpg finds one by itself.
 	}
 	if key == "" {
-		return nil, "", errors.New("nothing was committed: there is no key to sign with. Set one with \"git config --global user.signingkey\", or turn off \"Sign commits\" in Settings > Git. The changes are staged")
+		return nil, "", errors.New("nothing was committed: there is no key to sign with. Set one with \"git config --global user.signingkey\", or turn off \"Sign commits\" in Settings > Git")
 	}
 	settings = []string{"-c", "gpg.format=" + form, "-c", "gpg." + form + ".program=" + program, "-c", "user.signingkey=" + key}
 	if form == "openpgp" {
@@ -148,6 +149,20 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
 		return "", err
 	}
+	if _, err := r.runCommit(ctx, dir, message, o, env); err != nil {
+		if o.Sign {
+			err = fmt.Errorf("%w. The changes are staged", err)
+		}
+		return "", err
+	}
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+}
+
+// madeCommit is where git says which commit it made: "[main 1a2b3c4] message".
+var madeCommit = regexp.MustCompile(`(?m)^\[.*? ([0-9a-f]{4,64})\]`)
+
+// runCommit commits what the index of env has, and returns the commit that it made.
+func (r *Runner) runCommit(ctx context.Context, dir, message string, o CommitOptions, env map[string]string) (string, error) {
 	args := r.identityArgs(ctx, dir, o.By)
 	commit := []string{"commit", "-m", message}
 	run := ctx
@@ -161,11 +176,16 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 		run, cancel = context.WithTimeout(ctx, signingPatience)
 		defer cancel()
 	}
-	if _, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...); err != nil {
+	out, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...)
+	if err != nil {
 		if o.Sign {
-			return "", fmt.Errorf("nothing was committed, as it couldn't be signed; the changes are staged: %w", err)
+			return "", fmt.Errorf("nothing was committed, as it couldn't be signed: %w", err)
 		}
 		return "", err
 	}
-	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+	made := madeCommit.FindSubmatch(out)
+	if made == nil {
+		return "HEAD", nil
+	}
+	return r.headCommit(ctx, dir, string(made[1])), nil
 }

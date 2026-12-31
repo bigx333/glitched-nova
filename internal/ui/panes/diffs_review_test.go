@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,9 @@ type diffReviewMockBackend struct {
 	onSend    func()
 	commitSHA string
 	commitErr error
+	commitBy  []string // the method of each commit
+	oldHub    bool     // it doesn't know git.commitFiles
+	cleaned   bool     // a commit leaves no changes
 	pushErr   error
 	pushGate  chan struct{}
 	pushStart chan struct{}
@@ -72,12 +76,20 @@ func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.M
 
 func (b *diffReviewMockBackend) Call(_ context.Context, method string, params any, result any) error {
 	switch method {
-	case protocol.MethodGitCommit:
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles:
 		b.mu.Lock()
+		if method == protocol.MethodGitCommitFiles && b.oldHub {
+			b.mu.Unlock()
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method", false)
+		}
+		b.commitBy = append(b.commitBy, method)
 		p, _ := params.(protocol.GitCommitParams)
 		b.commitCalls = append(b.commitCalls, p)
 		err := b.commitErr
 		sha := b.commitSHA
+		if b.cleaned && err == nil {
+			b.diffFiles = nil
+		}
 		b.mu.Unlock()
 		if err != nil {
 			return err
@@ -538,9 +550,12 @@ func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 }
 
 func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
+	names := []string{"internal/app/greeter.go", "internal/app/helper.go"}
+	changed := []protocol.DiffFile{{Path: names[0], Status: "modified"}, {Path: names[1], Status: "modified"}}
 	bk := &diffReviewMockBackend{
 		commitSHA: "a1b2c3d4e5f67890",
-		diffFiles: nil, // clean working tree after commit
+		diffFiles: changed,
+		cleaned:   true, // clean working tree after commit
 	}
 	st := state.NewAppState(bk)
 	tid := "thread-git-commit"
@@ -584,6 +599,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 		t.Fatalf("click Commit message input failed: %v", err)
 	}
 	tt.Type("feat: add diff review bar")
+	waitUntil(t, tt, "the files", func() bool { return tt.HasText("All 2 files") })
 	if err := tt.Click("Submit commit"); err != nil {
 		t.Fatalf("click Submit commit failed: %v", err)
 	}
@@ -593,7 +609,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 	})
 
 	cp := bk.snapshotCommits()[0]
-	if cp.HostID != "host-vps-1" || cp.WorktreePath != "/srv/repos/nova-wt" || cp.ThreadID != tid || cp.Message != "feat: add diff review bar" || len(cp.Paths) != 0 {
+	if cp.HostID != "host-vps-1" || cp.WorktreePath != "/srv/repos/nova-wt" || cp.ThreadID != tid || cp.Message != "feat: add diff review bar" || !slices.Equal(cp.Paths, names) || len(cp.Deleted) != 0 {
 		t.Fatalf("unexpected GitCommitParams: %+v", cp)
 	}
 	if len(bk.snapshotPushes()) != 0 {
@@ -624,7 +640,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 		t.Fatalf("SetDiffPatch failed: %v", err)
 	}
 	bk.mu.Lock()
-	bk.commitSHA = "deadbeef123456"
+	bk.commitSHA, bk.diffFiles = "deadbeef123456", changed
 	bk.mu.Unlock()
 	tt.Frame()
 
@@ -635,6 +651,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 		t.Fatalf("click Commit message input #2 failed: %v", err)
 	}
 	tt.Type("fix: polish git bar")
+	waitUntil(t, tt, "the files again", func() bool { return tt.HasText("All 2 files") })
 	if err := tt.Click("Commit & Push"); err != nil {
 		t.Fatalf("click Commit & Push failed: %v", err)
 	}

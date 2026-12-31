@@ -495,7 +495,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		return protocol.GitCheckpointsResult{Checkpoints: cps}, nil
 
-	case protocol.MethodGitCommit:
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles:
 		p, err := decodeParams[protocol.GitCommitParams](req.Params)
 		if err != nil {
 			return nil, err
@@ -506,7 +506,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
 			p.HostID = ""
-			raw, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			raw, err := s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
 			if err != nil {
 				return nil, err
 			}
@@ -521,9 +521,13 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		sha, err := s.git.CommitWith(git.Asked(ctx), dir, p.Message, git.CommitOptions{
-			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
-		})
+		how := git.CommitOptions{Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign}
+		var sha string
+		if req.Method == protocol.MethodGitCommitFiles {
+			sha, err = s.git.CommitFiles(git.Asked(ctx), dir, p.Message, p.Paths, p.Deleted, how)
+		} else {
+			sha, err = s.git.CommitWith(git.Asked(ctx), dir, p.Message, how)
+		}
 		if err != nil {
 			return nil, s.gitRefused(ctx, err)
 		}

@@ -2586,6 +2586,16 @@ func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
 	})
 }
 
+// longerCutOff is stored with the text of shown, if a restart of the daemon has cut
+// stored off before all of its text was there. That text is nowhere else.
+func longerCutOff(shown, stored protocol.Message) protocol.Message {
+	more := len(shown.Text)+len(shown.Reasoning) > len(stored.Text)+len(stored.Reasoning)
+	if more && stored.Status == "aborted" && strings.HasPrefix(shown.Text, stored.Text) && strings.HasPrefix(shown.Reasoning, stored.Reasoning) {
+		stored.Text, stored.Reasoning, stored.Thoughts = shown.Text, shown.Reasoning, shown.Thoughts
+	}
+	return stored
+}
+
 // ApplyMessageList reconciles a daemon message.list response (messages, turn
 // items, pending runtime requests, and queued messages) into AppState while
 // preserving any longer in-flight streaming assistant text/reasoning.
@@ -2643,6 +2653,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 				if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
 					merged[idx].Reasoning, merged[idx].Thoughts = cur.Reasoning, cur.Thoughts
 				}
+				merged[idx] = longerCutOff(cur, merged[idx])
 			} else if !have[cur.ID] {
 				merged = append(merged, cur)
 				have[cur.ID] = true
@@ -2662,6 +2673,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 				}
 				merged[idx] = cur
 				continue
+			}
+			if idx >= 0 {
+				merged[idx] = longerCutOff(cur, merged[idx])
 			}
 		}
 		// Keep previously paged-in older messages when the latest page is partial.

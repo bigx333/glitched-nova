@@ -236,6 +236,9 @@ const (
 	MethodGitTurns       = "git.turns"
 	MethodGitCheckpoints = "git.checkpoints"
 	MethodGitCommit      = "git.commit"
+	// MethodGitCommitFiles commits exactly the Paths and the Deleted. An older Nova would
+	// commit what is staged too, so this is a method of its own, which it refuses.
+	MethodGitCommitFiles = "git.commitFiles"
 	MethodGitPush        = "git.push"
 	MethodGitLog         = "git.log"
 	MethodGitRevert      = "git.revertChange"
@@ -1614,7 +1617,10 @@ type GitCommitParams struct {
 	WorktreePath string   `json:"worktreePath,omitempty"`
 	ThreadID     string   `json:"threadId,omitempty"`
 	Message      string   `json:"message"`
-	Paths        []string `json:"paths,omitempty"` // empty stages all changes
+	Paths        []string `json:"paths,omitempty"` // empty stages all changes, but for git.commitFiles
+	// Deleted are the files whose deletion git.commitFiles commits, also where a file was
+	// renamed from. It takes them and Paths as DiffFile names them, from the top.
+	Deleted []string `json:"deleted,omitempty"`
 
 	// How the user's hub makes commits, for the machine that makes this one.
 	// The hub fills them in from the preferences.

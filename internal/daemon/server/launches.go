@@ -885,6 +885,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodSandboxSnapshotCreate,
 		protocol.MethodSandboxSnapshotDelete,
 		protocol.MethodGitCommit,
+		protocol.MethodGitCommitFiles,
 		protocol.MethodGitPush,
 		protocol.MethodGitRevert,
 		protocol.MethodProviderUpdateCLI:

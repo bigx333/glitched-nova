@@ -173,6 +173,9 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
+	unstoredMu      sync.Mutex
+	unstored        map[string][]protocol.Message // By run ID: texts that are only here, see storeText.
 	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
@@ -1562,7 +1565,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live || e.hasMoreAccess(as) {
+	if !live || e.endUnstored(threadID) || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -2048,7 +2051,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
-		if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+		if err := e.updateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
 			return err
 		}
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
@@ -3454,7 +3457,7 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
-	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
+	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
@@ -3574,7 +3577,7 @@ func (e *Engine) keepReplacement(ctx context.Context, as *activeSession, ended *
 	}
 	e.markProviderSessionStale(as.threadID, as.providerID, replaced)
 	if runID != "" && sid != "" {
-		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, sid, "", nil, nil)
+		_ = e.updateRunStatus(ctx, runID, protocol.RunStatusRunning, sid, "", nil, nil)
 	}
 }
 
@@ -4251,7 +4254,7 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, as.modelID, nil); err != nil {
+		if err := e.flushAssistantMessage(ctx, as, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, nil); err != nil {
 			as.mu.Lock()
 			as.unsavedText = true
 			as.mu.Unlock()
@@ -4754,7 +4757,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.wakeBy = time.Time{} // This turn tells it.
 		as.mu.Unlock()
 		if runID != "" && !isolated {
-			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
+			_ = e.updateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
 		}
 
 	case provider.EventInstructionsTold:
@@ -5599,10 +5602,17 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			},
 		})
 	}
-	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, thoughts, as.modelID, usage)
+	// Nothing else of the turn's end comes before its text is stored.
+	ctx = context.WithoutCancel(ctx)
+	lastID := msgID
+	if errorMsgHintOp == protocol.HintInsert {
+		lastID = "" // It is stored.
 	}
-	stored()
+	err := e.flushAssistantMessage(ctx, as, runID, lastID, msgStatus, textSnap, reasonSnap, thoughts, usage)
+	stored() // Others may go on, also if it isn't.
+	if err != nil && !e.untilStored(as, runID, func() error { return e.storeText(ctx, runID, protocol.Message{}) }) {
+		return
+	}
 
 	e.dropCompactionNote(ctx, as.threadID, compaction)
 
@@ -5724,7 +5734,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	if storedStatus == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, runID, errMsg)
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
+	if !e.untilStored(as, runID, func() error {
+		return e.updateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
+	}) {
+		return
+	}
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
 	// 5. Record UsageLedger if token usage was reported.
@@ -5886,7 +5900,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 				if runStatus == protocol.RunStatusFailed {
 					e.noteRunLimit(ctx, as, runID, errMsg)
 				}
-				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				_ = e.updateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
 				journalDone(outcome)
 				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
 				runEndRaw, _ = json.Marshal(runEndDelta)
@@ -6491,7 +6505,7 @@ func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, thread proto
 	// A cold-starting subagent run has no active session turn to settle;
 	// mark it interrupted before committing its replacement run.
 	now := e.nowFn()
-	return e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now)
+	return e.updateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now)
 }
 
 // stopAndAwaitSettleLocked is only for interruptAndAwaitSettleLocked.
@@ -6755,11 +6769,11 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 			return
 		}
 		thread = fresh
-		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.updateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
 		unlock()
 	} else {
-		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.updateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
 	}
 	e.syncKeepAwake()
@@ -6857,7 +6871,7 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 		return
 	}
 	now := e.nowFn()
-	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusInterrupted, "", "", nil, &now)
+	_ = e.updateRunStatus(ctx, runID, protocol.RunStatusInterrupted, "", "", nil, &now)
 	e.syncKeepAwake()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaRunEnd,
@@ -6874,24 +6888,19 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, modelID string, usage *protocol.TokenUsage) error {
-	if e.beforeTextWrite != nil {
-		e.beforeTextWrite()
-	}
-	_, err := e.store.UpdateMessage(ctx, protocol.Message{
+func (e *Engine) flushAssistantMessage(ctx context.Context, as *activeSession, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, usage *protocol.TokenUsage) error {
+	return e.storeText(ctx, runID, protocol.Message{
 		ID:        msgID,
-		ThreadID:  threadID,
+		ThreadID:  as.threadID,
 		RunID:     runID,
 		Role:      protocol.RoleAssistant,
 		Status:    status,
 		Text:      text,
 		Reasoning: reasoning,
 		Thoughts:  thoughts,
-		ModelID:   modelID,
+		ModelID:   as.modelID,
 		Usage:     usage,
-		UpdatedAt: e.nowFn(),
 	})
-	return err
 }
 
 // HasActiveRun reports whether threadID currently has an active in-flight run.
@@ -6986,6 +6995,9 @@ func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running pro
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {
+	if e.endUnstored(threadID) {
+		return true
+	}
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()

@@ -56,6 +56,7 @@ type Changes struct {
 	onScreen *int
 
 	CommitMsg *ui.Signal[string]
+	commit    *commitChoice
 	PRTitle   *ui.Signal[string]
 	PRBody    *ui.Signal[string]
 	PRDraft   *ui.Signal[bool]
@@ -105,6 +106,7 @@ func NewChanges() *Changes {
 		ActionErr: ui.NewSignal(""),
 		onScreen:  new(int),
 		CommitMsg: ui.NewSignal(""),
+		commit:    newCommitChoice(),
 		PRTitle:   ui.NewSignal(""),
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
@@ -172,6 +174,7 @@ func (s *Changes) Show(scope protocol.DiffScope, turn int) {
 func (s *Changes) OnlyDrafts() *Changes {
 	next := NewChanges()
 	next.CommitMsg, next.PRTitle, next.PRBody, next.PRDraft = s.CommitMsg, s.PRTitle, s.PRBody, s.PRDraft
+	next.commit.left = s.commit.left
 	next.Busy, next.BusyLabel, next.ActionErr, next.onScreen = s.Busy, s.BusyLabel, s.ActionErr, s.onScreen
 	if !s.Busy.Peek() {
 		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, PRText{}) // There may be other commits by then.
@@ -317,6 +320,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
 		if req.Scope == protocol.DiffScopeUncommitted {
 			s.counted = diff.DiffStat
+			s.commit.show(diff.Files, false)
 		}
 		if s.OnFiles != nil {
 			s.OnFiles()
@@ -407,7 +411,7 @@ func teller(st *state.AppState) func(kind state.ToastKind, title, body string) {
 	}
 }
 
-// Commit commits everything with CommitMsg, and pushes it if push is set. ok
+// Commit commits the chosen files with CommitMsg, and pushes it if push is set. ok
 // runs if all of it went well.
 func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string, push bool, ok func()) {
 	msg := strings.TrimSpace(s.CommitMsg.Peek())
@@ -415,6 +419,12 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 		s.ActionErr.Set("Commit message is required.")
 		return
 	}
+	files, deleted := s.commit.chosen()
+	if len(files)+len(deleted) == 0 && !s.Busy.Peek() {
+		s.ActionErr.Set(cmp.Or(ui.Untrack(s.CommitState), "Choose at least one file."))
+		return
+	}
+	all := !slices.ContainsFunc(s.commit.files, func(f protocol.DiffFile) bool { return !s.commit.takes(f.Path) })
 	label := GitCommitting
 	if push {
 		label = GitCommitPushing
@@ -426,7 +436,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 	var res protocol.GitCommitResult
 	var pushErr error
 	run(changesTimeout, func(ctx context.Context) error {
-		if err := hub.Call(ctx, protocol.MethodGitCommit, protocol.GitCommitParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, Message: msg}, &res); err != nil {
+		if err := commitFiles(ctx, hub, protocol.GitCommitParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, Message: msg, Paths: files, Deleted: deleted}, all, &res); err != nil {
 			return err
 		}
 		if push {
@@ -440,6 +450,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 			return
 		}
 		s.CommitMsg.Set("")
+		s.commit.done()
 		sha := shortCommitSHA(res.SHA)
 		if pushErr != nil {
 			what := "Commit succeeded"
