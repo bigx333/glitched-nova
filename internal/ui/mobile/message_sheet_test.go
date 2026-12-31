@@ -180,7 +180,8 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	if len(be.asked(protocol.MethodMessageEdit)) != 0 {
 		t.Fatal("sent nothing")
 	}
-	typed("Third try ")
+	typed("Third tr")
+	tt.Compose("y ", 2)
 	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
 	be.refuse = &refusal{protocol.MethodMessageEdit, errors.New("no")}
 	press(t, tt, "Send edited message")

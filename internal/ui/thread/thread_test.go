@@ -773,6 +773,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 			Title:    "Missing API credentials",
 			EnvFields: []protocol.EnvRequestField{
 				{Key: "ANTHROPIC_API_KEY", Description: "Claude API key", Secret: true, Required: true, DefaultVal: "sk-test-123"},
+				{Key: "REGION", Required: true},
 			},
 			CreatedAt: now,
 		},
@@ -827,11 +828,18 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 		t.Fatalf("expected EnvironmentRequestTakeover visible next; texts=%q", tt.Texts())
 	}
 	readCard(tt)
+	if err := tt.Click("Enter REGION"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Compose("東京", 2)
 	if err := tt.Click("Save to Project"); err != nil {
 		t.Fatalf("click Save to Project failed: %v", err)
 	}
 	if len(mb.resolvedRequests) != 3 || mb.resolvedRequests[2].Resolution.EnvScope != protocol.EnvScopeProject {
 		t.Fatalf("expected EnvRequest saved to project, got %+v", mb.resolvedRequests)
+	}
+	if mb.resolvedRequests[2].Resolution.EnvValues["REGION"] != "東京" {
+		t.Fatal("composed value missing")
 	}
 	if mb.resolvedRequests[2].Resolution.EnvValues["ANTHROPIC_API_KEY"] != "sk-test-123" {
 		t.Fatalf("expected default env value preserved, got %+v", mb.resolvedRequests[2].Resolution.EnvValues)
@@ -5555,7 +5563,8 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 
 		// The button sends this one message the other way, and never changes the setting.
-		tt.Type("Also update the docs")
+		tt.Type("Also update the doc")
+		tt.Compose("s", 1)
 		tt.Frame()
 		if err := tt.Click("Queue"); err != nil {
 			t.Fatalf("click Queue: %v", err)

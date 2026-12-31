@@ -107,7 +107,11 @@ func TestReasonGoesWithADenial(t *testing.T) {
 			if len(mb.resolvedRequests) != 0 {
 				t.Fatal("Enter in the empty field answered")
 			}
-			tt.Type("Use make")
+			if name == "Deny" || name == "Cmd+Enter" {
+				tt.Compose("Use make", 8)
+			} else {
+				tt.Type("Use make")
+			}
 			tc.do(tt)
 			if tc.decision == "" {
 				if len(mb.resolvedRequests) != 0 {

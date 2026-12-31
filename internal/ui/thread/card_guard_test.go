@@ -141,7 +141,8 @@ func TestCmdEnterConfirmsTypedAnswer(t *testing.T) {
 	if err := tt.Click("Type a custom answer..."); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type("Nova")
+	tt.Type("Nov")
+	tt.Compose("a", 1)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 1 || !slices.Equal(mb.resolvedRequests[0].Resolution.Answers["q-default"], []string{"Nova"}) {
 		t.Fatalf("answers = %+v", mb.resolvedRequests)
@@ -286,5 +287,20 @@ func TestHeldShiftEnterAddsLines(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	if sent := st.ActiveMessages["th"]; len(sent) != 1 || sent[0].Text != "one\n\n\ntwo" {
 		t.Errorf("sent %+v", sent)
+	}
+}
+
+func TestConfirmWithComposition(t *testing.T) {
+	mb, _, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Name it"})
+	readCard(tt)
+	if err := tt.Click("Type a custom answer..."); err != nil {
+		t.Fatal(err)
+	}
+	tt.Compose("日本語", 3)
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitAnswer(t, mb, tt); !slices.Equal(got.Answers["q-default"], []string{"日本語"}) {
+		t.Fatalf("answers %+v", got)
 	}
 }

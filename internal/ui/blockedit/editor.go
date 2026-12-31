@@ -206,7 +206,7 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 
 // Composing reports whether an input method composes in the editor, as
 // it last laid out the caret's paragraph.
-func (d *Doc) Composing() bool { return d.composing }
+func (d *Doc) Composing() bool { return d.composing.Get() }
 
 // noteSpans notes from the spans of paragraph p, as the editor lays it
 // out, whether an input method composes there: richtext draws what is
@@ -224,7 +224,7 @@ func (d *Doc) noteSpans(p int, spans []ui.Span) {
 		for _, s := range spans {
 			n += utf8.RuneCountInString(s.Text)
 		}
-		d.composing = n > pe-ps
+		d.composing.Set(n > pe-ps)
 		return struct{}{}
 	})
 }

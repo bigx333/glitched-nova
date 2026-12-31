@@ -43,9 +43,22 @@ func PlanChanges(st *state.AppState, req protocol.RuntimeRequest) *ui.Signal[str
 
 // PlanAction is what the button of a plan does now: with something in the
 // field it sends that. It is reactive.
-func PlanAction(changes *ui.Signal[string]) string {
-	if strings.TrimSpace(changes.Get()) != "" {
+func PlanAction(changes *ui.Signal[string], area *ui.TextAreaElement) string {
+	if area.Composing() || strings.TrimSpace(changes.Get()) != "" {
 		return PlanAskChanges
 	}
 	return PlanCarryOut
+}
+
+// SubmitPlanAnswer keeps a press to the action that was shown. In
+// particular, a composition that commits only spaces must never turn
+// "Ask for changes" into approval.
+func SubmitPlanAnswer(st *state.AppState, req protocol.RuntimeRequest, area *ui.TextAreaElement, action string) {
+	if area.Composing() {
+		ui.Current().Blur()
+	}
+	changes := PlanChanges(st, req)
+	if PlanAction(changes, area) == action {
+		st.AnswerPlan(req, changes.Peek())
+	}
 }

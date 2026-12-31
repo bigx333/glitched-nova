@@ -130,10 +130,15 @@ func (s *AppState) AnswerPermission(req protocol.RuntimeRequest, decision, reaso
 }
 
 // SecretMissing reports whether a value that req needs is empty. The hub
-// refuses such an answer, after the card has shown it as given.
-func SecretMissing(req protocol.RuntimeRequest, value func(protocol.EnvRequestField) string) bool {
+// refuses such an answer, after the card has shown it as given. A field
+// still composing will commit its text when the user presses Save.
+func SecretMissing(req protocol.RuntimeRequest, value func(protocol.EnvRequestField) (text string, composing bool)) bool {
 	return slices.ContainsFunc(req.EnvFields, func(f protocol.EnvRequestField) bool {
-		return f.Required && strings.TrimSpace(value(f)) == ""
+		if !f.Required {
+			return false
+		}
+		text, composing := value(f)
+		return !composing && strings.TrimSpace(text) == ""
 	})
 }
 

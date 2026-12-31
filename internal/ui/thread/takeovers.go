@@ -621,8 +621,9 @@ func renderClarifyTakeover(
 			}
 		}
 
+		var otherInput *ui.TextInputElement
 		canConfirmFn := func() bool {
-			return clarifyAnswered(q, picked)
+			return clarifyAnswered(q, picked) || useOtherFn() && otherInput != nil && otherInput.Composing()
 		}
 
 		actionFocus := ui.NewSignal("")
@@ -662,6 +663,9 @@ func renderClarifyTakeover(
 
 		// confirmStep is what the primary button and its keys do.
 		confirmStep := func() {
+			if otherInput != nil && otherInput.Composing() {
+				c.Blur() // A shortcut can confirm without taking focus.
+			}
 			switch {
 			case !ui.Untrack(canConfirmFn):
 			case step < len(questions)-1:
@@ -932,6 +936,7 @@ func renderClarifyTakeover(
 												confirmStep()
 											}
 										})
+									otherInput = inp
 									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
 										Ref(&ts.OtherInput).
 										Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted })).
@@ -991,6 +996,7 @@ func renderClarifyTakeover(
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 
 	reason := chat.DenyReason(st, req)
+	var reasonInput *ui.TextInputElement
 	answer := func(decision string) func() {
 		return func() { st.AnswerPermission(req, decision, reason.Peek()) }
 	}
@@ -1005,7 +1011,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
 			guard.Shortcut(mods, key, func() {
-				if !chat.Denying(st, req) {
+				if !chat.Denying(st, req) && (reasonInput == nil || !reasonInput.Composing()) {
 					allowNow()
 				}
 			})
@@ -1086,7 +1092,8 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		}, func() {
 			// The key that sends a message denies with what is written, and does nothing
 			// without.
-			field := ui.TextInput(reason).Placeholder(chat.DenyReasonHint).OnSubmit(func() {
+			reasonInput = ui.TextInput(reason)
+			field := reasonInput.Placeholder(chat.DenyReasonHint).OnSubmit(func() {
 				if strings.TrimSpace(reason.Peek()) != "" {
 					guard.Answer(answer("deny"))
 				}
@@ -1145,7 +1152,12 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	crew := req.ThreadID != threadID // the value is for that thread alone
 
 	value := func(f protocol.EnvRequestField) string { return ts.envValue(req.Key(), f.Key, f.DefaultVal).Get() }
-	missing := func() bool { return state.SecretMissing(req, value) }
+	inputs := make(map[string]*ui.TextInputElement)
+	missing := func() bool {
+		return state.SecretMissing(req, func(f protocol.EnvRequestField) (string, bool) {
+			return value(f), inputs[f.Key].Composing()
+		})
+	}
 	saveEnv := func(scope protocol.EnvVarScope) {
 		if !ui.Untrack(missing) {
 			st.AnswerSecrets(req, scope, value)
@@ -1213,6 +1225,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
+						inputs[f.Key] = inp
 						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
 							Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted }))
 
