@@ -770,6 +770,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
+	st.AddToNewThread = func(d state.ComposerDraft) func() {
+		s.addToDraft(st, "", d)
+		return func() { s.startNewThread(st) }
+	}
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)

@@ -3,14 +3,15 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"slices"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
 )
 
-// mobileKeepState holds only non-secret navigation, composer draft fields and
-// unsent messages persisted across mobile OS background suspension via mygo.App.OnSaveState.
+// mobileKeepState holds only non-secret navigation and composer draft fields
+// persisted across mobile OS background suspension via mygo.App.OnSaveState.
 // Sensitive form fields (HubToken, HubPairingCode, EnvDrafts) and runtime UI
 // handles/maps are intentionally excluded.
 type mobileKeepState struct {
@@ -33,7 +34,8 @@ type mobileKeepState struct {
 	DraftProjectID  string
 	DraftWork       mobile.WorkPick
 	LeftIn          *mobile.ChatPlace
-	Unsent          map[string][]state.UnsentMessage // by thread
+	// Unsent has the messages, by thread, that an older app saved here; see keepUnsent.
+	Unsent map[string][]state.UnsentMessage `json:",omitempty"`
 }
 
 // encodeKeptMobileState returns what sh holds now, for OnSaveState, which
@@ -62,7 +64,6 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftProjectID:  sh.DraftProjectID,
 		DraftWork:       sh.DraftWork,
 		LeftIn:          sh.LeftIn,
-		Unsent:          st.UnsentMessages,
 	})
 	if err != nil {
 		return nil
@@ -108,7 +109,13 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.DraftProjectID = saved.DraftProjectID
 	sh.DraftWork = saved.DraftWork
 	sh.LeftIn = saved.LeftIn
-	st.UnsentMessages = saved.Unsent
+	for threadID, msgs := range saved.Unsent {
+		for _, m := range msgs {
+			if !slices.ContainsFunc(st.UnsentMessages[threadID], func(kept state.UnsentMessage) bool { return kept.CommandID == m.CommandID }) {
+				st.SaveUnsentMessage(threadID, m)
+			}
+		}
+	}
 	sh.ShowIssuesBoard(saved.IssuesBoard)
 	sh.Sync()
 }

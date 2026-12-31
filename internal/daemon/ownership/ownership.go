@@ -174,6 +174,7 @@ var Files = []Entry{
 
 	note(Disposable, "nova.sqlite-wal", "part of nova.sqlite"),
 	note(Disposable, "nova.sqlite-shm", "part of nova.sqlite"),
+	note(Disposable, "hub-rules.json", "what the hub last said that Claude Code may not do or asks for first; it says so again before each turn"),
 	note(Disposable, "worktree-folders.json", "where checkouts are on this disk"),
 	note(Disposable, "mcp-configs", "written again for each session"),
 	note(Disposable, "run-skills", "written again for each session"),
@@ -190,7 +191,9 @@ var Files = []Entry{
 	note(Disposable, "novad.log", "log of a daemon that was started by the sandbox bootstrap"),
 	note(Disposable, "daemon-stderr.log", "log of a daemon that was started by the app"),
 
-	note(Machine, "client-drafts.json", "unsent messages of the app on this machine"),
+	note(Machine, "client-drafts.json", "what the app's composers hold on this machine"),
+	note(Machine, "client-unsent.json", "messages of the app on this machine that wait for their hub"),
+	note(Machine, "client-unsent.lock", "held by the app that sends them"),
 	note(Machine, "nova.sqlite", "each of its tables has its own class in Tables"),
 	note(Machine, "backups", "copies of nova.sqlite that scripts/update.sh made on the hub's machine"),
 	note(Machine, "start-options", "how scripts/start.sh started the hub, for scripts/update.sh"),

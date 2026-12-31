@@ -96,6 +96,17 @@ func renderBoatHeaderStatus(st *state.AppState, threadID string) {
 	})
 }
 
+// unsentIcon tells messages that only wait from those that need the user.
+func unsentIcon(st *state.AppState, unsent []state.UnsentMessage) string {
+	st.Track(state.DomainConnection)
+	for _, m := range unsent {
+		if !st.GoesOut(m) {
+			return "exclamationmark.triangle"
+		}
+	}
+	return "clock"
+}
+
 // historyAction is the button that may bring the messages n says are missing,
 // or nil.
 func historyAction(st *state.AppState, h *chat.History, key string, n chat.Notice, size theme.Size) func() {
@@ -175,7 +186,7 @@ func renderHistoryNotice(st *state.AppState, h *chat.History, threadID string, h
 }
 
 // renderUnsentMessages lists the messages the hub didn't take, each to send
-// again or discard.
+// again, to edit or to take back.
 func renderUnsentMessages(st *state.AppState, threadID string, sendAgain func(commandID string)) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
@@ -191,11 +202,18 @@ func renderUnsentMessages(st *state.AppState, threadID string, sendAgain func(co
 			Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space4), style.NoShrink(true)).
 			Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
-					theme.Icon("exclamationmark.triangle", 12, style.Palette.TextMuted)
+					ui.DynamicOn(func() string { return unsentIcon(st, unsent()) }, func(icon string) { theme.Icon(icon, 12, style.Palette.TextMuted) })
 					theme.SmallStrong.Apply(ui.Text(func() string {
-						msgs := unsent()
-						return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
+						st.Track(state.DomainConnection)
+						return fmt.Sprintf("%s (%d)", st.UnsentTitle(threadID), len(unsent()))
 					})).Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
+				})
+				reason := func() string {
+					_, _ = unsent(), st.Track(state.DomainConnection)
+					return st.UnsentReason(threadID)
+				}
+				ui.Show(func() bool { return reason() != "" }, func() {
+					theme.Small.Apply(ui.Text(reason)).Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.MaxLines(3), style.Padding(0, theme.Space4))
 				})
 				ui.For(unsent, func(m state.UnsentMessage) string { return m.CommandID }, func(m state.UnsentMessage) {
 					qm := protocol.QueuedMessage{ID: m.CommandID, ThreadID: threadID, Text: m.Text, Attachments: m.Attachments}
@@ -205,10 +223,24 @@ func renderUnsentMessages(st *state.AppState, threadID string, sendAgain func(co
 							theme.Body.Apply(ui.Text(queuedPreview(qm))).
 								Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 							renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
-							theme.Button("uagain-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Send again"}).
-								OnClick(func() { sendAgain(m.CommandID) })
-							theme.Button("udiscard-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Discard"}).
-								OnClick(func() { st.TakeUnsentMessage(threadID, m.CommandID) })
+							ui.DynamicOn(func() state.UnsentActions { return st.UnsentActions(threadID, m.CommandID) }, func(a state.UnsentActions) {
+								if a.MayHaveArrived {
+									theme.Label(theme.Small, state.PerhapsArrived, style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
+								}
+								if a.Again {
+									theme.Button("uagain-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Send again"}).
+										OnClick(func() { sendAgain(m.CommandID) })
+								}
+								if a.Edit {
+									theme.Button("uedit-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Edit"}).OnClick(func() {
+										if d, ok := st.EditUnsent(threadID, m.CommandID); ok {
+											st.AddToDraft("", threadID, d)
+										}
+									})
+								}
+								theme.Button("udiscard-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: a.Drop}).
+									OnClick(func() { st.TakeUnsentMessage(threadID, m.CommandID) })
+							})
 						})
 				})
 			})
