@@ -277,7 +277,7 @@ func ContextMeterOf(st *state.AppState, threadID string, width func() float32) f
 		var usage *protocol.ContextUsage
 		if st != nil {
 			st.Track(state.DomainThreads, state.DomainTheme)
-			st.TrackThreadMessages(threadID)
+			st.TrackThreadRows(threadID)
 			if th, ok := st.FindThread(threadID); ok {
 				usage = th.ContextUsage
 			}
