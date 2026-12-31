@@ -2689,7 +2689,8 @@ done
 						t.Fatalf("unexpected req_exit_plan: %+v", req)
 					}
 					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{
-						"decision": "allow",
+						"decision":  "allow",
+						"afterPlan": "supervised", // which the engine always says
 					}); err != nil {
 						t.Fatalf("RespondRequest(req_exit_plan): %v", err)
 					}

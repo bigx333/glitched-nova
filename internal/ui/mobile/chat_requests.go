@@ -33,6 +33,10 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 			mobileTakeoverIconButton("m-takeover-next-"+req.Key(), "Next", mobileChevronDnSVG, turn(1))
 		})
 	}
+	if req.Plan() != "" {
+		renderPlanTakeover(st, s, p, threadID, req)
+		return
+	}
 	switch req.Kind {
 	case protocol.RequestKindPermission:
 		renderPermissionTakeover(st, s, p, threadID, req)
@@ -109,7 +113,7 @@ func (s *Shell) leaveTakeovers(st *state.AppState) {
 // one whose card it draws, which then stays that one.
 func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.RuntimeRequest, at int) {
 	s.leaveTakeovers(st) // The chat can draw before the shell's own watch has run.
-	reqs = st.RequestsShownIn(threadID)
+	reqs = st.CardsAboveComposer(threadID)
 	if len(reqs) == 0 {
 		delete(s.TakeoverShown, threadID)
 		return nil, 0
@@ -121,7 +125,7 @@ func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.
 
 // turnTakeover shows the card by places after the one of reqID.
 func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int) {
-	reqs := st.RequestsShownIn(threadID)
+	reqs := st.CardsAboveComposer(threadID)
 	if n := len(reqs); n > 0 {
 		i := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == reqID })
 		s.TakeoverShown[threadID] = reqs[((i+by)%n+n)%n].Key()
