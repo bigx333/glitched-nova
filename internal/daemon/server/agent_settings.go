@@ -3,13 +3,17 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 )
 
 const (
@@ -23,11 +27,13 @@ type hubSettings struct {
 	mu     sync.Mutex
 	last   provider.AgentSettings
 	models []string // to ask for; only ever grows
-	asked  int      // how many of them last knows about
+	heard  int      // answers so far
+	about  int      // how many of models last is about
 }
 
-// ask returns the models to ask the hub for, with more among them.
-func (h *hubSettings) ask(more []string) []string {
+// ask returns the models to ask the hub for, with more among them, and how many
+// answers there were before this question.
+func (h *hubSettings) ask(more []string) ([]string, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, m := range more {
@@ -35,7 +41,34 @@ func (h *hubSettings) ask(more []string) []string {
 			h.models = append(h.models, m)
 		}
 	}
-	return slices.Clone(h.models)
+	return slices.Clone(h.models), h.heard
+}
+
+// hearLocked takes an answer of the hub to a question for models, asked after
+// heard answers, and returns what holds for whoever asked. Of questions that
+// overlapped, the answer that the hub read last counts, not the last to arrive.
+func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, heard int) provider.AgentSettings {
+	updated := h.last.Updated(news, models)
+	if heard == h.heard || news.ReadAt > h.last.ReadAt {
+		h.last, h.about = updated, len(models)
+		h.heard++
+		return h.last
+	}
+	// Only what it says about more models is news.
+	if h.last.Claude != nil && updated.Claude != nil && len(models) > h.about {
+		c := *h.last.Claude
+		c.ModelWindows = maps.Clone(c.ModelWindows)
+		for _, m := range models[h.about:] {
+			if w, ok := updated.Claude.ModelWindows[m]; ok {
+				if c.ModelWindows == nil {
+					c.ModelWindows = make(map[string]int64)
+				}
+				c.ModelWindows[m] = w
+			}
+		}
+		h.last.Claude, h.about = &c, len(models)
+	}
+	return h.last
 }
 
 // hubSettingsAsk is a sandbox's question.
@@ -51,12 +84,79 @@ func (h *hubSettings) current() provider.AgentSettings {
 
 // agentSettingsHere is the hub's side: what the user chose on this machine.
 func (s *Server) agentSettingsHere(ctx context.Context, ask hubSettingsAsk) provider.AgentSettings {
+	s.hubAnswers.Lock()
+	defer s.hubAnswers.Unlock()
+	s.lastHubAnswer = max(s.lastHubAnswer+1, time.Now().UnixNano())
 	a := s.readAgentSettings().Answer(ask.Models)
+	a.ReadAt = s.lastHubAnswer
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
-		compact, titles := prefs.CompactBeforeExpireEnabled(), prefs.WrittenTitlesEnabled()
-		a.Nova = &provider.NovaChoices{CompactBeforeExpire: &compact, WrittenTitles: &titles}
+		a.Nova = &provider.NovaChoices{
+			CompactBeforeExpire:  new(prefs.CompactBeforeExpireEnabled()),
+			PromptSuggestions:    new(prefs.PromptSuggestionsEnabled()),
+			AutoResumeAfterLimit: new(prefs.AutoResumeAfterLimitEnabled()),
+			WrittenTitles:        new(prefs.WrittenTitlesEnabled()),
+		}
+		s.instructionsForSandboxes(prefs, a.Nova)
 	}
 	return a
+}
+
+// longestInstruction is more than an agent can be started with anyway.
+const longestInstruction = 100 << 10
+
+// instructionsForSandboxes adds the user's own texts to give, unless the user keeps
+// them here, and returns those that it holds back. One with a secret isn't sent
+// with a gap: that could say something else.
+func (s *Server) instructionsForSandboxes(prefs protocol.AppPreferences, give *provider.NovaChoices) (held []protocol.HeldText) {
+	if !prefs.InstructionsOnSandboxesEnabled() {
+		return nil
+	}
+	var known []string
+	all, asked := false, false
+	for _, text := range []struct {
+		name, text string
+		to         **string
+	}{
+		{"Global instructions", prefs.GlobalInstructions, &give.GlobalInstructions},
+		{"Captain prompt", prefs.CaptainPrompt, &give.CaptainPrompt},
+		{"Crew prompt", prefs.CrewPrompt, &give.CrewPrompt},
+	} {
+		if strings.TrimSpace(text.text) == "" {
+			*text.to = new("")
+			continue
+		}
+		if !asked {
+			known, all = s.engine.SecretsEver()
+			asked = true
+		}
+		if len(text.text) > longestInstruction {
+			held = append(held, protocol.HeldText{Name: text.name, Why: "It is too long."})
+			continue
+		}
+		why := ""
+		switch found, ok := redact.Suspect(text.text, known); {
+		case ok && found.Known:
+			why = fmt.Sprintf("Line %d has the value of a saved secret.", found.Line)
+		case ok:
+			why = fmt.Sprintf("Line %d has something that looks like a password or a key.", found.Line)
+		case !all:
+			why = "Nova couldn't read all saved secrets to check for them."
+		default:
+			*text.to = &text.text
+			continue
+		}
+		held = append(held, protocol.HeldText{Name: text.name, Why: why})
+	}
+	return held
+}
+
+// shownPreferences is prefs for the apps.
+func (s *Server) shownPreferences(prefs protocol.AppPreferences) protocol.AppPreferences {
+	prefs.HeldFromSandboxes = nil
+	if !s.onManagedSandbox() {
+		prefs.HeldFromSandboxes = s.instructionsForSandboxes(prefs, new(provider.NovaChoices))
+	}
+	return prefs
 }
 
 // agentSettings is the sandbox's side. Without an answer in time, what the hub
@@ -71,7 +171,7 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubSettingsWait)
 	defer cancel()
-	models := s.fromHub.ask(s.registry.ModelsToAskFor(ctx, driverID, model))
+	models, heard := s.fromHub.ask(s.registry.ModelsToAskFor(ctx, driverID, model))
 	body, _ := json.Marshal(hubSettingsAsk{models})
 	status, raw, err := s.askHub(ctx, wait, hubSettingsPath, body)
 	var reply hubReply
@@ -88,23 +188,31 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	}
 	s.fromHub.mu.Lock()
 	defer s.fromHub.mu.Unlock()
-	if len(models) < s.fromHub.asked {
-		return s.fromHub.last // Another agent asked for more meanwhile.
+	settings := s.fromHub.hearLocked(news, models, heard)
+	if prefs, err := s.store.GetPreferences(ctx); err == nil {
+		go s.switchLocked(prefs)() // An agent that hangs may not hold up this one.
 	}
-	s.fromHub.last, s.fromHub.asked = s.fromHub.last.Updated(news, models), len(models)
-	if n := s.fromHub.last.Nova; n != nil && n.CompactBeforeExpire != nil {
-		s.engine.SetIdleCompaction(*n.CompactBeforeExpire)
-	}
-	return s.fromHub.last
+	return settings
 }
 
-// setIdleCompaction goes by the hub on a sandbox, and else by prefs.
-func (s *Server) setIdleCompaction(prefs protocol.AppPreferences) {
+// setSwitches goes by the hub on a sandbox, and else by prefs.
+func (s *Server) setSwitches(prefs protocol.AppPreferences) {
 	s.fromHub.mu.Lock()
-	defer s.fromHub.mu.Unlock()
-	on := prefs.CompactBeforeExpireEnabled()
-	if n := s.fromHub.last.Nova; n != nil && n.CompactBeforeExpire != nil {
-		on = *n.CompactBeforeExpire
-	}
-	s.engine.SetIdleCompaction(on)
+	tell := s.switchLocked(prefs)
+	s.fromHub.mu.Unlock()
+	tell()
+}
+
+// switchLocked needs fromHub.mu, and tell, which can wait for an agent, runs without.
+func (s *Server) switchLocked(prefs protocol.AppPreferences) (tell func()) {
+	prefs = s.fromHub.last.Nova.Over(prefs)
+	s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+	return s.engine.SwitchPromptSuggestions(prefs.PromptSuggestionsEnabled())
+}
+
+// resumesAfterLimit reports whether the user wants threads here to go on once a
+// usage limit resets.
+func (s *Server) resumesAfterLimit(ctx context.Context) bool {
+	prefs, err := s.store.GetPreferences(ctx)
+	return err == nil && s.fromHub.current().Nova.Over(prefs).AutoResumeAfterLimitEnabled()
 }

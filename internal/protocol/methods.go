@@ -785,6 +785,10 @@ type ThreadCreateParams struct {
 	LaunchID       string          `json:"launchId,omitempty"`
 	// Pull is the pull request that a new worktree is for. The hub fetches it.
 	Pull *PullHead `json:"pull,omitempty"`
+
+	// AccessBeforePlan is what a thread that begins in plan mode has after it.
+	// Agents can't choose it. Empty means Supervised.
+	AccessBeforePlan PermissionMode `json:"accessBeforePlan,omitempty"`
 }
 
 // PullHead names a pull request of Repo and the branch it comes from.

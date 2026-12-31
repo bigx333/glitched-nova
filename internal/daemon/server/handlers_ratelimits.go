@@ -288,8 +288,7 @@ func (s *Server) stopLimitResumes() {
 // thread is still waiting on the run that hit it. With orEnded a limit counts
 // too that has reset since the run ended, as when the machine slept meanwhile.
 func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string, orEnded bool) (time.Time, bool) {
-	prefs, err := s.store.GetPreferences(ctx)
-	if err != nil || !prefs.AutoResumeAfterLimitEnabled() {
+	if !s.resumesAfterLimit(ctx) {
 		return time.Time{}, false
 	}
 	th, err := s.store.GetThread(ctx, threadID)
@@ -344,6 +343,7 @@ func (s *Server) evaluateLimitResume(baseCtx context.Context, threadID, runID st
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
+	s.agentSettings(ctx, "", "") // The user may have turned it on during the run.
 	resetAt, ok := s.limitResumeTarget(ctx, threadID, runID, true)
 	if !ok {
 		return
@@ -358,6 +358,7 @@ func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
+	s.agentSettings(ctx, "", "") // The user may have changed their mind on the hub.
 	// Re-check everything: the user may have sent a message, archived the
 	// thread or turned the setting off while we waited. A still-rejected
 	// window (a later reset) re-arms instead of sending.
@@ -365,8 +366,7 @@ func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string
 		s.evaluateLimitResume(baseCtx, threadID, runID)
 		return
 	}
-	prefs, err := s.store.GetPreferences(ctx)
-	if err != nil || !prefs.AutoResumeAfterLimitEnabled() {
+	if !s.resumesAfterLimit(ctx) {
 		return
 	}
 	th, err := s.store.GetThread(ctx, threadID)

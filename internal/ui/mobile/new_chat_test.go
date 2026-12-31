@@ -89,3 +89,17 @@ func TestPhoneNewChatKeepsItsProject(t *testing.T) {
 		t.Errorf("with nothing written: in %q", sh.DraftProjectID)
 	}
 }
+
+// A phone that was started again knows a failed launch from the hub alone.
+func TestPhoneDismissedSetupGivesItsFilesBackAfterARestart(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.ApplyLaunches([]protocol.Launch{{
+		ID: "pending-1", Rev: 3, Status: protocol.LaunchFailed, Kind: protocol.ThreadKindThread, Title: "Ship it", ProjectID: "proj-1",
+		Prompt: "Ship the login", Error: "no space left", Attachments: []protocol.Attachment{{ID: "f", Filename: "notes.txt", MimeType: "text/plain"}},
+	}}, time.Now())
+	sh.openThread(st, "pending-1")
+	tt.Frame()
+	tt.Frame()
+	tapByLabel(t, tt, "Dismiss")
+	wantDraft(t, tt, sh, "a new chat", "Ship the login", "notes.txt")
+}
