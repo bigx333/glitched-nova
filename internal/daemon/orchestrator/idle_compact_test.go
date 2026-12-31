@@ -535,7 +535,7 @@ func TestIdleCompactionGoesByTheClock(t *testing.T) {
 				defer ad.mu.Unlock()
 				return len(ad.compactInputs)
 			}
-			seedCompletedClaudeThread(t, st, ended, ended.Add(ClaudeCacheTTL))
+			th := seedCompletedClaudeThread(t, st, ended, ended.Add(ClaudeCacheTTL))
 			eng.StartEffectWorkers(t.Context())
 			defer eng.Shutdown(context.Background())
 			look()
@@ -555,11 +555,12 @@ func TestIdleCompactionGoesByTheClock(t *testing.T) {
 					t.Fatal("no compaction began")
 				}
 			}
-			for end := time.Now().Add(10 * time.Second); compactions() < tc.want && time.Now().Before(end); {
-				time.Sleep(5 * time.Millisecond)
+			for end := time.Now().Add(10 * time.Second); eng.compacting(th.ID); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the compaction never ended")
+				}
 			}
-			time.Sleep(100 * time.Millisecond) // for one too many
-			look()
+			look() // for one too many
 			if n := compactions(); n != tc.want || len(started) != 0 {
 				t.Errorf("%d compactions, want %d, and %d more began", n, tc.want, len(started))
 			}
