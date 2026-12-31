@@ -189,6 +189,7 @@ var Files = []Entry{
 	note(Disposable, "novad.log", "log of a daemon that was started by the sandbox bootstrap"),
 	note(Disposable, "daemon-stderr.log", "log of a daemon that was started by the app"),
 
+	note(Machine, "client-drafts.json", "unsent messages of the app on this machine"),
 	note(Machine, "nova.sqlite", "each of its tables has its own class in Tables"),
 	note(Machine, "backups", "copies of nova.sqlite that scripts/update.sh made on the hub's machine"),
 	note(Machine, "start-options", "how scripts/start.sh started the hub, for scripts/update.sh"),
