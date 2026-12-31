@@ -63,6 +63,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 	ui.Watch(s.modelSheetSig.Get, func(open, _ bool) {
 		if open {
 			s.modelFamily.Set("") // that of the model in use
+			s.loadHostProviders(st, ui.Untrack(picker.Now).HostID)
 		}
 	})
 	Sheet(s, s.modelSheetSig, SheetSpec{

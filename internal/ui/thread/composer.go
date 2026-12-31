@@ -959,15 +959,17 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 	}
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
+	hub, run := st.OnHub(threadRunCall(st))
+	remote := st.IsRemoteHost(hostID)
 	var res protocol.ProviderListResult
-	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
+	run(20*time.Second, func(ctx context.Context) error {
+		if err := hub.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
 			return nil
 		}
-		if st.IsRemoteHost(hostID) {
-			return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
+		if remote {
+			return hub.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
 		}
-		listed, err := st.Backend.ListProviders(ctx)
+		listed, err := hub.ListProviders(ctx)
 		if err != nil {
 			return err
 		}
@@ -980,7 +982,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
 			return
 		}
-		if st.IsRemoteHost(hostID) {
+		if remote {
 			st.SetHostProviders(hostID, res.Providers)
 			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d models on %s", len(st.ModelsForHost(hostID)), st.HostDisplayName(hostID)))
 			return

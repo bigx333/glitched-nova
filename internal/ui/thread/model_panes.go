@@ -144,7 +144,9 @@ func (m ModelPicker) Render(st *state.AppState) {
 	ui.Show(m.searching, func() {
 		// As high as the lists it stands for.
 		m.keepSearch(ui.Column()).Style(paneHeight, pane, style.Width(style.Fill), style.Padding(theme.Space6)).Children(func() {
-			ui.ScrollView().Key(m.Key+"-model-results").Role(ui.RoleListBox).Label("Models found").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+			place := ui.NewScrollState()
+			ui.Watch(m.query.Get, func(_, _ string) { place.ScrollTo(0, 0) })
+			ui.ScrollView().Key(m.Key+"-model-results").TrackScroll(place).Role(ui.RoleListBox).Label("Models found").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 					ui.Dynamic(func() { m.renderFound(st) })
 				})
@@ -402,7 +404,12 @@ func (m ModelPicker) renderSearch(st *state.AppState) {
 	}
 	if m.Touch != nil {
 		ui.Row().Style(style.Width(style.Fill), style.Height(touchSearchH), style.Padding(theme.Space4, theme.Space12, theme.Space8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			m.Touch.Search(m.query).OnSubmit(take)
+			c := ui.Current()
+			m.Touch.Search(m.query).OnSubmit(func() {
+				if take(); m.query.Peek() == "" {
+					c.Blur() // the keyboard hides the effort
+				}
+			})
 		})
 		return
 	}

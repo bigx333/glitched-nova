@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/thread"
 )
 
 // pickyHub answers one thread.update after another: refuse says which it
@@ -72,7 +73,7 @@ func phoneSettings() []phoneSetting {
 			"claude/a/fast", [2]string{"claude/b/", "claude/c/"}},
 		{"effort", "The effort was not changed",
 			// The hub answers inside a pick here, and a slider takes no second
-			// one until its press is done. TestPhoneEffortLevelsOfTheProvider
+			// one until its press is done. TestPhoneEffortSliderTheHubRefuses
 			// uses the slider.
 			func(_ *testing.T, st *state.AppState, sh *Shell, _ *ui.Tester, second bool) {
 				level := protocol.EffortHigh
@@ -175,6 +176,27 @@ func TestPhoneSettingsTheHubRefuses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The slider goes back to the thread's effort, and takes another pick.
+func TestPhoneEffortSliderTheHubRefuses(t *testing.T) {
+	hub, st, sh, tt := settingsPhone(t)
+	hub.refuse = func(n int) bool { return n == 0 }
+	sh.ModelSheetOpen = true
+	sh.modelSheetSig.Set(true)
+	advanceFrames(tt, 600*time.Millisecond)
+	slider, _ := tt.AccessByRole(ui.RoleSlider, "Effort")
+	was, levels := slider.Description, len(thread.EffortChoices(st, "", "claude", "a"))
+	pickEffort(t, tt, 2, levels)
+	advanceFrames(tt, 600*time.Millisecond)
+	if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); hub.n != 1 || a.Description != was || st.Threads[0].Effort != protocol.EffortLow || !hasToast(st, "The effort was not changed") {
+		t.Fatalf("%d sent, slider at %q, was %q, thread %q, toasts %+v", hub.n, a.Description, was, st.Threads[0].Effort, st.Toasts)
+	}
+	pickEffort(t, tt, levels-1, levels)
+	advanceFrames(tt, 600*time.Millisecond)
+	if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); st.Threads[0].Effort != protocol.EffortMax || a.Description != thread.EffortLabel(protocol.EffortMax) {
+		t.Fatalf("then: slider at %q, thread %q", a.Description, st.Threads[0].Effort)
 	}
 }
 
