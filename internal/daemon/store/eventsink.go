@@ -92,6 +92,7 @@ type CommitRequest struct {
 	CommandID            string
 	CommandType          string
 	ThreadID             string
+	RunUpdate            *RunUpdate
 	ProjectionStatements []sqlite.Statement
 	Events               []EventInput
 	Effects              []EffectInput
@@ -177,6 +178,13 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 	}
 
 	stmts := make([]sqlite.Statement, 0, len(req.ProjectionStatements)+len(req.Events)+len(req.Effects)+1)
+	if req.RunUpdate != nil {
+		updates, err := req.RunUpdate.statements(ctx, e.store.writer)
+		if err != nil {
+			return CommitResult{}, mapSQLiteError(err)
+		}
+		stmts = append(stmts, updates...)
+	}
 	stmts = append(stmts, req.ProjectionStatements...)
 
 	recorded := false
@@ -620,6 +628,17 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 		return 0, nil
 	}
 	return results[0].Changes, nil
+}
+
+// LatestEffectStatus includes a permanently failed last attempt. An older
+// failure stops mattering once a new capture succeeds.
+func (e *EventSink) LatestEffectStatus(ctx context.Context, threadID, kind string) (OutboxStatus, error) {
+	rows, err := e.store.readQuery(ctx, `SELECT status FROM effect_outbox
+		WHERE thread_id = ? AND kind = ? ORDER BY id DESC LIMIT 1`, threadID, kind)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return OutboxStatus(asString(rows.Values[0][0])), nil
 }
 
 // HasUnfinishedEffect checks both states in one read so a claim or a retry

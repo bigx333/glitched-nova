@@ -643,6 +643,11 @@ func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, s
 // is empty. With no activeRunID, the answers that expectedRunID's tool calls
 // haven't collected are owed from then on, and no call waits for its cards.
 func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
+	_, err := s.WriteTx(ctx, threadRuntimeStateIfRun(threadID, expectedRunID, status, activeRunID, needsAttention))
+	return err
+}
+
+func threadRuntimeStateIfRun(threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) []sqlite.Statement {
 	nowNS := timeToInt64(nowUTC())
 	stmts := []sqlite.Statement{
 		{
@@ -657,8 +662,7 @@ func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, exp
 			Args: []any{threadID, expectedRunID},
 		})
 	}
-	_, err := s.WriteTx(ctx, stmts)
-	return err
+	return stmts
 }
 
 // UpdateThreadWorktree updates a thread's worktree path, mode, and branch.
@@ -1793,12 +1797,6 @@ func RunIsByUser(runID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE runs SET started_by = ? WHERE id = ?`, Args: []any{string(protocol.RunByUser), runID}}
 }
 
-// SetRunAnswer stores how the answer of a run begins.
-func (s *Store) SetRunAnswer(ctx context.Context, id, answer string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET answer = ? WHERE id = ?`, Args: []any{answer, id}}})
-	return err
-}
-
 // InstructionsTold is what the conversation Session of a provider was last told: a
 // fingerprint of each section of Nova's instructions by its name.
 type InstructionsTold struct {
@@ -1855,91 +1853,124 @@ func (s *Store) ReopenRun(ctx context.Context, id string) error {
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
 // With texts, which need a status that isn't running, it also stores those, or neither.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time, texts ...protocol.Message) error {
-	usageJSON, err := marshalOptionalJSON(usage)
+	_, err := s.EventSink().Commit(ctx, CommitRequest{RunUpdate: &RunUpdate{
+		ID: id, Status: status, ProviderSessionID: providerSessionID, Error: errMsg, Usage: usage, CompletedAt: completedAt, Texts: texts,
+	}})
+	return err
+}
+
+// RunUpdate applies the same lifecycle changes as UpdateRunStatus in the
+// transaction that records a turn's events. ThreadStatus, if set, also
+// releases the turn's pending requests and sets the thread's attention flag.
+type RunUpdate struct {
+	ID                string
+	Status            protocol.RunStatus
+	ProviderSessionID string
+	Error             string
+	Usage             *protocol.TokenUsage
+	Answer            string
+	TurnEndedAt       *time.Time
+	CacheExpires      *time.Time
+	CompletedAt       *time.Time
+	Texts             []protocol.Message
+	ThreadStatus      protocol.ThreadStatus
+	NeedsAttention    bool
+}
+
+// Read the current run under the same writer lock as the eventual commit.
+func (u *RunUpdate) statements(ctx context.Context, writer *sqlite.DB) ([]sqlite.Statement, error) {
+	id, status, providerSessionID, errMsg, completedAt := u.ID, u.Status, u.ProviderSessionID, u.Error, u.CompletedAt
+	usageJSON, err := marshalOptionalJSON(u.Usage)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	stmts, err := messageUpdates(texts)
+	stmts, err := messageUpdates(u.Texts)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
+	rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
 			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status, error FROM runs WHERE id = ?`, id)
-		if err != nil {
-			return err
-		}
-		if len(rows.Values) == 0 {
-			return ErrNotFound
-		}
-		threadID := asString(rows.Values[0][0])
-		managed := asBool(rows.Values[0][3])
-		if managed {
-			// A late provider callback after a stop or a replayed completion
-			// must never produce a new report for an already settled run.
-			if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
-				if len(stmts) > 0 {
-					_, err = writer.Transaction(ctx, stmts)
-				}
-				return err
-			}
-		}
-		if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
-			// The start of its session can be told after a run has ended. It
-			// must not run again by that; ReopenRun is for one that does.
-			if providerSessionID == "" {
-				return nil
-			}
-			_, err := writer.Execute(ctx, `UPDATE runs SET provider_session_id = ? WHERE id = ?`, providerSessionID, id)
-			return err
-		}
-		if asString(rows.Values[0][5]) == runStopped {
-			if !runIsOver(status) {
-				errMsg = runStopped // It can only just have begun.
-			} else if errMsg == protocol.RunErrorRestarted {
-				status, errMsg = protocol.RunStatusInterrupted, ""
-			}
-		}
-		if providerSessionID == "" {
-			providerSessionID = asString(rows.Values[0][1])
-		}
-		if usageJSON == nil && rows.Values[0][2] != nil {
-			usageJSON = rows.Values[0][2]
-		}
-
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, ErrNotFound
+	}
+	threadID := asString(rows.Values[0][0])
+	if u.TurnEndedAt != nil {
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
-			Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
+			SQL: `UPDATE threads SET last_turn_ended_at = ?, cache_expires = ?
+				WHERE id = ? AND (active_run_id = ? OR active_run_id = '')`,
+			Args: []any{nullTimeText(u.TurnEndedAt), nullTimeText(u.CacheExpires), threadID, id},
 		})
+	}
+	if u.Answer != "" {
+		stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET answer = ? WHERE id = ?", Args: []any{u.Answer, id}})
+	}
+	managed := asBool(rows.Values[0][3])
+	if managed {
+		// A late provider callback after a stop or a replayed completion
+		// must never produce a new report for an already settled run.
+		if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
+			return stmts, nil
+		}
+	}
+	if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
+		// The start of its session can be told after a run has ended. It
+		// must not run again by that; ReopenRun is for one that does.
+		if providerSessionID != "" {
+			stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET provider_session_id = ? WHERE id = ?", Args: []any{providerSessionID, id}})
+		}
+		return stmts, nil
+	}
+	if asString(rows.Values[0][5]) == runStopped {
+		if !runIsOver(status) {
+			errMsg = runStopped // It can only just have begun.
+		} else if errMsg == protocol.RunErrorRestarted {
+			status, errMsg = protocol.RunStatusInterrupted, ""
+		}
+	}
+	if providerSessionID == "" {
+		providerSessionID = asString(rows.Values[0][1])
+	}
+	if usageJSON == nil && rows.Values[0][2] != nil {
+		usageJSON = rows.Values[0][2]
+	}
 
-		if status == protocol.RunStatusCompleted || status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted || status == protocol.RunStatusFailed {
-			thrStatus := protocol.ThreadStatusIdle
-			if status == protocol.RunStatusFailed {
-				thrStatus = protocol.ThreadStatusError
-			}
-			nowNS := nowUTC().UnixNano()
-			stmts = append(stmts, sqlite.Statement{
-				SQL: `UPDATE threads
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
+		Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
+	})
+
+	if status == protocol.RunStatusCompleted || status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted || status == protocol.RunStatusFailed {
+		thrStatus := protocol.ThreadStatusIdle
+		if status == protocol.RunStatusFailed {
+			thrStatus = protocol.ThreadStatusError
+		}
+		nowNS := nowUTC().UnixNano()
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `UPDATE threads
 					SET status = CASE WHEN active_run_id = ? OR active_run_id = '' THEN ? ELSE status END,
 					    active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END,
 					    updated_at = ?
 					WHERE id = ?`,
-				Args: []any{id, string(thrStatus), id, nowNS, threadID},
-			})
-			if managed {
-				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
-			} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
-				answeredAt := nowNS
-				if completedAt != nil {
-					answeredAt = completedAt.UnixNano()
-				}
-				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS), threadAnswered(threadID, id, answeredAt))
+			Args: []any{id, string(thrStatus), id, nowNS, threadID},
+		})
+		if managed {
+			stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
+		} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
+			answeredAt := nowNS
+			if completedAt != nil {
+				answeredAt = completedAt.UnixNano()
 			}
+			stmts = append(stmts, untoldRunEnd(threadID, id, nowNS), threadAnswered(threadID, id, answeredAt))
 		}
+	}
 
-		_, err = writer.Transaction(ctx, stmts)
-		return err
-	})
+	if u.ThreadStatus != "" {
+		stmts = append(stmts, threadRuntimeStateIfRun(threadID, id, u.ThreadStatus, "", u.NeedsAttention)...)
+	}
+	return stmts, nil
 }
 
 // AbortActiveRuns marks any starting/running/waiting runs as aborted on startup
