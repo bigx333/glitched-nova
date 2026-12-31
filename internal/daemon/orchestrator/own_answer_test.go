@@ -177,6 +177,11 @@ func TestEarlierOutputDoesntConfirmTheAgentsOwnAnswer(t *testing.T) {
 	if state != store.AnswerSent {
 		t.Errorf("the answer was %q before the process got it", state)
 	}
+	// Nor does a confirmation of the run's other answers that comes late.
+	r.eng.settleAnswer(t.Context(), card.RunID, store.AnswerDelivered)
+	if got, _ := r.st.RequestAnswerState(t.Context(), card.ID); got != store.AnswerSent {
+		t.Errorf("the answer is %q before the agent said anything", got)
+	}
 }
 
 // The turn ends just after the process took the answer, before that is noted.

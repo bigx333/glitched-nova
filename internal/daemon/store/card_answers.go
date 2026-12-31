@@ -28,7 +28,7 @@ const (
 	// AnswerSent is an answer given to the run (with its start, or by a tool
 	// call that collected it) or steer in answer_via, which
 	// the provider hasn't confirmed. So is one on its way to the agent's own
-	// process, which has no answer_via until the process took it.
+	// process, which has the card itself in answer_via.
 	AnswerSent AnswerState = "sent"
 	// AnswerDelivered is an answer that the agent has.
 	AnswerDelivered AnswerState = "delivered"
@@ -43,16 +43,22 @@ const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title
 	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at,
 	reason, once_only, raw_input, files_json, (SELECT provider_id FROM runs WHERE id = runtime_requests.run_id)`
 
+// sentToRun is the run that got an answer which is AnswerSent: the one that asked, if
+// it was given to the agent's own process.
+const sentToRun = `CASE answer_via WHEN runtime_requests.id THEN runtime_requests.run_id ELSE answer_via END`
+
 // answerStateValue is what is stored of an answer's state, which it takes twice.
 // An answer isn't left for a tool call that ended since the caller looked.
 const answerStateValue = `CASE WHEN ? = 'awaited' AND answer_state != 'awaited' THEN 'owed' ELSE ? END`
 
 // AnswerProjection stores the user's answer to a card. RequestAnswerState then
-// says how it is to reach the agent.
+// says how it is to reach the agent. One stored as AnswerSent is for the agent's own
+// process.
 func AnswerProjection(id string, status protocol.RuntimeRequestStatus, resolutionJSON string, at time.Time, answer AnswerState) sqlite.Statement {
 	return sqlite.Statement{
-		SQL:  `UPDATE runtime_requests SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ?`,
-		Args: []any{string(status), resolutionJSON, at.UnixNano(), string(answer), string(answer), id},
+		SQL: `UPDATE runtime_requests SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ` + answerStateValue + `,
+			answer_via = CASE ? WHEN 'sent' THEN id ELSE '' END WHERE id = ?`,
+		Args: []any{string(status), resolutionJSON, at.UnixNano(), string(answer), string(answer), string(answer), id},
 	}
 }
 
@@ -150,7 +156,7 @@ func (s *Store) LostSecrets(ctx context.Context) ([]protocol.RuntimeRequest, err
 func (s *Store) ClaimAnswers(ctx context.Context, threadID, runID string) (claimed []protocol.RuntimeRequest, err error) {
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND (answer_state IN ('owed', 'carry')
-			OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND (runs.completed_at IS NOT NULL OR runs.id != ?)))
+			OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = `+sentToRun+` AND (runs.completed_at IS NOT NULL OR runs.id != ?)))
 			ORDER BY resolved_at ASC, created_at ASC`, threadID, runID)
 		if err != nil || len(rows.Values) == 0 {
 			return err
@@ -189,7 +195,7 @@ func (s *Store) queryRequests(ctx context.Context, where string, args ...any) ([
 func (s *Store) RecoverAnswers(ctx context.Context) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = ''
-			WHERE answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND runs.completed_at IS NOT NULL AND runs.status != 'aborted')`},
+			WHERE answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = ` + sentToRun + ` AND runs.completed_at IS NOT NULL AND runs.status != 'aborted')`},
 		{SQL: `UPDATE runtime_requests SET answer_state = 'owed', answer_via = '' WHERE answer_state = 'sent' AND status = 'resolved'`},
 		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = '' WHERE answer_state = 'sent'`},
 		// The tool calls that waited are gone.

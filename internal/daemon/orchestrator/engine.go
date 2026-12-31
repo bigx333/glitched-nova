@@ -358,6 +358,9 @@ type activeSession struct {
 	// unconfirmedAnswers is the run that began with answers to cards, until
 	// the provider says something in it.
 	unconfirmedAnswers string
+	// unconfirmedOwn are the cards of the agent's own process whose answers it
+	// took, until the provider says something in the turn.
+	unconfirmedOwn []string
 	activeRunID      string
 	activeMessageID  string
 	activeTurnID     string
@@ -3458,7 +3461,7 @@ func (e *Engine) dispatchTurnToSession(
 	lateFU := takeFollowUpLocked(as)
 	provSessionID := as.providerSessionID
 	as.activeRunID = p.RunID
-	as.unconfirmedAnswers = ""
+	as.unconfirmedAnswers, as.unconfirmedOwn = "", nil
 	if p.hasAnswers {
 		as.unconfirmedAnswers = p.RunID
 	}
@@ -5510,6 +5513,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 
 	compaction := as.takeCompactionLocked()
+	heard := as.takeUnconfirmedLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5523,10 +5527,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.resumeConfirmed = true
 		as.lastSettledRunID = runID
 		as.lastSettledAt = now
-	}
-	heard := completed && as.unconfirmedAnswers == runID
-	if heard {
-		as.unconfirmedAnswers = ""
 	}
 	// A steer still unanswered may be answered as a follow-up turn: hold the
 	// run's end until it comes.
@@ -5564,8 +5564,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.mu.Unlock()
 	})
 	defer clearSettling()
-	if heard {
-		e.settleAnswer(ctx, runID, store.AnswerDelivered)
+	if completed { // Otherwise the next turn gets them too.
+		for _, via := range heard {
+			e.settleAnswer(ctx, via, store.AnswerDelivered)
+		}
 	}
 
 	e.syncKeepAwake()

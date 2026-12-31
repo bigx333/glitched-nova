@@ -132,7 +132,7 @@ func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest,
 		return false // The caller closes it.
 	case secret:
 		from = store.AnswerLost
-	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && runID != "" && !e.ownAnswerHeard(ctx, as, runID, req.ID):
+	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && runID != "" && !as.ownAnswerHeard(runID, req.ID):
 		return true
 	case took: // What was allowed can have run, and must not go out again.
 	case req.Kind != protocol.RequestKindClarify:
@@ -151,19 +151,28 @@ func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest,
 // ownAnswerHeard reports whether the agent has shown already that it has the answer
 // to the card id, which its process took: the run runID has ended properly since.
 // Otherwise the run shows it later, or the next one gets the answer too.
-func (e *Engine) ownAnswerHeard(ctx context.Context, as *activeSession, runID, id string) bool {
-	// Only now, as what the agent said before the answer must not confirm it.
-	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(id, runID)}); err != nil {
-		log.Printf("orchestrator: note the answer to card %s as sent: %v", id, err)
-		return true // Nothing could confirm it.
-	}
+func (as *activeSession) ownAnswerHeard(runID, id string) bool {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	if as.activeRunID == runID {
-		as.unconfirmedAnswers = runID
+		// Only now, as what the agent said before the answer must not confirm it.
+		as.unconfirmedOwn = append(as.unconfirmedOwn, id)
 		return false
 	}
 	return as.lastSettledRunID == runID
+}
+
+// takeUnconfirmedLocked returns by what the answers were sent that the turn's
+// output, or its proper end, now confirms.
+func (as *activeSession) takeUnconfirmedLocked() []string {
+	var via []string
+	if as.activeRunID != "" {
+		via, as.unconfirmedOwn = as.unconfirmedOwn, nil
+		if as.unconfirmedAnswers == as.activeRunID {
+			via, as.unconfirmedAnswers = append(via, as.activeRunID), ""
+		}
+	}
+	return via
 }
 
 // closeUnusedSecret closes a card whose secret answer the agent didn't take, and
@@ -457,15 +466,12 @@ func (e *Engine) awaitRunConfirmation(threadID, runID string) {
 // with or that came in it: it has said something since. See also settleTurn.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
-	active, runID := as.activeRunID, as.unconfirmedAnswers
-	defer e.newsRead(ctx, as.threadID, &e.newsRuns, active)
-	if runID == "" || runID != as.activeRunID {
-		as.mu.Unlock()
-		return
-	}
-	as.unconfirmedAnswers = ""
+	active, sent := as.activeRunID, as.takeUnconfirmedLocked()
 	as.mu.Unlock()
-	e.settleAnswer(ctx, runID, store.AnswerDelivered)
+	for _, via := range sent {
+		e.settleAnswer(ctx, via, store.AnswerDelivered)
+	}
+	e.newsRead(ctx, as.threadID, &e.newsRuns, active)
 }
 
 // confirmAnswerSteer notes that the provider has taken a steered answer.
