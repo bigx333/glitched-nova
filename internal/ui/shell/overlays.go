@@ -100,9 +100,8 @@ func toastColumn(st *state.AppState, toasts *ui.Memo[[]state.Toast]) {
 
 func renderToastCard(st *state.AppState, t state.Toast) {
 	c := ui.Current()
-	p := ui.Untrack(theme.Current)
 	reduceMotion := c != nil && ui.Untrack(c.Preferences).ReduceMotion
-	fg, icon := toastVisuals(p, t.Kind)
+	fg, icon := toastVisuals(t.Kind)
 
 	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
 		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10)).
@@ -163,7 +162,7 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 	})
 }
 
-func toastVisuals(_ theme.Palette, kind state.ToastKind) (s.Color, string) {
+func toastVisuals(kind state.ToastKind) (s.Color, string) {
 	switch kind {
 	case state.ToastSuccess:
 		return s.Palette.Success, "checkmark"
@@ -200,7 +199,6 @@ func GlobalModal(st *state.AppState) {
 		if st == nil || st.Modal == nil {
 			return
 		}
-		p := ui.Untrack(theme.Current)
 		pal := watchPalette(st)
 		m := st.Modal
 
@@ -214,10 +212,10 @@ func GlobalModal(st *state.AppState) {
 				theme.Enter(theme.EnterPop),
 			)
 
-		theme.Label(theme.Heading, m.Title, p.Text)
+		theme.Label(theme.Heading, m.Title, theme.Roles.Text)
 		if m.Body != "" {
 			ui.ScrollView().Key("nova-global-modal-body").Style(s.Width(s.Fill), s.MaxHeight(360)).Children(func() {
-				theme.Label(theme.Body, m.Body, p.TextSecondary).Style(s.NoShrink(true))
+				theme.Label(theme.Body, m.Body, theme.Roles.TextSecondary).Style(s.NoShrink(true))
 			})
 		}
 
