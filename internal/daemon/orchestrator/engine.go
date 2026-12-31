@@ -365,6 +365,7 @@ type activeSession struct {
 	reasonBlocks     textBlocks
 	calls            map[string]callName   // The calls of this process, by the agent's names.
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
+	outputShown      map[string]int64      // Bytes of output shown, by item ID.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
 	textMu             sync.Mutex // See lockText.
@@ -4389,6 +4390,13 @@ func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Ti
 func (e *Engine) showCommandOutput(as *activeSession, co provider.CommandOutputChunkEvent, now time.Time) {
 	as.mu.Lock()
 	runID := as.activeRunID
+	// The agent counts what it printed. Apps compare with what they have, where
+	// secrets are hidden.
+	co.Offset = as.outputShown[co.ItemID]
+	if as.outputShown == nil {
+		as.outputShown = make(map[string]int64)
+	}
+	as.outputShown[co.ItemID] += int64(len(co.Chunk))
 	as.mu.Unlock()
 
 	// 1. Append raw bytes to per-thread RunJournal (bypassing SQLite!).

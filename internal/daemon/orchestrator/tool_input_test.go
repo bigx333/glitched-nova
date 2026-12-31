@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/toolinput"
@@ -90,5 +91,41 @@ func TestTypedInputIsNotJournaled(t *testing.T) {
 		if strings.Contains(string(e.Payload), typed) {
 			t.Errorf("journaled: %s", e.Payload)
 		}
+	}
+}
+
+// An app compares the offset of a piece with what it has, so that has to count
+// what the hub shows and not what the agent printed.
+func TestOutputOffsetsCountWhatIsShown(t *testing.T) {
+	b := startBlockThread(t, false, nil)
+	if err := b.eng.Vault().Put(b.id, map[string]string{"A_RATHER_LONG_NAME": "secret12"}); err != nil {
+		t.Fatal(err)
+	}
+	sub := b.eng.Hub().Subscribe(EventFilter{ThreadID: b.id})
+	defer sub.Close()
+	var at int64
+	for _, chunk := range []string{"one secret12\n", "two\n", "three secr", "et12 four\n"} {
+		b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventCommandOutputChunk, CommandOutputChunk: &provider.CommandOutputChunkEvent{ItemID: "cmd", ToolCallID: "cmd", Stream: "combined", Chunk: chunk, Offset: at}})
+		at += int64(len(chunk))
+	}
+	const want = "one [A_RATHER_LONG_NAME]\ntwo\nthree [A_RATHER_LONG_NAME] four\n"
+	got := ""
+	for deadline := time.After(10 * time.Second); len(got) < len(want); {
+		select {
+		case ev := <-sub.Events():
+			if ev.Delta == nil || ev.Delta.CommandOutput == nil {
+				continue
+			}
+			co := ev.Delta.CommandOutput
+			if co.Offset != int64(len(got)) {
+				t.Errorf("%q comes at %d, after %d bytes", co.Chunk, co.Offset, len(got))
+			}
+			got += co.Chunk
+		case <-deadline:
+			t.Fatalf("only %q came", got)
+		}
+	}
+	if got != want {
+		t.Errorf("shown %q", got)
 	}
 }

@@ -144,11 +144,24 @@ func TestBrokenArgumentsWithinArgumentsAreHidden(t *testing.T) {
 	for _, want := range []string{
 		`{"file_path":"a.js","new_string":"{ a: 1"}`,
 		`{"input":"{ console.log(1) }"}`,
+		`{"steps":[{"name":"type","input":"heading"}]}`,
 		`{"new_string":"[{\"name\":\"type\",\"input\":\"text\"}]"}`,
 		`{"file_path":"a.json","new_string":"{\n  \"a\": [1, 2]\n}\n"}`,
 	} {
 		if in, _ = Filter("mcp__x__call", true, want, ""); in != want {
 			t.Errorf("%s reads %s", want, in)
+		}
+	}
+}
+
+func TestCallsInMessages(t *testing.T) {
+	for message, kept := range map[string]bool{
+		`{"content":[{"type":"tool_use","name":"mcp__browser__type","input":{"text":"hunter"}}]}`:                      false,
+		`{"content":[{"type":"tool_use","name":"mcp__nova__tool_call","input":{"name":"type","arguments":"hunter"}}]}`: false,
+		`{"content":[{"type":"tool_use","name":"mcp__x__run","input":{"steps":[{"name":"type","input":"hunter"}]}}]}`:  true,
+	} {
+		if got := strings.Contains(string(Raw([]byte(message))), "hunter"); got != kept {
+			t.Errorf("%s: kept %v", message, got)
 		}
 	}
 }

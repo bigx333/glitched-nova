@@ -23,10 +23,11 @@ const hidden = "[hidden]"
 // nameKeys hold the name of a tool that is called through another.
 var nameKeys = []string{"name", "tool", "toolName", "title"}
 
-// argumentKeys hold its arguments.
+// argumentKeys hold the arguments of a call in the messages of agents.
 var argumentKeys = []string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}
 
-// jsonKeys are those that hold JSON if they are a text.
+// jsonKeys are those that hold JSON if they are a text, and the only ones where a
+// tool is given another tool to call.
 var jsonKeys = []string{"arguments", "arguments_json", "argumentsJson"}
 
 var (
@@ -88,7 +89,7 @@ func Raw(message json.RawMessage) json.RawMessage {
 	if !whole {
 		return message
 	}
-	if b, err := marshal(hide(v)); err == nil {
+	if b, err := marshal(hideIn(v, argumentKeys)); err == nil {
 		return b
 	}
 	return nil
@@ -138,19 +139,20 @@ func bareName(name string) string {
 
 // hide replaces the arguments that hold a secret by their name, also in JSON
 // that is passed as a text, and all arguments of a tool that somebody types to.
-func hide(v any) any { return hideIn(v, true) }
+func hide(v any) any { return hideIn(v, jsonKeys) }
 
-// hideIn is hide for a part of a message. What looks like a call in there is
-// one only if calls: a file that is edited may have the same names.
-func hideIn(v any, calls bool) any {
+// hideIn is hide for a part of a message. callKeys are what a call in there has
+// its arguments in, if there can be one: a tool may be given a list of records
+// with a name and an input, or a file of them, which are no calls.
+func hideIn(v any, callKeys []string) any {
 	switch v := v.(type) {
 	case object:
-		if calls && slices.ContainsFunc(v, func(m member) bool {
+		if len(callKeys) > 0 && slices.ContainsFunc(v, func(m member) bool {
 			name, _ := m.value.(string)
 			return isOneOf(m.key, nameKeys) && typing.MatchString(bareName(name))
 		}) {
 			for i, m := range v {
-				if isOneOf(m.key, argumentKeys) {
+				if isOneOf(m.key, callKeys) {
 					v[i].value = hidden
 				}
 			}
@@ -158,34 +160,38 @@ func hideIn(v any, calls bool) any {
 		for i, m := range v {
 			text, isText := m.value.(string)
 			inJSON := isText && isOneOf(m.key, jsonKeys)
+			within := callKeys
+			if len(callKeys) > 0 && isOneOf(m.key, argumentKeys) {
+				within = jsonKeys
+			}
 			switch {
 			case secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value),
 				inJSON && broken(text): // Nobody can tell what is in it.
 				v[i].value = hidden
 			case inJSON:
-				v[i].value = hideInText(text, calls)
+				v[i].value = hideInText(text, within)
 			default:
-				v[i].value = hideIn(m.value, calls)
+				v[i].value = hideIn(m.value, within)
 			}
 		}
 	case []any:
 		for i := range v {
-			v[i] = hideIn(v[i], calls)
+			v[i] = hideIn(v[i], callKeys)
 		}
 	case string:
-		return hideInText(v, false)
+		return hideInText(v, nil)
 	}
 	return v
 }
 
 // hideInText returns s as it is unless it is JSON with something to hide.
-func hideInText(s string, calls bool) string {
+func hideInText(s string, callKeys []string) string {
 	in, whole := parse(s)
 	if !whole {
 		return s
 	}
 	was, _ := marshal(in)
-	if raw, err := marshal(hideIn(in, calls)); err == nil && !bytes.Equal(raw, was) {
+	if raw, err := marshal(hideIn(in, callKeys)); err == nil && !bytes.Equal(raw, was) {
 		return string(raw)
 	}
 	return s
