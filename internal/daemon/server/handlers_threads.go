@@ -2764,6 +2764,20 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		return s.engine.QueueSendNow(ctx, req.CommandID, p.ThreadID, p.ItemID)
 
+	case protocol.MethodMessageQueueEdit:
+		p, err := decodeParams[protocol.MessageQueueEditParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
+				return nil, err
+			}
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueEdit, p)
+		}
+		return s.engine.QueueEdit(ctx, p)
+
 	case protocol.MethodMessageInterruptSteer:
 		p, err := decodeParams[protocol.MessageInterruptSteerParams](req.Params)
 		if err != nil {

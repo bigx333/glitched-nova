@@ -3797,8 +3797,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.MessageQueueList(ctx, tid)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableQueuedMessages+":"+tid, func() {
-				r.state.QueuedMessages[tid] = res.Items
-				r.state.TouchThreadMessages(tid)
+				r.state.ShowQueue(tid, res.Items)
 			})
 		}
 

@@ -38,20 +38,76 @@ func TestActions(t *testing.T) {
 		m      protocol.Message
 		want   []Action
 	}{
-		{tid, user, []Action{Copy, Edit, Retry, Fork}},
+		{tid, user, []Action{Copy, Edit, Fork}},
 		{tid, sending, []Action{Copy}},
 		{tid, withID(user, ""), []Action{Copy}},
-		{tid, protocol.Message{ID: "m", Role: protocol.RoleUser}, []Action{Edit, Retry, Fork}},
+		{tid, protocol.Message{ID: "m", Role: protocol.RoleUser}, []Action{Edit, Fork}},
 		{"pending-1", user, []Action{Copy}},
-		{tid, versions(1, 1), []Action{Copy, Edit, Retry, Fork}},
-		{tid, versions(0, 3), []Action{Copy, Edit, Retry, Fork, NextVersion}},
-		{tid, versions(2, 3), []Action{Copy, Edit, Retry, Fork, PreviousVersion, NextVersion}},
-		{tid, versions(9, 3), []Action{Copy, Edit, Retry, Fork, PreviousVersion}},
+		{tid, versions(1, 1), []Action{Copy, Edit, Fork}},
+		{tid, versions(0, 3), []Action{Copy, Edit, Fork, NextVersion}},
+		{tid, versions(2, 3), []Action{Copy, Edit, Fork, PreviousVersion, NextVersion}},
+		{tid, versions(9, 3), []Action{Copy, Edit, Fork, PreviousVersion}},
 		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: "x"}, []Action{Copy, AddToChat}},
 		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: " "}, nil},
 	} {
-		if got := Actions(c.thread, c.m); !reflect.DeepEqual(got, c.want) {
+		if got := Actions(state.NewAppState(away{}), c.thread, c.m); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s %+v: %q, want %q", c.thread, c.m, got, c.want)
+		}
+	}
+}
+
+// Retry is under the message whose turn was the last and ended badly, unless the chat
+// offers another way to go on.
+func TestRetryOnlyAfterATurnThatEndedBadly(t *testing.T) {
+	ask := func(id, run string) protocol.Message {
+		return protocol.Message{ID: id, RunID: run, Role: protocol.RoleUser, Text: id}
+	}
+	says := func(run, status string) protocol.Message {
+		return protocol.Message{ID: "a-" + run, RunID: run, Role: protocol.RoleAssistant, Status: status}
+	}
+	one := func(status string) []protocol.Message { return []protocol.Message{ask("m", "r"), says("r", status)} }
+	ended := func(as protocol.RunStatus) protocol.Thread { return protocol.Thread{LastRunStatus: as} }
+	for name, c := range map[string]struct {
+		th   protocol.Thread
+		msgs []protocol.Message
+		want string // the messages with Retry
+	}{
+		"just sent":          {ended(""), []protocol.Message{ask("m", "")}, ""},
+		"waiting to start":   {protocol.Thread{Status: protocol.ThreadStatusWorking, LastRunStatus: protocol.RunStatusInterrupted}, []protocol.Message{ask("m", "r")}, ""},
+		"running":            {protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "r", LastRunStatus: protocol.RunStatusRunning}, one("streaming"), ""},
+		"waiting for a card": {protocol.Thread{Status: protocol.ThreadStatusWaiting, ActiveRunID: "r", LastRunStatus: protocol.RunStatusRunning}, one("streaming"), ""},
+		"answered":           {ended(protocol.RunStatusCompleted), one("complete"), ""},
+		"stopped":            {ended(protocol.RunStatusInterrupted), one("aborted"), "m"},
+		"stopped at once":    {ended(protocol.RunStatusInterrupted), []protocol.Message{ask("m", "r")}, "m"},
+		"stopped, archived":  {protocol.Thread{LastRunStatus: protocol.RunStatusInterrupted, Archived: true}, one("aborted"), ""},
+		"failed, no error":   {ended(protocol.RunStatusFailed), []protocol.Message{ask("m", "r")}, "m"},
+		"failed, error row":  {ended(protocol.RunStatusFailed), one("error"), ""},
+		"failed, banner":     {protocol.Thread{Status: protocol.ThreadStatusError, LastRunStatus: protocol.RunStatusFailed}, []protocol.Message{ask("m", "r")}, ""},
+		"at a usage limit":   {protocol.Thread{LastRunStatus: protocol.RunStatusFailed, LastRunLimit: &protocol.RunLimit{RunID: "r"}}, []protocol.Message{ask("m", "r")}, ""},
+		"cut off":            {ended(protocol.RunStatusAborted), one("aborted"), "m"},
+		"cut off, Continue":  {protocol.Thread{LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: "r"}, one("aborted"), ""},
+		"cut off, goes on":   {protocol.Thread{LastRunStatus: protocol.RunStatusAborted, ContinuesSoon: true}, one("aborted"), ""},
+		"steered, stopped":   {ended(protocol.RunStatusInterrupted), []protocol.Message{ask("m", "r"), ask("steer", "r"), says("r", "aborted")}, "m"},
+		"stopped, a note":    {ended(protocol.RunStatusInterrupted), append(one("aborted"), protocol.Message{ID: "s", Role: protocol.RoleSystem}), "m"},
+		"sent after a stop":  {ended(protocol.RunStatusInterrupted), append(one("aborted"), ask("n", "")), ""},
+		"stopped by itself":  {ended(protocol.RunStatusInterrupted), one("complete"), ""},
+		"another's turn":     {ended(protocol.RunStatusInterrupted), append(one("complete"), says("own", "aborted")), ""},
+		"an earlier one":     {ended(protocol.RunStatusCompleted), []protocol.Message{ask("m", "r"), says("r", "aborted"), ask("n", "s"), says("s", "complete")}, ""},
+		"both stopped":       {ended(protocol.RunStatusInterrupted), []protocol.Message{ask("m", "r"), says("r", "aborted"), ask("n", "s"), says("s", "aborted")}, "n"},
+		"earlier error":      {ended(protocol.RunStatusInterrupted), []protocol.Message{ask("m", "r"), says("r", "error"), ask("n", "s"), says("s", "aborted")}, "n"},
+	} {
+		st := state.NewAppState(away{})
+		c.th.ID = tid
+		st.UpsertThread(c.th)
+		st.ActiveMessages[tid] = c.msgs
+		got := ""
+		for _, m := range c.msgs {
+			if slices.Contains(Actions(st, tid, m), Retry) {
+				got += m.ID
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: Retry under %q, want %q", name, got, c.want)
 		}
 	}
 }
