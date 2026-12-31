@@ -55,8 +55,9 @@ type MockTurnScript struct {
 	Usage            *protocol.TokenUsage
 	Outcome          string // defaults to "settled"
 	Error            string
-	PromptSuggestion string           // optional suggestion emitted after a settled turn
-	Background       []BackgroundWork // left running when the turn ends
+	PromptSuggestion string             // optional suggestion emitted after a settled turn
+	Background       []BackgroundWork   // left running when the turn ends
+	Plans            []PlanUpdatedEvent // told before the turn ends
 	StepDelay        time.Duration
 	WaitUntilStopped bool          // blocks until StopTurn or Close
 	StopDelay        time.Duration // with WaitUntilStopped: delay before the interrupted turn ends, like a real CLI winding down
@@ -712,6 +713,10 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 			Kind:        EventUsageUpdate,
 			UsageUpdate: &UsageUpdateEvent{Usage: *script.Usage},
 		})
+	}
+
+	for _, plan := range script.Plans {
+		s.emit(AgentEvent{Kind: EventPlanUpdated, PlanUpdated: &plan})
 	}
 
 	s.emit(AgentEvent{Kind: EventBackgroundWork, BackgroundWork: script.Background})

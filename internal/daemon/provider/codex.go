@@ -1252,7 +1252,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if skillsRefused && sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/resume", params)
+		res, err = s.openThread(ctx, "thread/resume", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
 		}
@@ -1270,7 +1270,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/start", params)
+		res, err = s.openThread(ctx, "thread/start", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
@@ -2252,6 +2252,21 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	})
 }
 
+// openThread starts or resumes the conversation with Codex's plan tool, which
+// newer versions leave out unless told. The key goes here and not on the command
+// line, where Codex exits on a key that it doesn't know. A version that refuses
+// it here gets the call without it.
+func (s *codexSession) openThread(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+	params["config"] = map[string]any{"tools.update_plan.enabled": true}
+	res, err := s.call(ctx, method, params)
+	var refused *codexRPCError
+	if errors.As(err, &refused) {
+		delete(params, "config")
+		return s.call(ctx, method, params)
+	}
+	return res, err
+}
+
 func (s *codexSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
 	// Codex runs its subagents as further threads over the same connection.
 	// What they say and the end of their turns isn't this thread's.
@@ -2449,6 +2464,16 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
 			u.AccountKey = s.accountKey()
 			s.adapter.rateLimits.apply(u)
+		}
+
+	case "turn/plan/updated":
+		var p struct {
+			Plan json.RawMessage `json:"plan"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if ev, ok := planEvent(p.Plan, rawLine); ok {
+				s.emit(ev)
+			}
 		}
 
 	case "turn/completed":

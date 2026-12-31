@@ -4254,6 +4254,13 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	for i := range ev.BackgroundWork {
 		ev.BackgroundWork[i].Name = secrets.RedactCut(ev.BackgroundWork[i].Name, vals)
 	}
+	if ev.PlanUpdated != nil {
+		cp := provider.PlanUpdatedEvent{Steps: slices.Clone(ev.PlanUpdated.Steps)}
+		for i := range cp.Steps {
+			cp.Steps[i].Title = secrets.Redact(cp.Steps[i].Title, vals)
+		}
+		ev.PlanUpdated = &cp
+	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
 		cp.Request = redactRequest(cp.Request, vals)
@@ -4466,6 +4473,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
+
+	case provider.EventPlanUpdated:
+		e.showPlan(ctx, as.threadID, ev.PlanUpdated)
 
 	case provider.EventTurnStarted:
 		if ev.TurnStarted == nil {
@@ -7126,10 +7136,11 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	if !isSubagent {
 		b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
 	}
+	b.WriteString("- **To-do list:** For work of three or more steps, keep a to-do list and update it as each step starts and finishes; make none for short questions. The user sees the list of `TodoWrite`, `update_plan` or the plan of an ACP agent by itself, so use that if you have it; with any other tool or none use Nova's `todos_set`. Never keep two lists.\n")
 	if isSubagent || isCrew {
-		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch). Child/crew threads cannot call `request_credentials` directly — report needed secret names upward so your parent or Captain can request them; when secrets are already provisioned, Claude Code exports them via `CLAUDE_ENV_FILE` and other shells source `NOVA_SECRETS_ENV`.\n")
+		b.WriteString("- **Secrets, Tool Discovery & History:** `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch). Child/crew threads cannot call `request_credentials` directly — report needed secret names upward so your parent or Captain can request them; when secrets are already provisioned, Claude Code exports them via `CLAUDE_ENV_FILE` and other shells source `NOVA_SECRETS_ENV`.\n")
 	} else {
-		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+		b.WriteString("- **Secrets, Tool Discovery & History:** `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
 	}
 	b.WriteString("- **GitHub access:** in a managed sandbox, `git` and `gh` use the `gh` login of the hub, which is the machine where the main Nova daemon runs. It may be another machine than the one the user has the app on. If they report that access is missing, that is a setup problem: report the exact reason and fix they print and go on with work that doesn't need GitHub. Never ask the user for a GitHub token, in chat or with `request_credentials`.\n")
 	if thread.ID != "" && !isolated {
