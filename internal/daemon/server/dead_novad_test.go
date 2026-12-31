@@ -396,8 +396,8 @@ func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 		t.Fatal(err)
 	}
 	id := h.box.novad.HostID()
-	h.disconnect()
 	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	h.disconnect() // After the mark, so that the hub itself doesn't connect again.
 	h.box.stop()
 	var logins atomic.Int32
 	other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
