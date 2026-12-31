@@ -3637,6 +3637,7 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // The machines are saved once they show (MachineAsk).
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	machines, reading := r.state.AskMachines(), r.state.StartMessageReadAsync(h.Scopes.ThreadID)
+	epoch := r.state.HubEpoch()
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
@@ -3693,43 +3694,51 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableThreads, protocol.TableRuns:
-		if res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500}); got(err) && res != nil {
+		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
+		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{threads: res.Threads, hasThreads: true})
-			threads := res.Threads
-			r.noteTurnEnds(cli, threads)
-			r.dispatchCDC(protocol.TableThreads, func() {
-				r.state.ShowThreads(threads)
+			r.noteTurnEnds(cli, res.Threads)
+		}
+		subs, err := cli.ThreadList(ctx, subagentListParams)
+		if got(err) && subs != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{subagents: subs.Threads, hasSubagents: true})
+			r.noteTurnEnds(cli, subs.Threads)
+		}
+		caps, err := cli.CaptainList(ctx)
+		if got(err) && caps != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{captains: caps.Captains, hasCaptains: true})
+			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
+			r.noteTurnEnds(cli, caps.Captains)
+		}
+		// Show the lists together so a chat isn't asked for while its list
+		// (in particular the subagents) is still on its way.
+		r.dispatchCDC(protocol.TableThreads, func() {
+			if r.state.HubEpoch() != epoch {
+				return
+			}
+			if res != nil {
+				r.state.ShowThreads(res.Threads)
 				tabChanged := syncOpenTabTitles(r.state)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 				if tabChanged {
 					r.state.Touch(state.DomainThreads, state.DomainNav)
 				}
-			})
-		}
-		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{subagents: subs.Threads, hasSubagents: true})
-			subagents := subs.Threads
-			r.noteTurnEnds(cli, subagents)
-			r.dispatchCDC("subagents", func() {
-				r.state.ShowSubagents(subagents)
+			}
+			if subs != nil {
+				r.state.ShowSubagents(subs.Threads)
 				r.state.Touch(state.DomainThreads)
-			})
-		}
-		epoch := r.state.HubEpoch()
-		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{captains: caps.Captains, hasCaptains: true})
-			// Copy what the sweep needs before the list reaches the UI.
-			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
-			captains := caps.Captains
-			r.noteTurnEnds(cli, captains)
-			r.dispatchCDC("captains", func() {
-				r.state.ShowCaptains(captains)
+			}
+			if caps != nil {
+				r.state.ShowCaptains(caps.Captains)
 				r.state.UnrecordedCaptains = caps.Unrecorded
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
-			})
-		}
+			}
+			if res != nil || subs != nil {
+				r.state.RefreshOpenThreads()
+			}
+		})
 
 	case protocol.TableLaunches:
 		asked := time.Now()

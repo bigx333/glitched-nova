@@ -76,7 +76,7 @@ func (s *AppState) loadArchivedThreads(askAgain bool) {
 // ThreadListed reports whether the lists that the hub keeps sending have the
 // thread. They leave out archived ones.
 func (s *AppState) ThreadListed(id string) bool {
-	th, ok := s.listedThread(id)
+	th, ok := s.FindThread(id)
 	if !ok {
 		return false
 	}

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"slices"
 
 	"glitched-nova/internal/protocol"
@@ -12,8 +13,9 @@ import (
 // a late one can't bring back what is known to have changed since.
 type readThreads struct {
 	byID    map[string]*protocol.Thread
-	deleted map[string]bool    // has each deleted thread, as false once a list had it since
-	crew    map[string]crewIDs // by the thread that ReadCrew was asked about
+	refresh map[string]*protocol.Thread // individual reads for the current lists
+	deleted map[string]bool             // has each deleted thread, as false once a list had it since
+	crew    map[string]crewIDs          // by the thread that ReadCrew was asked about
 }
 
 type crewIDs struct{ children, crew []string }
@@ -87,6 +89,7 @@ func (s *AppState) ThreadsUnknown() string {
 
 // ShowThreads replaces the list of threads by a new one of the hub.
 func (s *AppState) ShowThreads(threads []protocol.Thread) {
+	s.beforeThreadList()
 	s.Threads = threads
 	s.ThreadsSeq++
 	s.ThreadsListed = true
@@ -96,6 +99,7 @@ func (s *AppState) ShowThreads(threads []protocol.Thread) {
 
 // ShowSubagents replaces the list of subagents by a new one of the hub.
 func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
+	s.beforeThreadList()
 	s.Subagents = subagents
 	s.noteListed(subagents)
 }
@@ -104,6 +108,78 @@ func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
 func (s *AppState) ShowCaptains(captains []protocol.Thread) {
 	s.Captains = captains
 	s.noteListed(captains)
+}
+
+// The phone shows a chat without a window tab, and a desktop tab can be
+// open without its chat being on screen.
+func (s *AppState) eachOpenThread(f func(string)) {
+	for _, tab := range s.Tabs {
+		if tab.Route.Kind == RouteThread {
+			f(tab.Route.ID)
+		}
+	}
+	for _, chat := range s.chats {
+		f(chat.threadID)
+	}
+}
+
+// beforeThreadList keeps the last known state of an open chat even if the
+// next list drops it and the individual read fails or returns an older copy.
+func (s *AppState) beforeThreadList() {
+	clear(s.read.refresh)
+	s.eachOpenThread(func(id string) {
+		if s.read.byID[id] == nil && !IsPendingLaunchID(id) {
+			if th, ok := s.FindThread(id); ok {
+				s.noteRead(*th)
+			}
+		}
+	})
+}
+
+// RefreshOpenThreads asks about chats missing from the hub's lists.
+func (s *AppState) RefreshOpenThreads() {
+	s.eachOpenThread(s.RefreshChat)
+}
+
+// RefreshChat reads an unlisted chat once per list, even when several tabs
+// show it. A roster or an earlier individual read may still have an old copy.
+func (s *AppState) RefreshChat(id string) {
+	if id == "" || IsPendingLaunchID(id) || s.ThreadDeleted(id) || s.ThreadListed(id) ||
+		s.read.refresh[id] != nil || s.BringingBack(id) || s.Backend == nil {
+		return
+	}
+	if s.read.refresh == nil {
+		s.read.refresh = make(map[string]*protocol.Thread)
+	}
+	var th protocol.Thread
+	s.read.refresh[id] = &th
+	hub, run := s.OnHub(s.RunAsync)
+	run(0, func(ctx context.Context) (err error) {
+		th, err = hub.GetThread(ctx, id)
+		return err
+	}, func(err error) {
+		if s.read.refresh[id] != &th {
+			return // Another list arrived or the thread was deleted.
+		}
+		if err != nil || th.ID != id {
+			delete(s.read.refresh, id)
+			return
+		}
+		if s.ThreadListed(id) || s.BringingBack(id) {
+			return
+		}
+		s.NoteArchived(th)
+		if latest, ok := s.KnownThread(id); ok {
+			if !latest.Archived {
+				s.UpsertThread(*latest)
+			} else {
+				s.syncTabTitle(*latest)
+			}
+			if len(s.PendingRequestsFor(id)) > 0 {
+				s.syncThreadAttention(id)
+			}
+		}
+	})
 }
 
 // ForgetThread takes a deleted thread out of the lists and the records. No late
@@ -149,6 +225,7 @@ func (s *AppState) forgetRead(id string) {
 	if s.read.deleted == nil {
 		s.read.deleted = make(map[string]bool)
 	}
+	delete(s.read.refresh, id)
 	delete(s.read.byID, id)
 	s.read.deleted[id] = true
 }
