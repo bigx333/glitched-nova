@@ -554,6 +554,25 @@ func TestDeleteOnlyStopsTheWorkThatWasNamed(t *testing.T) {
 	h.wantRefused(err, "1 chat is still working")
 }
 
+func (h *sandboxHub) reply(id string) protocol.Message {
+	h.t.Helper()
+	m, err := h.peer.Store().CreateMessage(h.ctx, protocol.Message{
+		ThreadID: id, RunID: "run_" + id, Role: protocol.RoleAssistant, Text: "Once", Status: "streaming",
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return m
+}
+
+func (h *sandboxHub) extendReply(m protocol.Message) {
+	h.t.Helper()
+	m.Text += " upon a time"
+	if _, err := h.peer.Store().UpdateMessage(h.ctx, m); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func TestDeleteOnlyLosesTheMessagesThatWereNamed(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
@@ -565,11 +584,18 @@ func TestDeleteOnlyLosesTheMessagesThatWereNamed(t *testing.T) {
 		}
 	}
 	cannotCopy(one.ID)
+	h.startWork(one.ID)
+	m := h.reply(one.ID)
 	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
 	if err != nil || ask.UncopiedThreads != 1 {
 		t.Fatalf("preview = %+v, %v", ask, err)
 	}
 	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}
+	// This chat stays. Even the same run's next words must be copied or
+	// confirmed before the sandbox goes.
+	err = h.changeAfterCopy(protocol.MethodSandboxDelete, p, func() { h.extendReply(m) })
+	h.wantRefused(err, "lost")
+	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	h.say(one.ID, 1, 2)
 	_, err = h.cli.SandboxDelete(h.ctx, p)
 	h.wantRefused(err, "lost")
@@ -596,6 +622,59 @@ func TestDeleteLastChatDoesNotCoverANewerMessage(t *testing.T) {
 	}
 	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err != nil {
 		t.Fatalf("the last chat is gone: %v", err)
+	}
+}
+
+func TestDeleteLastChatWhileItsReplyGrows(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"stream", "first reply", "finished", "more output", "new user message", "new run"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+			last := h.thread("Last", 1)
+			h.startWork(last.ID)
+			var m protocol.Message
+			if change != "first reply" {
+				m = h.reply(last.ID)
+			}
+			p := agreedThreadDelete(t, last.ID, h.delete(protocol.MethodThreadDelete, last.ID))
+			err := h.changeAfterCopy(protocol.MethodThreadDelete, p, func() {
+				switch change {
+				case "first reply":
+					h.reply(last.ID)
+				case "more output", "new user message":
+					if change == "new user message" {
+						h.say(last.ID, 1, 2)
+					}
+					for range 9 { // The user message is on the preceding page.
+						h.reply(last.ID)
+					}
+				case "new run":
+					if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, last.ID, protocol.ThreadStatusWorking, "other", false); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if change == "finished" {
+						m.Status = "complete"
+						if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, last.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+							t.Fatal(err)
+						}
+					}
+					h.extendReply(m)
+				}
+			})
+			switch change {
+			case "new user message", "new run":
+				h.wantRefused(err)
+				if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].CoveredBy(p.Agreed[0]) {
+					t.Fatalf("expected a fresh question, got %v", err)
+				}
+			default:
+				if err != nil || h.adapter.deleteCalls.Load() != 1 {
+					t.Fatalf("the approved run only continued its reply: %v", err)
+				}
+			}
+		})
 	}
 }
 

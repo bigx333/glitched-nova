@@ -143,6 +143,7 @@ type chatEnd struct {
 	threadTime time.Time
 	message    string
 	edited     time.Time
+	replyRun   string // only for chats being deleted
 }
 
 func endOfChat(th protocol.Thread, page *protocol.MessageListResult) chatEnd {
@@ -162,9 +163,44 @@ func (p *sandboxCopy) risk(kind, id string, version any) {
 	p.LossIDs = append(p.LossIDs, base64.RawURLEncoding.EncodeToString(sum[:16]))
 }
 
+// For a chat that goes, a yes covers the rest of this run's reply, even
+// if it finishes before the delete. Look back past its output to catch a
+// new user message even when the run has already answered it. A chat that
+// stays always needs the exact latest version, including streaming edits.
+func readChatEnd(ctx context.Context, cli *client.Client, th protocol.Thread, leaving bool) (chatEnd, error) {
+	q := protocol.MessageListParams{ThreadID: th.ID, Limit: 1, ItemsByPage: true}
+	var run string
+	if leaving {
+		q.Limit = 8
+		run = th.ActiveRunID
+	}
+	for {
+		page, err := cli.MessageList(ctx, q)
+		if err != nil {
+			return chatEnd{}, err
+		}
+		if !leaving {
+			return endOfChat(th, page), nil
+		}
+		for len(page.Messages) > 0 {
+			m := page.Messages[len(page.Messages)-1]
+			if m.Role != protocol.RoleAssistant || m.RunID == "" || (run != "" && m.RunID != run) {
+				break
+			}
+			run, q.BeforeID = m.RunID, m.ID
+			page.Messages = page.Messages[:len(page.Messages)-1]
+		}
+		if len(page.Messages) > 0 || !page.HasMore {
+			end := endOfChat(th, page)
+			end.replyRun = run
+			return end, nil
+		}
+	}
+}
+
 // Read the latest message of each thread, then count work from a fresh
 // list. Runs can start or finish while the message requests are in flight.
-func readChatEnds(ctx context.Context, cli *client.Client) (*protocol.ThreadListResult, map[string]chatEnd) {
+func readChatEnds(ctx context.Context, cli *client.Client, leaving map[string]bool) (*protocol.ThreadListResult, map[string]chatEnd) {
 	list, err := listSandboxThreads(ctx, cli)
 	if err != nil || len(list.Threads) == 0 {
 		return list, nil
@@ -177,10 +213,10 @@ func readChatEnds(ctx context.Context, cli *client.Client) (*protocol.ThreadList
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			page, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 1, ItemsByPage: true})
+			end, err := readChatEnd(ctx, cli, th, leaving[th.ID])
 			if err == nil {
 				mu.Lock()
-				ends[th.ID] = endOfChat(th, page)
+				ends[th.ID] = end
 				mu.Unlock()
 			}
 		})
@@ -202,7 +238,7 @@ func (s *Server) checkSandboxChats(ctx context.Context, p *sandboxCopy, state st
 	var ends map[string]chatEnd
 	cli := s.hosts.ConnectedPeerClient(p.HostID)
 	if state == sandbox.StateRunning && cli != nil {
-		live, ends = readChatEnds(ctx, cli)
+		live, ends = readChatEnds(ctx, cli, p.leaving)
 	}
 	if live == nil || live.Total > len(live.Threads) {
 		p.WorkingUnknown = state != sandbox.StateStopped
@@ -248,7 +284,14 @@ func (s *Server) checkSandboxChats(ctx context.Context, p *sandboxCopy, state st
 			if !read || end.threadTime != th.UpdatedAt {
 				p.risk("unchecked", th.ID, th.UpdatedAt)
 			}
-			p.risk(why, th.ID, []any{end.message, end.edited, th.LastMessageAt})
+			if p.leaving[th.ID] && read {
+				p.risk(why, th.ID, []any{end.message, end.edited})
+				if end.replyRun != "" {
+					p.risk("reply", th.ID, end.replyRun)
+				}
+			} else {
+				p.risk(why, th.ID, []any{end.message, end.edited, th.LastMessageAt})
+			}
 		}
 	}
 	if changed > 0 {
