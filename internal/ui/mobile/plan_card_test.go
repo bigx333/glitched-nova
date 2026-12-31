@@ -51,3 +51,24 @@ func TestPhonePlanCard(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// A chat that starts in plan mode tells the hub what was picked before it.
+func TestPhoneChatStartedInPlanModeNamesTheAccessBefore(t *testing.T) {
+	be, st, sh, write, _, tap := commandsPhone(t, "")
+	mine := protocol.PermissionAutoEdit
+	changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{PermissionMode: &mine})
+	write("/plan")
+	tap("Send message")
+	write("Plan it")
+	tap("Send message")
+	for end := time.Now().Add(3 * time.Second); len(be.asked(protocol.MethodLaunchStart)) == 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := be.asked(protocol.MethodLaunchStart)
+	if len(got) != 1 {
+		t.Fatalf("launches = %+v", got)
+	}
+	if th := got[0].(protocol.LaunchStartParams).Thread; th.PermissionMode != protocol.PermissionPlan || th.AccessBeforePlan != mine {
+		t.Errorf("it starts with %q, before %q", th.PermissionMode, th.AccessBeforePlan)
+	}
+}

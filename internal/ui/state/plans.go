@@ -79,8 +79,15 @@ func (s *AppState) AnswerPlan(req protocol.RuntimeRequest, note string) {
 		res = protocol.RuntimeRequestResolution{Decision: "deny", Note: note}
 	}
 	epoch := s.HubEpoch()
+	access := func() protocol.PermissionMode {
+		if th, ok := s.KnownThread(req.ThreadID); ok {
+			return s.ThreadAccess(th)
+		}
+		return ""
+	}
+	picked := access()
 	s.AfterAccessPick(req.ThreadID, func(Backend) {
-		if s.HubEpoch() == epoch {
+		if s.HubEpoch() == epoch && (note != "" || access() == picked) { // The hub may have refused it, and said so.
 			s.ResolveRequest(req, res)
 		}
 	})

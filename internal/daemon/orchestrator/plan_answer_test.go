@@ -53,6 +53,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 	const none, plan, ask, edits, full = protocol.PermissionMode(""), protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
 	for name, c := range map[string]struct {
 		created  protocol.PermissionMode
+		before   protocol.PermissionMode   // that a thread created in plan mode names
 		changes  []protocol.PermissionMode // before the turn
 		during   protocol.PermissionMode   // picked while the plan waits
 		defaults protocol.PermissionMode
@@ -64,6 +65,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 		"full access":               {created: full, changes: []protocol.PermissionMode{plan}, defaults: ask, thread: full, agent: full},
 		"followed the default":      {created: none, changes: []protocol.PermissionMode{plan}, defaults: edits, thread: none, agent: edits},
 		"always in plan":            {created: plan, defaults: full, thread: ask, agent: ask},
+		"planned from the start":    {created: plan, before: edits, defaults: full, thread: edits, agent: edits},
 		"plan by default":           {created: none, defaults: plan, thread: ask, agent: ask},
 		"lowered while it waits":    {created: full, changes: []protocol.PermissionMode{plan}, during: ask, defaults: full, thread: ask, agent: ask},
 		"the agent's own plan mode": {created: edits, defaults: full, thread: edits, agent: edits},
@@ -74,7 +76,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 			if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+string(c.defaults)+`"}`)); err != nil {
 				t.Fatal(err)
 			}
-			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: c.created})
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: c.created, AccessBeforePlan: c.before})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +95,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 			if c.during != "" {
 				pick(c.during)
 			}
-			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", AfterPlan: full}}); err != nil {
+			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
 				t.Fatal(err)
 			}
 			waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()[0].RecordedResolutions()) > 0 }, "the agent got no answer")
@@ -122,6 +124,46 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 	}
 }
 
+// The agent gets what the thread has as the answer is handed over, whatever was
+// true when the user gave it.
+func TestAllowedPlanGoesByTheAccessOfThatMoment(t *testing.T) {
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	ask := protocol.PermissionSupervised
+	if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &ask}); err != nil {
+		t.Fatal(err)
+	}
+	eng.deliverRequestResolution(ctx, th.ID, req.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 1 || got[0].Resolution["afterPlan"] != string(ask) {
+		t.Errorf("the agent got %+v", got)
+	}
+}
+
+// Once the agent is gone, a yes to its plan changes nothing.
+func TestAPlanOfAnAgentThatIsGoneGivesNoAccess(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	if err := st.DismissRuntimeRequestAs(ctx, req.ID, store.AnswerLost); err != nil {
+		t.Fatal(err)
+	}
+	if _, answered, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil || answered {
+		t.Errorf("answered %v, %v", answered, err)
+	}
+	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the thread has %s", now.PermissionMode)
+	}
+}
+
 func TestPlanToChangeStaysInPlanMode(t *testing.T) {
 	ctx := t.Context()
 	eng, st, mock := newMockEngine(t, planTurn())
@@ -130,7 +172,7 @@ func TestPlanToChangeStaysInPlanMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
-	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny", Note: "Skip 1", AfterPlan: protocol.PermissionFullAccess}}); err != nil {
+	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny", Note: "Skip 1"}}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()[0].RecordedResolutions()) > 0 }, "the agent got no answer")
@@ -166,11 +208,7 @@ func TestPlanOfAReadOnlySubagentGivesNoAccess(t *testing.T) {
 	if reqs, _ := st.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: child}); len(reqs) != 0 {
 		t.Errorf("the user is asked: %+v", reqs)
 	}
-	th, _ := st.GetThread(ctx, child)
-	if mode, err := eng.leavePlan(ctx, th); err != nil || mode != protocol.PermissionPlan {
-		t.Errorf("leavePlan = %s, %v", mode, err)
-	}
-	if th, _ = st.GetThread(ctx, child); th.PermissionMode != protocol.PermissionPlan {
+	if th, _ := st.GetThread(ctx, child); th.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the subagent has %s", th.PermissionMode)
 	}
 }

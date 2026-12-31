@@ -61,6 +61,11 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 		return protocol.Thread{}, err
 	}
 
+	beforePlan := ""
+	if before := p.AccessBeforePlan; p.PermissionMode == protocol.PermissionPlan && before != "" && before.Valid() {
+		beforePlan = string(before) + " " + uuid.NewString()
+	}
+
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		if crew == nil {
 			// Crew on this machine starting more crew.
@@ -100,7 +105,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 					effort, permission_mode, worktree_path, worktree_mode, branch,
 					diff_stat_json, context_usage_json, todos_json, pane_layout_json,
 					last_message_at, archived_at, created_at, updated_at, host_id,
-					speed, disposition, snoozed_until
+					speed, disposition, snoozed_until, access_before_plan
 				) VALUES (
 					?, ?, ?, ?, ?, ?, '',
 					?, ?, ?, ?, 0, 0, 0,
@@ -108,7 +113,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 					?, ?, ?, ?, ?,
 					NULL, NULL, NULL, NULL,
 					NULL, NULL, ?, ?, ?,
-					?, ?, NULL
+					?, ?, NULL, ?
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
@@ -116,7 +121,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),
-					string(p.Speed), string(protocol.DispositionOpen),
+					string(p.Speed), string(protocol.DispositionOpen), beforePlan,
 				},
 			},
 		}
@@ -382,6 +387,42 @@ func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMo
 // Empty means that nothing is known.
 const followedDefault protocol.PermissionMode = "default"
 
+// accessAfterPlan is what thr goes back to as its plan mode ends. beforePlan is
+// its access_before_plan.
+func accessAfterPlan(thr protocol.Thread, beforePlan string) protocol.PermissionMode {
+	before, _, _ := strings.Cut(beforePlan, " ")
+	mode := cmp.Or(protocol.PermissionMode(before), protocol.PermissionSupervised)
+	follows := mode == followedDefault
+	if thr.Kind == protocol.ThreadKindCaptain || follows && thr.DefaultAccess == protocol.PermissionPlan {
+		return protocol.PermissionSupervised
+	} else if follows {
+		return ""
+	}
+	return mode
+}
+
+// LeavePlan returns the statement that ends the plan mode of a thread, for the
+// write that allows its plan. It does nothing if the thread isn't in plan mode,
+// or gets another access before that write.
+func (s *Store) LeavePlan(ctx context.Context, threadID string) (sqlite.Statement, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, threadID)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	if len(rows.Values) == 0 {
+		return sqlite.Statement{}, ErrNotFound
+	}
+	thr, before := scanThread(rows.Values[0]), asString(rows.Values[0][39])
+	after := accessAfterPlan(thr, before)
+	if cmp.Or(thr.PermissionMode, thr.DefaultAccess) != protocol.PermissionPlan {
+		after = thr.PermissionMode
+	}
+	return sqlite.Statement{
+		SQL:  `UPDATE threads SET permission_mode = ?, access_before_plan = '' WHERE id = ? AND permission_mode = ? AND access_before_plan = ?`,
+		Args: []any{string(after), threadID, string(thr.PermissionMode), before},
+	}, nil
+}
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
 	return s.updateThread(ctx, p, func(*protocol.Thread) {})
@@ -469,14 +510,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 			switch {
 			case p.LeavePlan != nil && (now != protocol.PermissionPlan || *p.LeavePlan != thr.PlanEntry): // Somebody else ended it.
 			case p.LeavePlan != nil:
-				before, _, _ := strings.Cut(beforePlan, " ")
-				thr.PermissionMode = cmp.Or(protocol.PermissionMode(before), protocol.PermissionSupervised)
-				follows := thr.PermissionMode == followedDefault
-				if thr.Kind == protocol.ThreadKindCaptain || follows && thr.DefaultAccess == protocol.PermissionPlan {
-					thr.PermissionMode = protocol.PermissionSupervised
-				} else if follows {
-					thr.PermissionMode = ""
-				}
+				thr.PermissionMode = accessAfterPlan(thr, beforePlan)
 			case !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode):
 				thr.PermissionMode = *p.PermissionMode
 			}

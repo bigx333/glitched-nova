@@ -36,9 +36,10 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	}
 	if req.EndsPlan() && e.staysInPlan(ctx, as.threadID) {
 		as.mu.Lock()
+		as.openRequests[name] = req
 		as.requestNames[name] = name
 		as.mu.Unlock()
-		e.deliverRequestResolution(ctx, as.threadID, name, protocol.RuntimeRequestResolution{Decision: "allow", AfterPlan: protocol.PermissionPlan})
+		e.deliverRequestResolution(ctx, as.threadID, name, protocol.RuntimeRequestResolution{Decision: "allow"})
 		return
 	}
 	// Another process, this thread's last one or one on another machine may have

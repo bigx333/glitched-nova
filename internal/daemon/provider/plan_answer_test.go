@@ -73,7 +73,7 @@ func TestAllowedPlanGivesTheNamedAccess(t *testing.T) {
 		{protocol.PermissionFullAccess, protocol.PermissionFullAccess, "bypassPermissions", false},
 		{protocol.PermissionFullAccess, protocol.PermissionSupervised, "default", true},
 		{protocol.PermissionPlan, protocol.PermissionPlan, "", true},
-		{protocol.PermissionPlan, "", "default", true}, // The hub always names one.
+		{protocol.PermissionPlan, "", "", true}, // The hub always names one.
 		{protocol.PermissionPlan, "unknown", "", true},
 	} {
 		s, w := planSession(c.launched)
@@ -101,6 +101,18 @@ func TestAllowedPlanGivesTheNamedAccess(t *testing.T) {
 		if _, asks := s.ask(t, "3", "AskUserQuestion", `{"questions":[{"question":"A or B?"}]}`); !asks {
 			t.Errorf("%q: a question was answered without the user", c.after)
 		}
+	}
+}
+
+// Only a yes ends plan mode.
+func TestAPlanNeedsAYes(t *testing.T) {
+	s, w := planSession(protocol.PermissionPlan)
+	s.ask(t, "1", protocol.ToolExitPlan, planInput)
+	if err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "maybe", "afterPlan": string(protocol.PermissionFullAccess)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.last(t); got["behavior"] != "deny" || got["updatedPermissions"] != nil {
+		t.Errorf("answer = %v", got)
 	}
 }
 

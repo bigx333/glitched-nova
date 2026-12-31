@@ -1646,8 +1646,8 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		}
 	default:
 		plan := strings.EqualFold(pending.ToolName, protocol.ToolExitPlan)
-		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionSupervised))).OrPlan()
-		if isDenyDecision(decision) {
+		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionPlan))).OrPlan()
+		if isDenyDecision(decision) || plan && !protocol.Allows(decision) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {

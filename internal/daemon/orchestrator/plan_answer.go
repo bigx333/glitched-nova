@@ -1,10 +1,8 @@
 package orchestrator
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -18,27 +16,21 @@ func (e *Engine) staysInPlan(ctx context.Context, threadID string) bool {
 	return err != nil || th.Subagent != nil && th.Subagent.Placement == protocol.SubagentPlacementShared
 }
 
-// leavePlan ends the thread's plan mode, as its plan was allowed, and returns
-// the access that it goes on with: what it had before, or what it was given
-// since.
-func (e *Engine) leavePlan(ctx context.Context, thread protocol.Thread) (protocol.PermissionMode, error) {
-	if e.staysInPlan(ctx, thread.ID) {
-		return protocol.PermissionPlan, nil
+// goOnAfterPlan gives the agent of as, whose plan was allowed, the access that
+// the thread has now, and returns it. The answer has ended the thread's plan
+// mode, but the user may have changed the access since.
+func (e *Engine) goOnAfterPlan(ctx context.Context, as *activeSession) protocol.PermissionMode {
+	mode := protocol.PermissionPlan
+	if !e.staysInPlan(ctx, as.threadID) {
+		mode = e.cappedAccess(ctx, as.threadID, "")
 	}
-	access := func() protocol.PermissionMode {
-		return cmp.Or(thread.PermissionMode, thread.DefaultAccess, protocol.PermissionSupervised).OrPlan()
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.permissionMode = mode
+	if _, runs := e.turnModes.Load(as.activeRunID); runs {
+		e.turnModes.Store(as.activeRunID, mode)
 	}
-	if access() == protocol.PermissionPlan {
-		ask := protocol.PermissionSupervised
-		var err error
-		if thread, err = e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: thread.ID, PermissionMode: &ask, LeavePlan: &thread.PlanEntry}); err != nil {
-			return "", err
-		}
-		if access() == protocol.PermissionPlan {
-			return "", fmt.Errorf("plan mode was turned on again meanwhile")
-		}
-	}
-	return access(), nil
+	return mode
 }
 
 // keepPlan puts the plan that req asks to carry out on the call that handed it
@@ -69,7 +61,7 @@ func (e *Engine) planAnswered(ctx context.Context, as *activeSession, req protoc
 			item = it
 		}
 	}
-	if item == nil {
+	if item == nil || len(item.Meta) == 0 { // The user wasn't asked about it.
 		as.mu.Unlock()
 		return
 	}

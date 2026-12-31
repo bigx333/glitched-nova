@@ -2148,10 +2148,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
-	resCopy.AfterPlan = "" // The hub's to say.
+	leavePlan := joins("", "") // changes nothing
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
-		if resCopy.AfterPlan, err = e.leavePlan(ctx, thread); err != nil {
-			return protocol.RuntimeRequest{}, false, err
+		if late {
+			return existing, false, nil // The agent that would carry it out is gone.
+		}
+		if !e.staysInPlan(ctx, existing.ThreadID) {
+			if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID); err != nil {
+				return protocol.RuntimeRequest{}, false, err
+			}
 		}
 	}
 	if late {
@@ -2210,6 +2215,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		ProjectionStatements: []sqlite.Statement{
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
+			leavePlan,
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE
@@ -6202,12 +6208,6 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
 	sess := as.session
-	if ok && resolution.AfterPlan != "" {
-		as.permissionMode = resolution.AfterPlan
-		if _, runs := e.turnModes.Load(as.activeRunID); runs {
-			e.turnModes.Store(as.activeRunID, resolution.AfterPlan)
-		}
-	}
 	as.mu.Unlock()
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
@@ -6217,6 +6217,9 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
+	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+		m["afterPlan"] = string(e.goOnAfterPlan(ctx, as))
+	}
 	_ = sess.RespondRequest(ctx, name, m)
 }
 
