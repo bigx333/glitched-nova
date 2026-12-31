@@ -72,16 +72,25 @@ func TestAllowToolsKeepsTheRules(t *testing.T) {
 func TestClaudeSaysWhenTheHubsRulesDontApply(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "claude")
 	testscript.Write(t, bin, `#!/bin/sh
-echo '{"type":"system","subtype":"init","session_id":"s"}'
-echo '{"type":"system","subtype":"init","session_id":"s"}'
+start() { echo '{"type":"system","subtype":"init","session_id":"s"}'; }
+if [ "$EARLY" = yes ]; then start; fi
+IFS= read -r first
+case "$first" in *'"subtype":"initialize"'*) ;; *) exit 1 ;; esac
+asked=no
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"list_permission_rules"'*)
+      [ -n "$REPLY" ] && [ "$asked" = no ] || exit 2
+      asked=yes
+      [ "$REPLY" = silent ] && continue
       id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
       echo '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{"state":{"managedOnly":true}}}}'
       printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$REPLY" "$id" "$REPLY"
       ;;
     *'"type":"user"'*)
+      [ -z "$REPLY" ] || [ "$asked" = yes ] || exit 3
+      start
+      start
       echo '{"type":"result","subtype":"success","session_id":"s","result":"done"}'
       exit ;;
   esac
@@ -93,51 +102,87 @@ done
 	for name, tc := range map[string]struct {
 		rules *ClaudeRules
 		req   SessionRequest
-		reply string
+		reply string // Empty if the CLI shouldn't be asked.
 		want  int
 	}{
 		"deny":           {deny, SessionRequest{}, on, 1},
 		"ask":            {ask, SessionRequest{}, on, 1},
+		"early init":     {ask, SessionRequest{Env: map[string]string{"EARLY": "yes"}}, on, 1},
 		"off":            {deny, SessionRequest{}, `"subtype":"success","response":{"state":{"managedOnly":false}}`, 0},
 		"unknown":        {deny, SessionRequest{}, `"subtype":"success","response":{"state":{}}`, 0},
 		"not a boolean":  {ask, SessionRequest{}, `"subtype":"success","response":{"state":{"managedOnly":"true"}}`, 0},
 		"older CLI":      {deny, SessionRequest{}, `"subtype":"error","error":"unsupported"`, 0},
-		"no hub":         {nil, SessionRequest{}, on, 0},
-		"no rules":       {&ClaudeRules{}, SessionRequest{}, on, 0},
-		"no full access": {&ClaudeRules{NoFullAccess: true}, SessionRequest{}, on, 0},
-		"without tools":  {deny, SessionRequest{DisableTools: true}, on, 0},
-		"one question":   {deny, SessionRequest{OneQuestion: true}, on, 0},
+		"no answer":      {deny, SessionRequest{}, "silent", 0},
+		"no hub":         {nil, SessionRequest{}, "", 0},
+		"no rules":       {&ClaudeRules{}, SessionRequest{}, "", 0},
+		"no full access": {&ClaudeRules{NoFullAccess: true}, SessionRequest{}, "", 0},
+		"without tools":  {deny, SessionRequest{DisableTools: true}, "", 0},
+		"one question":   {deny, SessionRequest{OneQuestion: true}, "", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.req.Hub.Rules = tc.rules
-			tc.req.Env = map[string]string{"REPLY": tc.reply}
+			cfg := ClaudeConfig{BinaryPath: bin, Env: map[string]string{"REPLY": tc.reply}}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			s, err := NewClaudeAdapter(ClaudeConfig{BinaryPath: bin}).StartSession(ctx, tc.req, nil)
+			s, err := NewClaudeAdapter(cfg).StartSession(ctx, tc.req, nil)
 			if err != nil {
 				t.Fatal(err)
-			}
-			// After the second init, any request made on the first goes
-			// to the CLI before this turn, even if it doesn't answer.
-			for range 2 {
-				waitEvent(t, s.Events(), EventSessionStarted, 5*time.Second)
 			}
 			if err := s.SendTurn(ctx, TurnInput{Text: "go"}); err != nil {
 				t.Fatal(err)
 			}
+			started, finished := false, false
 			told := 0
 			for ev := range s.Events() {
-				if ev.Kind == EventNotice {
-					if ev.Notice != HubRulesOff {
-						t.Errorf("unexpected notice %q", ev.Notice)
+				switch ev.Kind {
+				case EventSessionStarted:
+					started = true
+				case EventNotice:
+					if !started || ev.Notice != HubRulesOff {
+						t.Errorf("unexpected notice %q (started %v)", ev.Notice, started)
 					}
 					told++
+				case EventTurnCompleted:
+					finished = ev.TurnCompleted.Outcome == "settled" && ev.TurnCompleted.StopReason == "success"
 				}
+			}
+			if !finished {
+				t.Error("the first turn didn't finish successfully")
 			}
 			if told != tc.want {
 				t.Errorf("told %d times, want %d", told, tc.want)
 			}
 		})
+	}
+}
+
+// Claude Code starts writing while Nova is still sending the first message.
+// Both messages exceed a pipe buffer, so handling init must leave stdout draining.
+func TestClaudeReadsInitDuringALargeFirstTurn(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "claude")
+	testscript.Write(t, bin, `#!/bin/sh
+IFS= read -r first
+case "$first" in *'"subtype":"initialize"'*) ;; *) exit 1 ;; esac
+# Read past the small startup requests, leaving most of the turn in the pipe.
+dd bs=1 count=1024 of=/dev/null 2>/dev/null
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+printf '%1048576s\n' ''
+IFS= read -r rest
+echo '{"type":"result","subtype":"success","session_id":"s","result":"done"}'
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req := SessionRequest{Hub: AgentSettings{Rules: &ClaudeRules{Deny: []string{"WebFetch"}}}}
+	s, err := NewClaudeAdapter(ClaudeConfig{BinaryPath: bin}).StartSession(ctx, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SendTurn(ctx, TurnInput{Text: strings.Repeat("x", 1<<20)}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := waitEvent(t, s.Events(), EventTurnCompleted, 5*time.Second); ev.TurnCompleted.StopReason != "success" {
+		t.Fatalf("first turn: %+v", ev.TurnCompleted)
 	}
 }
 
