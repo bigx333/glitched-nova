@@ -55,6 +55,8 @@ func (b *secretBook) config() hosts.Config {
 		SecretSave: func(id, token string, headers map[string]string, header string) error {
 			return b.save(id, savedSecret{token, headers, header})
 		},
+		Logins:      func(string) (string, string, bool, error) { return "", "", false, nil },
+		LoginProven: func(string, string) error { return nil },
 		SecretSaveToken: func(id, token string) (func() (bool, error), error) {
 			old, had := b.saved[id]
 			s := old

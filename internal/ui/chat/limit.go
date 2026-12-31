@@ -60,7 +60,7 @@ func LimitOf(st *state.AppState, threadID, provider string, now time.Time, clock
 	n.Reset, n.Text = true, "The "+provider+" usage limit has reset."
 	switch limit.Then {
 	case protocol.LimitContinues:
-		n.Text += " This chat continues soon."
+		n.Text += ContinuesSoon
 	case protocol.LimitAsleep:
 		n.Text += " This chat continues once its machine is awake."
 	case protocol.LimitOtherLogin:

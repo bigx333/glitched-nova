@@ -88,6 +88,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 				return st.OpenPlanKey(threadID)
 			})
+			s.holdSecretAnswers()
 			guard := chat.NewCardGuard()
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {

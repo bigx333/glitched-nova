@@ -3140,6 +3140,7 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 			MultiSelect bool              `json:"multiSelect"`
 			MultiSnake  bool              `json:"multi_select"`
 			IsOther     *bool             `json:"isOther"`
+			IsSecret    bool              `json:"isSecret"`
 			Options     []json.RawMessage `json:"options"`
 		}
 		if err := json.Unmarshal(rawQ, &q); err != nil {
@@ -3168,6 +3169,7 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 			Prompt:      prompt,
 			MultiSelect: q.MultiSelect || q.MultiSnake,
 			AllowOther:  allowOther,
+			Secret:      q.IsSecret,
 		}
 		for j, rawOpt := range q.Options {
 			var strOpt string

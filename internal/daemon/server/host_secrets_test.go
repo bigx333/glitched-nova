@@ -120,11 +120,11 @@ func TestUndoOfANewTokenDuringARenewal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := hs.promote("box", "another one"); err != nil {
+		if err := hs.loginProven("box", "another one"); err != nil {
 			t.Fatal(err)
 		}
 		if accepted {
-			if err := hs.promote("box", next); err != nil {
+			if err := hs.loginProven("box", next); err != nil {
 				t.Fatal(err)
 			}
 		}

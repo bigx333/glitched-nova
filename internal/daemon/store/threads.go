@@ -29,7 +29,7 @@ var threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot', '` + protocol.ContinuesStopped + `') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('autopilot', '` + protocol.ContinuesStopped + `') THEN CASE r.continues WHEN '' THEN 'soon' ELSE r.id END ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at,
 	(SELECT CASE WHEN ` + limitRun + ` THEN runs.id || ' ' || COALESCE(runs.limit_resets_at, 0) || ' ' || ` + limitThen + ` END FROM runs WHERE runs.thread_id = t.id ORDER BY runs.ordinal DESC LIMIT 1)`
 
@@ -1941,22 +1941,26 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 // streaming messages and open tool items of every run that is no longer active.
 // Sweeping all terminal runs, not just the ones aborted here, also heals rows
 // left behind by earlier restarts.
+//
+// Nothing says when the process died, so such a run ended after the last that it left.
 func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
 	if reason == "" {
 		reason = "daemon restarted while run was active"
 	}
 	nowNS := timeToInt64(nowUTC())
+	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
-			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
-			SQL: `UPDATE runs SET status = CASE WHEN error = ?1 THEN 'interrupted' WHEN limit_login <> '' THEN 'failed' ELSE 'aborted' END,
-				error = CASE WHEN error = ?1 THEN '' WHEN limit_login <> '' THEN 'Usage limit reached' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
-			Args: []any{runStopped, reason, nowNS},
+			// Not of one that is stored as failed below: its report is still due.
+			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting') AND (limit_login = '' OR error = ?))`,
+			Args: []any{nowNS, runStopped},
 		},
 		{
-			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('aborted','interrupted') AND completed_at=?)`,
-			Args: []any{nowNS, nowNS},
+			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
+			SQL: `UPDATE runs SET status = CASE WHEN error = ?1 THEN 'interrupted' WHEN limit_login <> '' THEN 'failed' ELSE 'aborted' END,
+				error = CASE WHEN error = ?1 THEN '' WHEN limit_login <> '' THEN 'Usage limit reached' ELSE ?2 END, completed_at = ` + lastSign + ` + 1 WHERE status IN ('starting', 'running', 'waiting')`,
+			Args: []any{runStopped, reason},
 		},
 		{
 			SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
@@ -1975,10 +1979,10 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	if err != nil {
 		return 0, err
 	}
-	if len(results) == 0 {
+	if len(results) < 2 {
 		return 0, nil
 	}
-	return results[0].Changes, nil
+	return results[1].Changes, nil
 }
 
 // runStopped is the error of a run that the user has stopped until it has ended.
@@ -2001,6 +2005,10 @@ const (
 	// the run it went on with, or why it doesn't: the user decides ("user"), the PR
 	// Autopilot checks its own work ("autopilot"), or the user stopped the thread.
 	cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
+
+	// It ended more than 12 hours ago, or nobody knows when. This is for a cutOffRun
+	// only: a limitRun can wait longer for its reset.
+	cutLongAgo = `COALESCE(runs.completed_at, 0) NOT BETWEEN (strftime('%s', 'now') - 12 * 3600) * 1000000000 AND (strftime('%s', 'now') + 60) * 1000000000`
 
 	ofAutopilot = `EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`
 
@@ -2031,7 +2039,7 @@ var (
 
 	continuesAtReset = limitRun + ` AND runs.limit_resets_at IS NOT NULL AND ` + limitThen + ` = 'continues' AND NOT ` + forUser
 
-	mayContinue = `(` + cutOffRun + ` AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + ` OR ` + continuesAtReset + `)
+	mayContinue = `(` + cutOffRun + ` AND NOT (` + cutLongAgo + `) AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + ` OR ` + continuesAtReset + `)
 		AND COALESCE((SELECT NULLIF(MAX(json_extract(value_json, '$.maxConcurrentAgents'), 0), 0) FROM settings WHERE key = '` + settingKeyPreferences + `'), 1000000)
 			> (SELECT COUNT(DISTINCT thread_id) FROM runs busy WHERE busy.status IN ('starting', 'running', 'waiting'))`
 )
@@ -2064,7 +2072,7 @@ func (s *Store) ShowCutOff(ctx context.Context) ([]string, error) {
 func (s *Store) SortCutOff(ctx context.Context) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + ` AND ` + ofAutopilot},
-		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND ` + forUser, Args: []any{s.localHost}},
+		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND (` + forUser + ` OR ` + cutLongAgo + `)`, Args: []any{s.localHost}},
 	})
 	return err
 }
@@ -3904,7 +3912,9 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")
 		started, cutOff, _ := strings.Cut(started, " ")
-		thr.LastRunCutOff = cutOff
+		if thr.ContinuesSoon = cutOff == "soon"; !thr.ContinuesSoon {
+			thr.LastRunCutOff = cutOff
+		}
 		thr.LastRunStatus = protocol.RunStatus(status)
 		if ns, err := strconv.ParseInt(started, 10, 64); err == nil {
 			thr.LastRunStartedAt = asTimePtr(ns)

@@ -22,6 +22,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -47,6 +48,10 @@ func newSSHBox(t *testing.T, legacy bool) *sshBox {
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if legacy && req.URL.Path == "/healthz" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true})
+			return
+		}
+		if legacy && req.URL.Path == lifecycle.LoginProofPath {
+			http.NotFound(w, req)
 			return
 		}
 		proxy.ServeHTTP(w, req)
