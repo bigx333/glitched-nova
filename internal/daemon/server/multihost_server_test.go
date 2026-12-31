@@ -319,6 +319,15 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 	if strings.Contains(params.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
 	}
+	if strings.HasPrefix(params.Command, "curl -fsS -m 4") && target != nil { // sandbox.AskNovad
+		resp, err := http.Get(target.URL() + "/healthz")
+		if err != nil {
+			return protocol.SandboxExecResult{ExitCode: 7}, nil
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return protocol.SandboxExecResult{Stdout: string(body)}, err
+	}
 	if strings.Contains(params.Command, askPort) {
 		if target == nil {
 			return protocol.SandboxExecResult{Stdout: "nova-port:nobody\n"}, nil
