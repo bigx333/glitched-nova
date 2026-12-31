@@ -77,6 +77,7 @@ func (s *AppState) ShowThreads(threads []protocol.Thread) {
 	s.Threads = threads
 	s.ThreadsSeq++
 	s.noteListed(threads)
+	s.threadsAreListed()
 }
 
 // ShowSubagents replaces the list of subagents by a new one of the hub.

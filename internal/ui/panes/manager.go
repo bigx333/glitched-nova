@@ -7,7 +7,6 @@
 package panes
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -21,7 +20,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/google/uuid"
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/browsertool"
@@ -666,32 +664,48 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 	if comment == "" && len(msg.Attachments) == 0 {
 		return
 	}
-	delivery := st.Preferences.MessageDelivery()
-	epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
+	again := msg.CommandID != ""
+	msg.Text, msg.Delivery = comment, st.Preferences.MessageDelivery()
+	msg, waits, err := st.RecordSend(threadID, msg, again)
+	switch {
+	case err != nil:
+		msg.Waiting, msg.Reason = false, err.Error()
+		st.SaveUnsentMessage(threadID, msg) // for as long as the app is open
+		st.PushToast(state.ToastError, "Not sent", err.Error()+".\nIt waits above the thread's message box.")
+		if failed != nil {
+			failed()
+		}
+		return
+	case waits:
+		st.PushToast(state.ToastInfo, st.UnsentTitle(threadID), "It waits above the thread's message box.")
+		return
+	}
+	epoch := st.HubEpoch()
 	timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
-	commandID := cmp.Or(msg.CommandID, uuid.NewString())
 	var res protocol.MessageSendResult
 	st.AfterAccessPick(threadID, func(hub state.Backend) {
 		run(timeout, func(ctx context.Context) (err error) {
 			res, err = hub.SendMessage(ctx, protocol.MessageSendParams{
-				CommandID:     commandID,
+				CommandID:     msg.CommandID,
 				ThreadID:      threadID,
 				Text:          comment,
 				AttachmentIDs: msg.AttachmentIDs(),
-				Delivery:      delivery,
+				Delivery:      msg.Delivery,
 			})
 			return err
 		}, func(err error) {
 			var detail string
-			if err != nil {
-				detail = st.KeepUnsent(threadID, state.UnsentMessage{
-					CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID, MayHaveArrived: msg.MayHaveArrived,
-				}, err)
-				if failed != nil {
+			if err == nil {
+				defer st.SentUnsent(threadID, msg.CommandID)
+			} else {
+				defer st.SendWaitingOf(threadID)
+				detail = st.KeepUnsent(threadID, msg, err)
+				if failed != nil && detail != "" {
 					failed()
 				}
 			}
 			switch {
+			case err != nil && detail == "": // It goes out by itself.
 			case epoch != st.HubEpoch():
 			case err != nil:
 				st.PushToast(state.ToastError, "Comment failed", detail+"\nIt waits above the thread's message box.")

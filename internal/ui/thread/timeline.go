@@ -2870,7 +2870,9 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	params.Text = text
 	var atts []protocol.Attachment
 	params.AttachmentIDs, atts = messageAttachments(threadID, attachments)
-	st.PostMessage(params, atts, isRunning, giveBack)
+	if !st.PostMessage(params, atts, isRunning, giveBack) {
+		st.AddToDraft("", threadID, state.UnsentMessage{Text: text, Attachments: atts}.Draft())
+	}
 }
 
 // sendUnsentAgain sends an unsent message once more, with what cs has now for

@@ -81,10 +81,11 @@ func main() {
 		st := state.NewAppState(backend)
 		st.AwaitHubPreferences()
 		st.ActiveHub = state.HubProfileView{}
-		st.Connection = state.ConnDisconnected
+		st.SetConnection(state.ConnDisconnected)
 
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
+		keepUnsent(st, dataDir)
 		applyKeptMobileState(sh, st, decodeKeptMobileState(mygo.App.RestoredState()))
 		keptShell, keptState = sh, st
 

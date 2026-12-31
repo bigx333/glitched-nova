@@ -525,7 +525,7 @@ func runGUI(args []string) error {
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
 		st.AwaitHubPreferences()
-		st.Connection = state.ConnReconnecting
+		st.SetConnection(state.ConnReconnecting)
 		shell.LoadShellPrefs(st)
 
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
@@ -535,6 +535,7 @@ func runGUI(args []string) error {
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
 				drafts = keepDrafts(st, paths.DataDir)
+				keepUnsent(st, paths.DataDir)
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
 				backend.SetClientCachePath(filepath.Join(paths.DataDir, client.ClientCacheFileName))
 			}
@@ -865,7 +866,7 @@ func runGUI(args []string) error {
 		go func() {
 			if pathsErr != nil || hubMgr == nil {
 				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
+					st.SetConnection(state.ConnDisconnected)
 					if pathsErr != nil {
 						st.ConnectionError = pathsErr.Error()
 					} else {
