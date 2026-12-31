@@ -4280,6 +4280,26 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	return ev
 }
 
+// filterToolInput leaves out arguments of tool calls that nobody may read
+// later, before anything of ev is stored or shown.
+func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if len(ev.Raw) > 0 {
+		ev.Raw = toolinput.Raw(ev.Raw)
+	}
+	if ev.ToolCallUpdate == nil {
+		return ev
+	}
+	cp := *ev.ToolCallUpdate
+	if ev.PartOfInput() {
+		// It may end within a secret, and its summary was cut before that.
+		cp.InputJSON, _ = secrets.RedactStream(ev.ToolCallUpdate.InputJSON, vals, false)
+		cp.InputSummary = truncateHead(cp.InputJSON, 200)
+	}
+	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
+	ev.ToolCallUpdate = &cp
+	return ev
+}
+
 // releaseHeldOutput shows what was kept back of an ended command's output: no
 // more of it can come to complete a secret.
 func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Time) {
@@ -4406,6 +4426,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
+	partOfInput := ev.PartOfInput()
+	ev = filterToolInput(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.
 	journal := func(ev provider.AgentEvent) {
@@ -4428,7 +4450,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
 	// Each part of a tool call's input has all that came before it, so a long one
 	// would fill the journal with copies.
-	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
 		journal(ev)
 	}
 
@@ -4674,12 +4696,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if tc.Title != "" {
 			item.Title = tc.Title
 		}
-		// The secrets in it are hidden by now, so a cut can't leave half of one.
-		input, summary := toolinput.Keep(cmp.Or(tc.ToolName, item.ToolName), tc.InputJSON, tc.InputSummary)
-		if summary != "" {
-			item.InputSummary = summary
+		if tc.InputSummary != "" {
+			item.InputSummary = tc.InputSummary
 		}
-		if len(input) > 0 {
+		if input := toolinput.Meta(tc.InputJSON); input != nil {
 			item.Meta = input
 		}
 		if tc.OutputPreview != "" {
@@ -7375,6 +7395,13 @@ func GenerateLocalTitle(prompt string) string {
 		cut = cut[:idx]
 	}
 	return strings.TrimRight(cut, " ,.;:-") + "…"
+}
+
+func truncateHead(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxBytes-len("...")], "") + "..."
 }
 
 func truncateTail(s string, maxBytes int) string {

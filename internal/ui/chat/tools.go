@@ -57,19 +57,27 @@ func toolEnded(item protocol.TurnItem) bool {
 	return item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed
 }
 
-// maxPreview is how much of an output the hub keeps with a call.
+// The hub keeps this much of the end of an output with its call, and agents'
+// adapters less of its beginning, with "..." after it.
 const maxPreview = 4096
 
-// outputCut reports whether shown isn't all that a call has printed.
+// outputCut reports whether shown isn't all that a call has printed. Only of
+// what is in the hub's journal is there more to load.
 func outputCut(item protocol.TurnItem, shown string) bool {
-	switch {
-	case shown == "":
-		// A command may have printed what only the hub knows of.
-		return item.JournalLength > 0 || item.Kind == protocol.TurnItemCommand && item.Error == ""
-	case item.JournalLength > 0:
-		return int64(len(shown)) < item.JournalLength
+	if item.JournalLength == 0 && item.Kind != protocol.TurnItemCommand {
+		return false
 	}
-	return strings.HasSuffix(shown, "...") || len(shown) >= maxPreview
+	if shown == item.OutputPreview {
+		if shown == "" {
+			return item.JournalLength > 0
+		}
+		return strings.HasSuffix(shown, "...") || len(shown) >= maxPreview
+	}
+	// It was printed live. If it begins as the output does, nothing is missing.
+	text := strings.TrimSpace(shown)
+	begins, _ := strings.CutSuffix(strings.TrimSpace(item.OutputPreview), "...")
+	complete := strings.HasPrefix(text, begins) || len(item.OutputPreview) < maxPreview && strings.HasSuffix(text, begins)
+	return begins != "" && !complete
 }
 
 // ToolInput returns the arguments of a call that LoadToolInput has loaded, or
@@ -90,20 +98,21 @@ func LoadToolInput(st *state.AppState, run state.RunCall, threadID string, item 
 	if hub == nil {
 		return
 	}
-	st.SetToolInput(key, state.ToolInput{JSON: have.JSON, Ended: toolEnded(item)})
+	ended := toolEnded(item)
+	st.SetToolInput(key, state.ToolInput{JSON: have.JSON, Ended: ended})
 	var res protocol.ThreadReadToolInputResult
 	run(20*time.Second, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodThreadReadToolInput, protocol.ThreadReadToolInputParams{ThreadID: threadID, ItemID: item.ID}, &res)
 	}, func(err error) {
-		if st.HubEpoch() != epoch {
-			return
+		if st.HubEpoch() != epoch || st.ToolInputs[key].Ended != ended {
+			return // It was asked for again since, when the call ended.
 		}
 		if err != nil {
 			delete(st.ToolInputs, key) // Opening it again tries again.
 			return
 		}
 		if res.Input != "" {
-			st.SetToolInput(key, state.ToolInput{JSON: res.Input, Ended: st.ToolInputs[key].Ended})
+			st.SetToolInput(key, state.ToolInput{JSON: res.Input, Ended: ended})
 		}
 	})
 }

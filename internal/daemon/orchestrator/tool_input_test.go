@@ -49,3 +49,43 @@ func TestToolInputIsKeptWithoutSecrets(t *testing.T) {
 		}
 	}
 }
+
+// What somebody types is nowhere on the disk, and a secret that is half there
+// isn't shown.
+func TestTypedInputIsNotJournaled(t *testing.T) {
+	b := startBlockThread(t, false, nil)
+	const typed, secret = "hunter2hunter2", "supersecretvalue123"
+	if err := b.eng.Vault().Put(b.id, map[string]string{"TOKEN": secret}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id, tool, input string, phase protocol.TurnItemPhase) {
+		var raw json.RawMessage
+		if phase != protocol.TurnPhaseForming {
+			raw = json.RawMessage(`{"name":"` + tool + `","input":` + input + `}`)
+		}
+		b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, Raw: raw, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+			ItemID: id, ToolCallID: id, Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: tool, InputJSON: input, InputSummary: input,
+		}})
+	}
+	send("type", "mcp__nova-browser__browser_type", `{"text":"`+typed+`"}`, protocol.TurnPhaseRunning)
+	send("inner", "mcp__nova__tool_call", `{"name":"request_credentials","arguments":{"reason":"`+typed+`"}}`, protocol.TurnPhaseRunning)
+	send("part", "Bash", `{"command":"export X=supersecretval`, protocol.TurnPhaseForming)
+	for _, id := range []string{"type", "inner", "part"} {
+		item, err := b.st.GetTurnItem(b.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept := string(item.Meta) + item.InputSummary; strings.Contains(kept, typed) || strings.Contains(kept, "supersec") {
+			t.Errorf("%s keeps %s", id, kept)
+		}
+	}
+	entries, _, err := b.st.Journal().ReadEntries(b.id, 0)
+	if err != nil || len(entries) == 0 {
+		t.Fatal(len(entries), err)
+	}
+	for _, e := range entries {
+		if strings.Contains(string(e.Payload), typed) {
+			t.Errorf("journaled: %s", e.Payload)
+		}
+	}
+}

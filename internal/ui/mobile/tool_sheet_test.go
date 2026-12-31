@@ -52,7 +52,7 @@ func toolPhone(t *testing.T, change func(*protocol.TurnItem)) (*outputHub, *stat
 func TestToolCallShowsAllOfIt(t *testing.T) {
 	exit := 2
 	hub, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) {
-		it.ExitCode, it.DurationMs, it.OutputPreview, it.JournalLength = &exit, 2300, "the start", 4000
+		it.ExitCode, it.DurationMs, it.OutputPreview, it.JournalLength = &exit, 2300, "the start...", 4000
 		it.TouchedPaths = []string{"internal/ui/row.go"}
 	})
 	const row = "Step run-0-0, exit 2, 2.3s"
@@ -60,9 +60,9 @@ func TestToolCallShowsAllOfIt(t *testing.T) {
 	wantTexts(t, tt, "the start", "exit 2", "2.3s", "row.go", "internal/ui", "Load full output")
 
 	changeChat(st, tt, func() {
-		st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: toolsThread, ItemID: "run-0-0"}: {Text: "the start and more"}}
+		st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: toolsThread, ItemID: "run-0-0"}: {Text: "later lines"}}
 	})
-	wantTexts(t, tt, "the start and more")
+	wantTexts(t, tt, "later lines")
 
 	hub.err = errors.New("the machine is away")
 	press(t, tt, "Load full output")
@@ -90,7 +90,7 @@ func TestToolCallShowsAllOfIt(t *testing.T) {
 // forgets what was loaded, it can be loaded again.
 func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
 	_, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) {
-		it.Phase, it.OutputPreview, it.JournalLength = protocol.TurnPhaseRunning, "the start", 4000
+		it.Phase, it.OutputPreview, it.JournalLength = protocol.TurnPhaseRunning, "the start...", 4000
 	})
 	sh.openToolCall(toolsThread, "run-0-0")
 	advanceFrames(tt, time.Second)
@@ -103,7 +103,7 @@ func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
 	wantTexts(t, tt, "all of it")
 
 	// The same ID in a thread on another machine.
-	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "run-0-0", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "elsewhere", JournalLength: 4000}}
+	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "run-0-0", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "elsewhere...", JournalLength: 4000}}
 	sh.openToolCall("th-1", "run-0-0")
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "elsewhere", "Load full output")

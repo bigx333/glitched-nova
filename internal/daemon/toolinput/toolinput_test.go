@@ -10,13 +10,17 @@ import (
 
 func TestKeepFitsAndStaysJSON(t *testing.T) {
 	long := strings.Repeat("é", 9000)
+	keep := func(input string) (json.RawMessage, string) {
+		kept, short := Filter("mcp__x__y", true, input, input[:min(len(input), 190)]+"...")
+		return Meta(kept), short
+	}
 	for _, input := range []string{
 		`{"file_path":"/a/b.go","content":"` + long + `"}`,
 		`{"to":"thr_1","message":"` + long + `","state":"final"}`,
 		`{"items":[` + strings.TrimSuffix(strings.Repeat(`{"text":"`+strings.Repeat("x", 90)+`"},`, 400), ",") + `]}`,
 		`{"a":"` + strings.Repeat(`\"\\`, 4000) + `"}`,
 	} {
-		meta, short := Keep("mcp__x__y", input, input[:190]+"...")
+		meta, short := keep(input)
 		if got := FromMeta(meta); len(got) > maxStored || got != "" && !json.Valid([]byte(got)) {
 			t.Errorf("stored %d bytes, valid %v: %.60s", len(got), json.Valid([]byte(got)), got)
 		}
@@ -25,7 +29,7 @@ func TestKeepFitsAndStaysJSON(t *testing.T) {
 		}
 	}
 	// What comes after a long text is still there.
-	_, short := Keep("mcp__nova__message_agent", `{"message":"`+long+`","to":"thr_1"}`, `{"message":"éé...`)
+	_, short := keep(`{"message":"` + long + `","to":"thr_1"}`)
 	if !strings.Contains(short, `"to":"thr_1"`) {
 		t.Errorf("short form lost the end: %s", short)
 	}
@@ -33,8 +37,8 @@ func TestKeepFitsAndStaysJSON(t *testing.T) {
 
 func TestKeepLeavesTheOrderAndSmallInputs(t *testing.T) {
 	const in = `{"z":"a < b && c","a":[1,2.50,null,true],"m":{"y":1,"b":{}}}`
-	if meta, _ := Keep("Bash", in, "a"); FromMeta(meta) != in {
-		t.Errorf("stored %s", FromMeta(meta))
+	if kept, _ := Filter("Bash", false, in, "a"); kept != in || FromMeta(Meta(kept)) != in {
+		t.Errorf("kept %s", kept)
 	}
 }
 
@@ -45,11 +49,13 @@ func TestKeepNeverLeavesPartOfASecret(t *testing.T) {
 	for _, limit := range []int{24, 32, 100, maxSummary, 3072, maxStored} {
 		for before := max(0, limit-80); before < limit+10; before++ {
 			text := strings.Repeat("x", before) + secret + strings.Repeat("y", 3*maxStored)
-			raw, _ := json.Marshal(map[string]string{"text": text, "z": "end"})
-			meta, short := Keep("mcp__x__y", string(redact.JSON(raw, values)), "{")
-			for _, kept := range []string{string(meta), short} {
-				if strings.Contains(kept, secret[:6]) {
-					t.Fatalf("part of a secret after %d bytes is kept: %q", before, kept[max(0, len(kept)-90):])
+			raw, _ := json.Marshal(map[string]string{"command": text, "z": "end"})
+			for tool, mcp := range map[string]bool{"mcp__x__y": true, "Bash": false} {
+				input, short := Filter(tool, mcp, string(redact.JSON(raw, values)), redact.Cut(text[:197]+"...", values))
+				for _, kept := range []string{string(Meta(input)), short} {
+					if strings.Contains(kept, secret[:3]) {
+						t.Fatalf("%s: part of a secret after %d bytes is kept: %q", tool, before, kept[max(0, len(kept)-90):])
+					}
 				}
 			}
 		}
@@ -67,19 +73,51 @@ func TestKeepNothingOfWhatIsTyped(t *testing.T) {
 		"mcp__computer__set_value":              `{"value":"hunter2"}`,
 		"mcp__nova__tool_call":                  `{"name":"request_credentials","arguments":{"reason":"hunter2"}}`,
 		"tool_call":                             `{"arguments_json":"{\"text\":\"hunter2\"}","name":"browser_type"}`,
-		"mcp__x__login":                         `{"user":"me","password":"hunter2"}`,
+		"mcp__x__login":                         `{"user":"me","password":"hunter2","pin":74123,"passcode":74123}`,
 		"mcp__x__call":                          `{"headers":{"apiKey":"hunter2","Authorization":"hunter2"}}`,
 		"mcp__x__nested":                        `{"body":"{\"accessToken\":\"hunter2\"}"}`,
 	} {
 		// The whole input, a beginning of it, and the end of the call, which
 		// has only the adapter's summary.
 		for _, c := range [][2]string{{input, input}, {input[:len(input)-2], input[:len(input)-2]}, {"", input}} {
-			if meta, short := Keep(name, c[0], c[1]); strings.Contains(string(meta)+short, typed) {
-				t.Errorf("%s keeps what was typed: %s %s", name, meta, short)
+			kept, short := Filter(name, false, c[0], c[1])
+			if all := kept + short + string(Meta(kept)); strings.Contains(all, typed) || strings.Contains(all, "74123") {
+				t.Errorf("%s keeps what was typed: %s %s", name, kept, short)
 			}
 		}
 	}
-	if meta, _ := Keep("mcp__x__ask", `{"max_tokens":500}`, "{"); FromMeta(meta) != `{"max_tokens":500}` {
-		t.Errorf("a number of tokens is no secret: %s", meta)
+	if kept, _ := Filter("mcp__x__ask", true, `{"max_tokens":500,"pin":true}`, "{"); kept != `{"max_tokens":500,"pin":true}` {
+		t.Errorf("settings are no secrets: %s", kept)
+	}
+}
+
+// Agents' own messages go into the journal.
+func TestRawHidesWhatIsTyped(t *testing.T) {
+	for _, message := range []string{
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"},{"type":"tool_use","name":"mcp__nova-browser__browser_type","input":{"text":"hunter2"}}]}}`,
+		`{"params":{"item":{"type":"mcpToolCall","server":"nova","tool":"request_credentials","arguments":{"reason":"hunter2"}}}}`,
+		`{"name":"mcp__nova__tool_call","input":{"name":"browser_type","arguments":{"text":"hunter2"}}}`,
+		`{"name":"mcp__x__login","input":{"password":"hunter2"}}`,
+	} {
+		if got := string(Raw(json.RawMessage(message))); strings.Contains(got, "hunter2") || !json.Valid([]byte(got)) {
+			t.Errorf("%s", got)
+		}
+	}
+	const other = `{"name":"Bash","input":{"command":"a && b"}}`
+	if got := string(Raw(json.RawMessage(other))); got != other {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestShortFormIsTheMainArgument(t *testing.T) {
+	for _, tc := range []struct{ tool, input, summary, want string }{
+		{"Bash", `{"command":"ls","description":"List"}`, "ls", "ls"},
+		{"mcp__nova__issue_create", `{"title":"Timer","description":"Long"}`, "Long", `{"title":"Timer","description":"Long"}`},
+		{"TodoWrite", `{"todos":[]}`, `{"todos":[]}`, `{"todos":[]}`},
+		{"Edit files", "", "a.go, b.go", "a.go, b.go"},
+	} {
+		if _, short := Filter(tc.tool, false, tc.input, tc.summary); short != tc.want {
+			t.Errorf("%s: %s, want %s", tc.tool, short, tc.want)
+		}
 	}
 }

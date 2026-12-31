@@ -172,7 +172,7 @@ func of(it protocol.TurnItem, input string, names Names) View {
 	if spec.arg == command {
 		v.Command = object
 	}
-	if old, new := args.text("old_string", "old_str"), args.text("new_string", "new_str"); old != "" || new != "" {
+	if old, new := args.exact("old_string", "old_str"), args.exact("new_string", "new_str"); old != "" || new != "" {
 		v.Old, v.New = old, new
 		rest = slices.DeleteFunc(rest, func(m member) bool {
 			return slices.Contains([]string{"old_string", "old_str", "new_string", "new_str"}, m.key)

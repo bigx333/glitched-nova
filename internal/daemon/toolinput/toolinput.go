@@ -29,44 +29,80 @@ var (
 	hump = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
-// Keep returns what to store of a call as its item's metadata, and a short form
-// of its arguments for lists; "" for either means that there is nothing new.
-// input is all of the arguments, summary what the agent's adapter made of them.
+// MainKeys are the arguments that stand for all of them in a list of calls, the
+// first that is there.
+var MainKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"}
+
+// Filter returns what the hub may keep and show of a call's arguments, and
+// their short form for lists: the main one of an agent's own tool, and otherwise
+// a JSON object. "" for either means that there is nothing new. summary is what
+// the agent's adapter made of the arguments.
 //
 // Secrets the hub knows must be hidden in both already: what is cut here can't
 // be found any more.
-func Keep(toolName, input, summary string) (meta json.RawMessage, short string) {
+func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	name := bareName(toolName)
+	mcp = mcp || name == "tool_call" || strings.Contains(toolName, "__")
 	raw := strings.HasPrefix(strings.TrimSpace(summary), "{")
-	if !raw {
-		short = summary // a command, a path or a question
-	}
 	if typing.MatchString(name) {
-		return nil, short
+		return "", ""
 	}
 	v, whole := parse(input)
+	switch {
+	case whole:
+		v = hide(v)
+		if b, err := marshal(v); err == nil {
+			input = string(b)
+		}
+		if main := mainText(v); main != "" && !mcp {
+			return input, cut(main, maxSummary)
+		}
+		if mcp || raw {
+			summary = fit(v, maxSummary)
+		}
+		return input, summary
+	case input != "" && mcp:
+		return "", "" // Not all of it is there, and it may be about to tell a secret.
+	case input == "" && raw:
+		return "", "" // The adapter cut it before its secrets were hidden.
+	}
+	return input, summary
+}
+
+// Raw hides the arguments that Filter does in a message of an agent.
+func Raw(message json.RawMessage) json.RawMessage {
+	v, whole := parse(string(message))
 	if !whole {
-		// Not all of it is there yet. For the agent's own tools its beginning
-		// is of use; other tools may be about to say a secret.
-		if input != "" && raw && name != "tool_call" && !strings.Contains(toolName, "__") {
-			short = summary
-		}
-		return nil, short
+		return message
 	}
-	if name == "tool_call" {
-		if inner := innerName(v); typing.MatchString(bareName(inner)) {
-			b, _ := json.Marshal(map[string]string{"name": inner})
-			return nil, string(b)
-		}
+	if b, err := marshal(hide(v)); err == nil {
+		return b
 	}
-	v = hide(v)
+	return nil
+}
+
+// Meta returns what to store of arguments as their item's metadata.
+func Meta(input string) json.RawMessage {
+	v, whole := parse(input)
+	if !whole {
+		return nil
+	}
 	if stored := fit(v, maxStored); stored != "" {
-		meta = json.RawMessage(`{"input":` + stored + `}`)
+		return json.RawMessage(`{"input":` + stored + `}`)
 	}
-	if raw {
-		short = fit(v, maxSummary)
+	return nil
+}
+
+func mainText(v any) string {
+	o, _ := v.(object)
+	for _, key := range MainKeys {
+		for _, m := range o {
+			if s, ok := m.value.(string); ok && m.key == key && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
 	}
-	return meta, short
+	return ""
 }
 
 // FromMeta returns the arguments that Keep stored, or "".
@@ -87,23 +123,21 @@ func bareName(name string) string {
 	return hump.ReplaceAllString(strings.TrimSpace(name), "${1}_${2}")
 }
 
-func innerName(v any) string {
-	o, _ := v.(object)
-	for _, key := range []string{"name", "tool"} {
-		for _, m := range o {
-			if s, ok := m.value.(string); ok && m.key == key && s != "" {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
 // hide replaces the arguments that hold a secret by their name, also in JSON
-// that is passed as a text.
+// that is passed as a text, and all arguments of a tool that somebody types to.
 func hide(v any) any {
 	switch v := v.(type) {
 	case object:
+		if slices.ContainsFunc(v, func(m member) bool {
+			name, _ := m.value.(string)
+			return slices.Contains([]string{"name", "tool", "toolName", "title"}, m.key) && typing.MatchString(bareName(name))
+		}) {
+			for i, m := range v {
+				if slices.Contains([]string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}, m.key) {
+					v[i].value = hidden
+				}
+			}
+		}
 		for i, m := range v {
 			if secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value) {
 				v[i].value = hidden
@@ -117,7 +151,7 @@ func hide(v any) any {
 		}
 	case string:
 		if in, whole := parse(v); whole {
-			if raw, err := json.Marshal(hide(in)); err == nil {
+			if raw, err := marshal(hide(in)); err == nil {
 				return string(raw)
 			}
 		}
@@ -125,15 +159,12 @@ func hide(v any) any {
 	return v
 }
 
-// holdsText tells a token from a number of tokens.
+// holdsText leaves out settings such as "pin": true.
 func holdsText(v any) bool {
-	switch v := v.(type) {
-	case string:
-		return v != ""
-	case []any, object:
-		return true
+	if _, isBool := v.(bool); isBool || v == nil || v == "" {
+		return false
 	}
-	return false
+	return true
 }
 
 // fit writes v in at most limit bytes, still as JSON: its long texts lose their
@@ -175,14 +206,18 @@ func shorten(v any, limit int) any {
 		}
 		return out
 	case string:
-		if len(v) <= limit {
-			return v
-		}
-		end := limit
-		for end > 0 && !utf8.RuneStart(v[end]) {
-			end--
-		}
-		return v[:end] + "…"
+		return cut(v, limit)
 	}
 	return v
+}
+
+func cut(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	end := limit - len("...")
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "..."
 }

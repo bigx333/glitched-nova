@@ -70,6 +70,14 @@ func TestCodexTellsArguments(t *testing.T) {
 	}
 }
 
+func TestCodexTellsWhatAnMCPToolAnswered(t *testing.T) {
+	s := newFrameCodexSession()
+	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"1","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"{\"code\":\"CAP-1\"}"}]}}}}`))
+	if evs := drainEvents(s.events); len(evs) != 1 || evs[0].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` {
+		t.Errorf("%+v", evs)
+	}
+}
+
 func TestCodexSubagentsAreNotTheThread(t *testing.T) {
 	s := newFrameCodexSession()
 	for _, frame := range []string{

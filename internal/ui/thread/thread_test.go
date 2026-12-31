@@ -603,7 +603,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "bash",
 			Title:         "go test ./internal/ui/thread",
-			OutputPreview: "ok glitched-nova/internal/ui/thread",
+			OutputPreview: "=== RUN TestOne...",
 			ExitCode:      &exitZero,
 			DurationMs:    420,
 			JournalLength: 1024,

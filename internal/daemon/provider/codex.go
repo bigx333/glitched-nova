@@ -2516,6 +2516,7 @@ type codexItemPayload struct {
 	Tool             string `json:"tool"`
 	Query            string `json:"query"`
 	Arguments        json.RawMessage `json:"arguments"`
+	Result           json.RawMessage `json:"result"`
 	Error            codexWord `json:"error"`
 	Changes          []struct {
 		Path string `json:"path"`
@@ -2663,7 +2664,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 			Title:         title,
 			InputSummary:  summary,
 			InputJSON:     it.input(),
-			OutputPreview: truncatePreview(it.AggregatedOutput, 500),
+			OutputPreview: truncatePreview(it.output(), 500),
 			TouchedPaths:  paths,
 			ExitCode:      it.ExitCode,
 			DurationMs:    dur,
@@ -2988,6 +2989,26 @@ func (s *codexSession) launchPromptSuggestionSample(nativeThreadID, turnID, runI
 			},
 		})
 	}()
+}
+
+// output returns what the call printed, or what an MCP tool answered.
+func (it codexItemPayload) output() string {
+	if it.Type != "mcpToolCall" || it.AggregatedOutput != "" {
+		return it.AggregatedOutput
+	}
+	var result struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	_ = json.Unmarshal(it.Result, &result)
+	var texts []string
+	for _, c := range result.Content {
+		if c.Text != "" {
+			texts = append(texts, c.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 // input returns the arguments of the call as a JSON object, or "".

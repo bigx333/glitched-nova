@@ -32,6 +32,16 @@ func (o object) text(keys ...string) string {
 	return ""
 }
 
+// exact returns the first of keys that is a text, with all of its space.
+func (o object) exact(keys ...string) string {
+	for _, k := range keys {
+		if s, _ := o.get(k).(string); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // object returns the first of keys that is an object, or a text with one.
 func (o object) object(keys ...string) object {
 	for _, k := range keys {

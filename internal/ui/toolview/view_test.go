@@ -176,6 +176,13 @@ func TestMergeTodos(t *testing.T) {
 	}
 }
 
+func TestEditOfOnlySpaceShows(t *testing.T) {
+	v := Of(protocol.TurnItem{ToolName: "Edit"}, `{"file_path":"a.py","old_string":"    return x","new_string":"        return x"}`, names)
+	if d := Diff(v.Old, v.New); len(d) != 2 || d[0].Text != "-     return x" || d[1].Text != "+         return x" {
+		t.Errorf("%+v", d)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	for _, tc := range []struct{ old, new, want string }{
 		{"a\nb\nc\nd\ne", "a\nb\nX\nd\ne", "  a\n  b\n- c\n+ X\n  d\n  e"},
