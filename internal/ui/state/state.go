@@ -312,10 +312,6 @@ type AppState struct {
 	issueEdits   map[issueOnHub]*issueEdits
 	issueSending InFlight // of relations, by hub and issue
 
-	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
-	// why the last one failed (see ChangeThreadTodo).
-	todoEdits  map[string]*todoEdits
-	todoErrors map[string]string
 
 	// asyncDispatch, set by tests, runs RenameThread's backend call on a
 	// goroutine and hands the result back through it.
