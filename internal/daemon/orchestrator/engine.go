@@ -160,6 +160,7 @@ type Engine struct {
 	registry   *provider.Registry
 	limitWake  chan struct{} // See continueAtLimitResets.
 	limitGrace atomic.Int64
+	cutOff     []protocol.Run // Those that went on soon when the daemon started.
 	git        *git.Runner
 	snapshots  *git.SnapshotManager
 	worktrees  *git.WorktreeManager
@@ -923,7 +924,7 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	for _, id := range cut {
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
-	if err := e.store.SortCutOff(ctx); err != nil {
+	if e.cutOff, err = e.store.RunsToContinue(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
 	}
 
