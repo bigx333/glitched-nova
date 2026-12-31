@@ -287,6 +287,28 @@ const ContinuesStopped = "stopped"
 // ContinuePrompt has the agent go on after its run was cut off.
 const ContinuePrompt = "Nova restarted while you were working, so your last turn was cut off. Check what is already done, then continue from there."
 
+// LimitContinuePrompt has the agent go on after a usage limit ended its run.
+const LimitContinuePrompt = "A usage limit ended your last turn. Check what is already done, then continue from there."
+
+// RunLimit is the usage limit that ended a thread's latest run.
+type RunLimit struct {
+	RunID string `json:"runId"` // See ContinueID.
+	// ResetsAt is when the provider said that the limit resets, if it did.
+	ResetsAt *time.Time `json:"resetsAt,omitempty"`
+	Then     LimitThen  `json:"then"`
+}
+
+// LimitThen is what becomes of a run when the usage limit that ended it resets.
+type LimitThen string
+
+const (
+	LimitContinues  LimitThen = "continues" // It goes on by itself, unless the user says no.
+	LimitWaits      LimitThen = "waits"     // It doesn't, unless the user says so.
+	LimitOtherLogin LimitThen = "login"     // The user has to have it go on: the login may be another one.
+	LimitForUser    LimitThen = "user"      // The user has to have it go on: the model is another one, or the thread waits for them.
+	LimitAsleep     LimitThen = "asleep"    // It goes on by itself once its machine is awake.
+)
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -452,6 +474,8 @@ type Thread struct {
 	// LastRunCutOff is the ID of that run if it was cut off because Nova restarted on
 	// the thread's machine, and the user decides whether it goes on. See ContinueID.
 	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
+	// LastRunLimit is set if that run ended at a usage limit.
+	LastRunLimit *RunLimit `json:"lastRunLimit,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
@@ -512,6 +536,9 @@ const (
 	RunByItself RunStarter = "automatic"
 )
 
+// LimitLoginUnknown is the Run.LimitLogin of a login that can't be told from others.
+const LimitLoginUnknown = "?"
+
 // Run tracks one execution attempt against a provider adapter inside a thread.
 type Run struct {
 	ID                string      `json:"id"`
@@ -529,6 +556,13 @@ type Run struct {
 	// Continues is the run that was cut off and that this one goes on with by itself,
 	// or, if this one was cut off too, why it doesn't go on by itself.
 	Continues string `json:"-"`
+	// LimitLogin tells the login apart whose usage limit ended the run, by a hash. It
+	// is LimitLoginUnknown if that isn't certain, and empty if no limit ended the run.
+	LimitLogin string `json:"-"`
+	// LimitResetsAt is when the provider said that the limit resets.
+	LimitResetsAt *time.Time `json:"-"`
+	// LimitChoice is what the user chose for then, or empty if their setting decides.
+	LimitChoice LimitThen `json:"-"`
 	// Answer is how the agent's last words begin: those after its last tool call.
 	Answer string `json:"answer,omitempty"`
 }
@@ -1649,7 +1683,8 @@ type AppPreferences struct {
 	// On unless set to false.
 	WrittenTitles *bool `json:"writtenTitles,omitempty"`
 	// AutoResumeAfterLimit sends "continue" to a thread whose run failed on a
-	// provider usage limit once that limit resets. On unless set to false.
+	// provider usage limit once that limit resets. The user can choose otherwise
+	// for one run. See AutoResumeAfterLimitDefault.
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
 
 	// Composer & Terminal
@@ -1822,10 +1857,16 @@ func (p AppPreferences) SandboxGitCredentialsEnabled() bool {
 	return p.SandboxGitCredentials == nil || *p.SandboxGitCredentials
 }
 
+// AutoResumeAfterLimitDefault is AutoResumeAfterLimit while the user hasn't chosen.
+const AutoResumeAfterLimitDefault = true
+
 // AutoResumeAfterLimitEnabled reports whether threads stopped by a provider
-// usage limit resume automatically after it resets (defaults to true when unset).
+// usage limit resume automatically after it resets.
 func (p AppPreferences) AutoResumeAfterLimitEnabled() bool {
-	return p.AutoResumeAfterLimit == nil || *p.AutoResumeAfterLimit
+	if p.AutoResumeAfterLimit == nil {
+		return AutoResumeAfterLimitDefault
+	}
+	return *p.AutoResumeAfterLimit
 }
 
 // QueueWhileBusy reports whether messages sent while the agent is working

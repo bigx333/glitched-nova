@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -261,6 +262,7 @@ const (
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacting         AgentEventKind = "compacting" // It begins to; an EventCompacted follows.
 	EventCompacted          AgentEventKind = "compacted"
+	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
@@ -309,6 +311,7 @@ type AgentEvent struct {
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
+	UsageLimits        *RateLimitUpdate         `json:"-"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has
@@ -1232,7 +1235,7 @@ func extractTouchedPaths(input map[string]any) []string {
 // summarizeToolInput extracts a short human-readable summary from tool args.
 func summarizeToolInput(toolName string, input map[string]any, rawJSON string) string {
 	if len(input) > 0 {
-		for _, key := range []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"} {
+		for _, key := range toolinput.MainKeys {
 			if raw, ok := input[key]; ok {
 				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
 					return truncatePreview(s, 200)

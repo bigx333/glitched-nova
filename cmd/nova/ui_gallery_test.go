@@ -161,7 +161,7 @@ func galleryScenes() []galleryScene {
 		{name: "chat-table", setup: chatScrolledUp(4)},
 		{name: "chat-tools-expanded", setup: func(g *gallery) {
 			chatScrolledUp(80)(g)
-			g.clickPrefix("4 tool actions")
+			g.clickPrefix("Searched once, read a file, edited a file, ran a command")
 			g.settle()
 			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, 130, true, 0) // out from behind the request
 			g.clickPrefix("Thinking")

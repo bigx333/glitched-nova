@@ -55,14 +55,23 @@ func ContinueCutOff(st *state.AppState, run state.RunCall, threadID string) {
 	if !ok || !cutOff(*th) {
 		return
 	}
+	goOn(st, run, threadID, th.LastRunCutOff, protocol.ContinuePrompt, func(th *protocol.Thread, cut string) {
+		if th.LastRunCutOff == cut { // The message can wait in the queue, without a run.
+			th.LastRunCutOff = ""
+		}
+	})
+}
+
+// goOn sends prompt to have the run last go on, once, and has done note that in the
+// app's copies of the thread.
+func goOn(st *state.AppState, run state.RunCall, threadID, last, prompt string, done func(th *protocol.Thread, last string)) {
 	end := st.Retries.Begin(threadID)
 	if end == nil {
 		return
 	}
 	hub, run := st.OnHub(st.WaitForAccessPick(threadID, run))
 	// It names no access or model: the hub goes by what the thread has.
-	cut := th.LastRunCutOff
-	p := protocol.MessageSendParams{ThreadID: threadID, Text: protocol.ContinuePrompt, CommandID: protocol.ContinueID(cut)}
+	p := protocol.MessageSendParams{ThreadID: threadID, Text: prompt, CommandID: protocol.ContinueID(last), AfterRun: last}
 	run(st.MessageTimeout(threadID, messageTimeout), func(ctx context.Context) error {
 		_, err := hub.SendMessage(ctx, p)
 		if errors.Is(err, state.ErrBackendUnavailable) {
@@ -75,10 +84,6 @@ func ContinueCutOff(st *state.AppState, run state.RunCall, threadID string) {
 			st.PushToast(state.ToastError, "The agent couldn't continue", err.Error())
 			return
 		}
-		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-			if th.LastRunCutOff == cut { // The message can wait in the queue, without a run.
-				th.LastRunCutOff = ""
-			}
-		})
+		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { done(th, last) })
 	})
 }

@@ -152,7 +152,7 @@ func TestTimelineShowVisualNativeWidgetAndInteraction(t *testing.T) {
 			t.Fatalf("expected %q in native inline widget; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("1 tool action") {
+	if tt.HasText("Used a tool") {
 		t.Fatalf("expected show_visual broken out of ActivityCluster; texts=%q", tt.Texts())
 	}
 
@@ -387,11 +387,11 @@ func TestTimelineShowImageGroupingSilentRetryAndHTMLPreview(t *testing.T) {
 		t.Fatalf("expected quiet error visual row for unrecovered failure; texts=%q", tt.Texts())
 	}
 
-	// html_preview stays collapsed in ActivityCluster (1 tool action) and expands to "Previewed visual".
-	if !tt.HasText("1 tool action") {
+	// html_preview stays collapsed in ActivityCluster ("Used a tool") and expands to "Previewed visual".
+	if !tt.HasText("Used a tool") {
 		t.Fatalf("expected html_preview tucked inside ActivityCluster; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("1 tool action"); err != nil {
+	if err := tt.Click("Used a tool"); err != nil {
 		t.Fatalf("expand ActivityCluster: %v", err)
 	}
 	if !tt.HasText("Previewed visual") {
