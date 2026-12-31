@@ -1741,7 +1741,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			if plan {
 				mode := claudePermissionMode(after)
 				full := after == protocol.PermissionFullAccess
-				from := s.req.Access.State().planFrom
+				from := s.req.Access.State().current
 				picked := asString(resolution["access"]) != ""
 				switchMode = picked || from != "" && from != after
 				if full && !s.req.MayHaveFull() && !picked {
@@ -2451,7 +2451,7 @@ func (s *claudeSession) checkReportedMode(id string) {
 		mode = protocol.PermissionAutoEdit
 	}
 	state := s.req.Access.State()
-	if !state.Stopping && state.Limit.AllowsLess(mode) && s.req.Access.Report(mode).Stopping {
+	if !state.Stopping && state.current.AllowsLess(mode) && mode != state.Upper && s.req.Access.Report(mode).Stopping {
 		s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
 	}
 }

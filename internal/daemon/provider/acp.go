@@ -1575,6 +1575,13 @@ func (s *acpSession) applyModel(ctx context.Context, requested string) error {
 func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
 	s.cards.wire.Lock()
 	defer s.cards.wire.Unlock()
+	return s.setMode(ctx, mode)
+}
+
+// setMode runs with cards.wire held, including when approving a plan.
+func (s *acpSession) setMode(ctx context.Context, mode protocol.PermissionMode) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	// Stop granting requests here before writing. A tool request can follow
 	// the reply on the reader goroutine before the caller even wakes up.
 	s.stateMu.Lock()
@@ -1699,14 +1706,16 @@ func (s *acpSession) observeMode(id string) {
 	s.stateMu.Lock()
 	previous := s.currentModeID
 	s.currentModeID = id
+	if s.switchingMode {
+		// An empty success must agree with the last report made during
+		// this request, including the one before the first prompt.
+		s.modeDuringSwitch = id
+	}
 	if !s.modeChecked {
 		// The agent can announce its default during session/new. Its
 		// limit starts at the startup check, before the first prompt.
 		s.stateMu.Unlock()
 		return
-	}
-	if s.switchingMode {
-		s.modeDuringSwitch = id
 	}
 	access := s.req.Access.State()
 	if access.Limit == "" || access.Stopping {
@@ -1727,13 +1736,13 @@ func (s *acpSession) observeMode(id string) {
 		return // The same unnamed startup policy, reported again.
 	}
 	mode = cmp.Or(mode, protocol.PermissionFullAccess) // A new unknown mode may be wider.
-	if mode == access.Limit || s.switchingMode && !access.Limit.AllowsLess(mode) {
+	if mode == access.current || s.switchingMode && !access.Upper.AllowsLess(mode) {
 		s.stateMu.Unlock()
 		return
 	}
 	s.cards.revision++
 	s.autoApprovalOff = true
-	if s.granted && mode.AllowsLess(access.Limit) {
+	if s.granted && mode.AllowsLess(access.current) {
 		// A notification says nothing about earlier exemptions.
 		s.stateMu.Unlock()
 		return
@@ -2129,6 +2138,18 @@ func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolutio
 		return fmt.Errorf("%w: %s", ErrRequestNotFound, reqID)
 	}
 	delete(s.serverRequests, reqID)
+	// Only the engine's approval of a plan carries afterPlan. The pending
+	// request keeps no tool name or input, since cancellations are journaled.
+	if after := protocol.PermissionMode(asString(resolution["afterPlan"])); after != "" {
+		s.stateMu.Unlock()
+		if !after.Valid() || after.OrPlan() == protocol.PermissionPlan {
+			return ErrPlanAccess
+		}
+		if after != s.req.Access.State().current && s.setMode(ctx, after) != nil {
+			return ErrPlanAccess
+		}
+		s.stateMu.Lock()
+	}
 	canGrant := s.cards.canGrant(s.req.Access, pending.opened, pending.Request)
 	outcome := s.permissionOutcomeLocked(pending.Options, resolution, canGrant)
 	s.stateMu.Unlock()

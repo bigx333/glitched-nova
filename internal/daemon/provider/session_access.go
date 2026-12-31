@@ -11,9 +11,10 @@ import (
 // SessionAccess belongs to one process. Reader and run consult the same
 // record: by the time an event is delivered its mode may be out of date.
 type SessionAccess struct {
-	mu    sync.Mutex
-	state AccessState
-	ctrl  *TurnControl
+	mu                 sync.Mutex
+	current, requested protocol.PermissionMode
+	stopping           bool
+	ctrl               *TurnControl
 }
 
 // Limit bounds calls through Nova. Upper is what the process might still do
@@ -21,11 +22,11 @@ type SessionAccess struct {
 type AccessState struct {
 	Limit, Upper protocol.PermissionMode
 	Stopping     bool
-	planFrom     protocol.PermissionMode // while the agent is taking a plan answer
+	current      protocol.PermissionMode // last confirmed mode, for interpreting status reports
 }
 
 func NewSessionAccess(mode protocol.PermissionMode, ctrl *TurnControl) *SessionAccess {
-	return &SessionAccess{state: AccessState{Limit: mode, Upper: mode}, ctrl: ctrl}
+	return &SessionAccess{current: mode, ctrl: ctrl}
 }
 
 func (a *SessionAccess) State() AccessState {
@@ -34,7 +35,21 @@ func (a *SessionAccess) State() AccessState {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.state
+	return a.stateLocked()
+}
+
+// Until confirmation, Nova's calls have the lesser access and the process
+// might have the greater. A status report alone cannot confirm a change.
+func (a *SessionAccess) stateLocked() AccessState {
+	s := AccessState{Limit: a.current, Upper: a.current, current: a.current, Stopping: a.stopping}
+	if a.requested != "" {
+		if a.requested.AllowsLess(a.current) {
+			s.Limit = a.requested
+		} else {
+			s.Upper = a.requested
+		}
+	}
+	return s
 }
 
 // No unconfirmed change leaves a usable process. Publish that fact before
@@ -49,8 +64,8 @@ func (a *SessionAccess) stop() {
 }
 
 func (a *SessionAccess) stopLocked() {
-	if !a.state.Stopping {
-		a.state.Stopping = true
+	if !a.stopping {
+		a.stopping = true
 		if a.ctrl != nil {
 			a.ctrl.cancelSession()
 		}
@@ -62,55 +77,54 @@ func (a *SessionAccess) stopLocked() {
 func (a *SessionAccess) Report(mode protocol.PermissionMode) AccessState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := &a.state
-	if s.Limit.AllowsLess(mode) {
-		if s.Upper.AllowsLess(mode) {
-			s.Upper = mode
-		}
-		a.stopLocked()
-	} else if !s.Stopping {
-		s.Limit = mode
-		if s.planFrom == "" {
-			s.Upper = mode
+	if !a.stopping {
+		switch {
+		case a.requested == mode:
+			a.current, a.requested = mode, ""
+		case a.current.AllowsLess(mode):
+			a.requested, a.current = a.stateLocked().Limit, mode
+			a.stopLocked()
+		case a.requested == "":
+			a.current = mode
 		}
 	}
-	return *s
+	return a.stateLocked()
 }
 
 // Lower accepts only the exact confirmation recorded by the reader.
 func (a *SessionAccess) Lower(ctx context.Context, agent PermissionLowerer, mode protocol.PermissionMode) {
-	_ = a.finish(mode, agent.LowerPermission(ctx, mode))
+	_ = a.change(mode, false, func(m protocol.PermissionMode) error {
+		return agent.LowerPermission(ctx, m)
+	})
 }
 
-// DeliverPlan bounds calls before the agent can act on the answer. Keep
-// both possible modes visible until delivery has succeeded.
+// DeliverPlan bounds calls before the agent can act on the answer.
 func (a *SessionAccess) DeliverPlan(mode protocol.PermissionMode, tell func(protocol.PermissionMode) error) error {
+	return a.change(mode, true, tell)
+}
+
+func (a *SessionAccess) change(mode protocol.PermissionMode, plan bool, send func(protocol.PermissionMode) error) error {
 	a.mu.Lock()
-	s := &a.state
-	if s.Stopping || s.planFrom != "" || s.Limit != protocol.PermissionPlan && s.Limit.AllowsLess(mode) {
+	if a.stopping || a.requested != "" || a.current.AllowsLess(mode) && !(plan && a.current == protocol.PermissionPlan) {
 		a.stopLocked()
 		a.mu.Unlock()
 		return ErrPlanAccess
 	}
-	s.planFrom = s.Limit
-	s.Limit = mode
-	if s.Upper.AllowsLess(mode) {
-		s.Upper = mode
-	}
+	a.requested = mode
 	a.mu.Unlock()
 
-	return a.finish(mode, tell(mode))
-}
-
-// A refusal, partial reply or lost write has the same outcome. We cannot
-// safely make another call on this process, even under the previous limit.
-func (a *SessionAccess) finish(mode protocol.PermissionMode, err error) error {
+	err := send(mode)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.state.planFrom = ""
-	if err == nil && !a.state.Stopping && a.state.Limit == mode {
-		a.state.Upper = mode
-		return nil
+	// Claude Code and ACP confirm a change on the reader before releasing
+	// a plan. For a plan that starts a new turn, delivery sets its mode.
+	if err == nil && !a.stopping {
+		if plan && a.requested == mode {
+			a.current, a.requested = mode, ""
+		}
+		if a.current == mode && a.requested == "" {
+			return nil
+		}
 	}
 	a.stopLocked()
 	if err != nil {

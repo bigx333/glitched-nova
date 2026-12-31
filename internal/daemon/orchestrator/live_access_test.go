@@ -40,10 +40,13 @@ func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
 		if after != ask {
 			t.Fatalf("stale plan grant %s", after)
 		}
-		if _, live := e.LivePermissionModes(th); live != ask {
-			t.Fatalf("access on delivery: %s", live)
+		if possible, calls := e.LivePermissionModes(th); possible != ask || calls != protocol.PermissionPlan {
+			t.Fatalf("before confirmation: possible %s, calls %s", possible, calls)
 		}
 		as.access.Report(ask)
+		if _, live := e.LivePermissionModes(th); live != ask {
+			t.Fatalf("confirmed access: %s", live)
+		}
 		e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: ask})
 		if !e.canSteer(th.ID, nil) {
 			t.Fatal("early mode report stopped the turn")

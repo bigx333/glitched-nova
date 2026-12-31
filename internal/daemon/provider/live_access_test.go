@@ -205,6 +205,8 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 		ok             bool
 	}{
 		{"accepted", `"result":{}`, true},
+		{"contradicted", `"result":{}`, false},
+		{"corrected", `"result":{}`, true},
 		{"refused", `"error":{"code":-32601,"message":"denied"}`, false},
 		{"missing", `"result":null`, false},
 	} {
@@ -235,6 +237,12 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 				case "session/set_mode":
 					if msg.Params.ModeID != "safe" {
 						t.Fatalf("request %s", b)
+					}
+					if tc.name == "contradicted" || tc.name == "corrected" {
+						s.observeMode("yolo")
+						if tc.name == "corrected" {
+							s.observeMode("safe")
+						}
 					}
 				default:
 					t.Fatalf("request %s", b)
@@ -399,6 +407,93 @@ func TestACPSupervisedWithoutMatchingMode(t *testing.T) {
 	}
 	if err := (&acpSession{}).applyPermissionMode(t.Context(), protocol.PermissionPlan, false); err == nil {
 		t.Fatal("allowed unverified read-only access")
+	}
+}
+
+func TestClaudePlanOldStatusBeforeConfirmation(t *testing.T) {
+	const old, ask = protocol.PermissionAutoEdit, protocol.PermissionSupervised
+	s, _ := planSession(old)
+	s.ctrl = NewTurnControl(t.Context())
+	s.req.Access = NewSessionAccess(old, s.ctrl)
+	s.ask(t, "plan", protocol.ToolExitPlan, planInput)
+	answered := false
+	s.stdin = accessWire(func(b []byte) {
+		var m struct {
+			ID string `json:"request_id"`
+		}
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.ID == "" {
+			answered = strings.Contains(string(b), `"behavior":"allow"`)
+			return
+		}
+		s.checkReportedMode("acceptEdits")
+		if state := s.req.Access.State(); state.Stopping || state.Limit != ask || state.Upper != old {
+			t.Fatalf("old status interrupted the change: %+v", state)
+		}
+		s.handleLine([]byte(fmt.Sprintf(`{"type":"control_response","response":{"request_id":%q,"subtype":"success","response":{"mode":"default"}}}`, m.ID)))
+	})
+	err := s.req.Access.DeliverPlan(ask, func(mode protocol.PermissionMode) error {
+		return s.RespondRequest(t.Context(), "plan", map[string]any{"decision": "allow", "afterPlan": string(mode), "access": string(mode)})
+	})
+	if err != nil || !answered || s.req.Access.State().Upper != ask {
+		t.Fatalf("answer %t, state %+v, error %v", answered, s.req.Access.State(), err)
+	}
+	s.checkReportedMode("acceptEdits")
+	if !s.ctrl.StopRequested() {
+		t.Fatal("accepted old mode after confirmation")
+	}
+}
+
+func TestACPPlanNeedsModeConfirmation(t *testing.T) {
+	const plan, ask = protocol.PermissionPlan, protocol.PermissionSupervised
+	for _, confirm := range []bool{false, true} {
+		ctrl := NewTurnControl(t.Context())
+		access := NewSessionAccess(plan, ctrl)
+		s := &acpSession{ctrl: ctrl, modeChecked: true, currentModeID: "plan", req: SessionRequest{Access: access, PermissionMode: plan},
+			pendingRPC: map[int64]func(acpRPCResponse){}, serverRequests: map[string]*acpPendingRequest{}, events: make(chan AgentEvent, 2)}
+		s.handleMessage([]byte(`{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"toolCall":{"title":"ExitPlanMode"},"options":[{"optionId":"yes","kind":"allow_once"}]}}`))
+		card := (<-s.events).RuntimeRequest.Request
+		if !card.EndsPlan() {
+			t.Fatal("not a plan approval")
+		}
+		if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"plan"},{"id":"ask"}]}`), &s.modesState); err != nil {
+			t.Fatal(err)
+		}
+		asked, answered := false, false
+		s.stdin = accessWire(func(b []byte) {
+			var m struct {
+				ID     int
+				Method string
+				Params struct{ ModeID string }
+			}
+			if err := json.Unmarshal(b, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Method == "session/set_mode" && m.Params.ModeID == "ask" {
+				asked = true
+				if access.State().Limit != plan {
+					t.Fatal("Nova granted the raise before confirmation")
+				}
+				reply := `"error":{"code":-32602,"message":"refused"}`
+				if confirm {
+					reply = `"result":{}`
+				}
+				s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, m.ID, reply)))
+				return
+			}
+			answered = m.ID == 42 && strings.Contains(string(b), `"optionId":"yes"`)
+			if !asked || !confirm || access.State().Limit != ask {
+				t.Errorf("released a plan without confirmation: %s", b)
+			}
+		})
+		err := access.DeliverPlan(ask, func(mode protocol.PermissionMode) error {
+			return s.RespondRequest(t.Context(), card.ID, map[string]any{"decision": "allow", "afterPlan": string(mode)})
+		})
+		if !asked || answered != confirm || (err == nil) != confirm || ctrl.StopRequested() == confirm {
+			t.Fatalf("confirm %t, asked %t, answered %t, state %+v, error %v", confirm, asked, answered, access.State(), err)
+		}
 	}
 }
 

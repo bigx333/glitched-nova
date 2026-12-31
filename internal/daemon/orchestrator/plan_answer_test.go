@@ -543,7 +543,12 @@ func TestAnAccessChangedAsAPickedOneIsHandedOverCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := openPlan(t, eng, st, th.ID)
-		eng.allowPlan(ctx, eng.session(th.ID), req, edits, func(after protocol.PermissionMode) error {
+		as := eng.session(th.ID)
+		eng.allowPlan(ctx, as, req, edits, func(after protocol.PermissionMode) error {
+			if _, calls := eng.LivePermissionModes(th); calls != plan {
+				t.Errorf("calls before confirmation have %s", calls)
+			}
+			as.access.Report(after)
 			if _, picked := eng.LivePermissionModes(th); after != edits || picked != edits {
 				t.Errorf("the agent gets %s, and its calls %s", after, picked)
 			}
