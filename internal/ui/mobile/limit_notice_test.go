@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/ui/usage"
 )
 
+// CHAT-28, CHAT-29
 func TestPhoneAtAUsageLimit(t *testing.T) {
 	st, _, tt := toolsChat(t, 320, 1, false)
 	be := &mockMobileBackend{}
@@ -57,6 +58,12 @@ func TestPhoneAtAUsageLimit(t *testing.T) {
 		t.Fatalf("the hub wasn't told: %+v", be.rpcCalls)
 	}
 	look("phone-limit-waits", "Claude Code: usage limit reached · resets "+at, chat.ContinueAtReset)
+	tapByLabel(t, tt, chat.ContinueAtReset)
+	tt.Frame()
+	look("phone-limit-chosen", "Claude Code: usage limit reached · continues at "+at, chat.CancelAtReset)
+	if len(be.sent) != 0 {
+		t.Errorf("sent before the reset: %+v", be.sent)
+	}
 	show(time.Now().Add(-time.Minute))
 	look("phone-limit-over", "The Claude Code usage limit has reset. This chat continues soon.", chat.Continue)
 	tapByLabel(t, tt, chat.Continue)
