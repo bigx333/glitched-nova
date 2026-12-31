@@ -95,6 +95,7 @@ func TestHubLeavesADeadNovadToItsNextUse(t *testing.T) {
 }
 
 func TestRestartsThatFailComeWithPauses(t *testing.T) {
+	t.Cleanup(server.SetRepairTimeForTest(0))
 	d := newDeadBox(t, true)
 	d.box.onLaunch(func(func()) {})
 	d.box.answers.Store(".result", "failed: made up")
