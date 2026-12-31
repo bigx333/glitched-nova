@@ -1,0 +1,137 @@
+package mobile
+
+import (
+	"image/png"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+func besideTablet(t *testing.T, w, h float32) (*state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
+	st, sh, tt := navPhone(t)
+	tt.SetInsets(24, 0, 20, 0)
+	tt.Resize(w, h)
+	advanceFrames(tt, 300*time.Millisecond)
+	return st, sh, tt
+}
+
+func shot(t *testing.T, tt *ui.Tester, name string) {
+	dir := os.Getenv("NOVA_SHOTS")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(dir + "/" + name + ".png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInboxStaysBesideTheChatOnATablet(t *testing.T) {
+	for _, size := range [][2]float32{{1024, 768}, {820, 1180}, {744, 1133}} {
+		st, sh, tt := besideTablet(t, size[0], size[1])
+		shot(t, tt, "tablet-inbox")
+		if sh.listBeside() {
+			t.Errorf("at %v: the Inbox is beside itself", size)
+		}
+		pressChat := func(title string) {
+			t.Helper()
+			for _, a := range tt.AccessAll() {
+				if a.Role == ui.RoleButton && len(a.Name) > len(title) && a.Name[:len(title)+1] == title+"," {
+					tapRect(tt, a.Bounds)
+					advanceFrames(tt, 300*time.Millisecond)
+					return
+				}
+			}
+			t.Fatalf("no row of %q", title)
+		}
+		pressChat("Chat 1")
+		if sh.ActiveThreadID != "n1" || !sh.listBeside() {
+			t.Fatalf("at %v: chat %q, the list beside it %v", size, sh.ActiveThreadID, sh.listBeside())
+		}
+		shot(t, tt, "tablet-chat")
+		list, ok := tt.Find("Search threads")
+		msg, ok2 := tt.Find("Back")
+		if !ok || !ok2 || list.X+list.W > besideWidth || msg.X < besideWidth {
+			t.Errorf("at %v: the list is at %+v, the chat's bar at %+v", size, list, msg)
+		}
+		pressChat("Chat 2")
+		pressChat("Chat 3")
+		if sh.ActiveThreadID != "n3" {
+			t.Fatalf("chat %q", sh.ActiveThreadID)
+		}
+		back(tt)
+		if sh.ActiveThreadID != "" || sh.ActiveTab != TabInbox {
+			t.Errorf("at %v: back led to tab %d, chat %q", size, sh.ActiveTab, sh.ActiveThreadID)
+		}
+
+		// On the Chat tab the list changes the tab's chat.
+		sh.LastThreadID = "n1"
+		sh.openTab(TabChat)
+		advanceFrames(tt, 300*time.Millisecond)
+		pressChat("Chat 2")
+		if sh.ActiveThreadID != "" || sh.chatTabThreadID(st) != "n2" || sh.ActiveTab != TabChat {
+			t.Errorf("at %v: tab %d with chat %q, over it %q", size, sh.ActiveTab, sh.chatTabThreadID(st), sh.ActiveThreadID)
+		}
+		shot(t, tt, "tablet-tab")
+		sh.openTab(TabIssues)
+		advanceFrames(tt, 300*time.Millisecond)
+		if sh.listBeside() {
+			t.Errorf("at %v: the list is beside the issues", size)
+		}
+	}
+}
+
+// A tablet that is turned, or shares its screen, keeps the chat as it is.
+func TestTurningATabletKeepsTheChat(t *testing.T) {
+	st, sh, tt := besideTablet(t, 820, 1180)
+	sh.openThread(st, "n1")
+	advanceFrames(tt, 300*time.Millisecond)
+	if err := tt.Focus("Message"); err != nil {
+		t.Fatalf("%v; texts=%q", err, tt.Texts())
+	}
+	tt.Type("half ")
+	for _, w := range []float32{500, 1180, 390} {
+		tt.Resize(w, 820)
+		advanceFrames(tt, 300*time.Millisecond)
+		if sh.listBeside() != (w >= besideMin) {
+			t.Errorf("at %v the list is beside the chat: %v", w, sh.listBeside())
+		}
+		tt.Type("x")
+	}
+	if got := sh.DraftText; got != "half xxx" {
+		t.Errorf("the draft is %q: the box was built anew", got)
+	}
+}
+
+func TestPhoneShowsUsageOnTheInbox(t *testing.T) {
+	_, st, sh, tt, _ := usagePhone(t)
+	sh.openTab(TabInbox)
+	tt.Frame()
+	if _, ok := tt.Find("Usage limits"); ok {
+		t.Error("the usage button shows without an account that reports limits")
+	}
+	st.SetRateLimits([]protocol.ProviderRateLimits{usageOf("claude", "local", 42, 54), usageOf("codex", "local", 12, 30)})
+	for _, w := range []float32{390, 320} {
+		tt.Resize(w, 640)
+		tt.Frame()
+		tt.Frame()
+		btn, ok := tt.Find("Usage limits")
+		title, _ := tt.AccessByRole(ui.RoleHeading, "Inbox")
+		if !ok || btn.W < HitMin || btn.X < 0 || btn.X+btn.W > title.Bounds.X {
+			t.Errorf("at %v: button %+v, title %+v", w, btn, title.Bounds)
+		}
+		shot(t, tt, "inbox-usage")
+	}
+	tapUsage(t, tt)
+	wantUsage(t, tt, "on the Inbox", "Claude Code usage", "42%")
+}

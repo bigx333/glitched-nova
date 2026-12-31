@@ -526,10 +526,26 @@ type rowAction struct {
 // the meta text has a line of its own, else a narrow phone shows little of it.
 // A tap opens the thread, and holding the row its menu.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
+	onScreen := func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.listBeside() && s.currentChatThreadID(st) == th.ID
+	}
 	threadRow(st, p, th, title, needsYou, actions, rowParts{}).OnClick(func() {
 		mygo.Haptics.Selection()
-		s.openThread(st, th.ID)
-	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) })
+		if s.listBeside() {
+			s.openBeside(st, th.ID)
+		} else {
+			s.openThread(st, th.ID)
+		}
+	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) }).
+		Selected(onScreen).
+		Style(style.Dynamic(func() style.Attr {
+			if onScreen() {
+				return style.Background(theme.Current().Active)
+			}
+			return style.Of()
+		}))
 }
 
 // rowParts is what some lists add to a thread's row.

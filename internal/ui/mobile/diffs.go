@@ -298,7 +298,7 @@ func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID 
 						do()
 					})
 				}
-				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() { 
+				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() {
 					ch.LoadCommitFiles(st, phoneRunCall(st), threadID)
 					d.sheets[diffsCommit].Set(true)
 				})
