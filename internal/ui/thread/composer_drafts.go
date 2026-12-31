@@ -105,14 +105,21 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 		cs.gone = true
 		st.SetDraft(cs.place.hub, cs.place.chat, ui.Untrack(cs.unsent))
 	})
-	// Files that arrived while the composer was away, and the previews of those
+	// What others added to the draft, as a file that arrives late, and the previews of those
 	// that a draft brought back.
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainNav, state.DomainData) + sentThumbsRev.Get() + sentCardsRev.Get() + uint64(len(cs.Attachments.Get()))
 	}, func(_, _ uint64) {
 		atts := cs.Attachments.Peek()
 		if st.ActiveHub.Key() == cs.place.hub {
-			atts = slices.Concat(atts, composerFiles(st.TakeDraftFiles(cs.place.chat)))
+			more := st.TakeArrived(cs.place.chat)
+			atts = slices.Concat(atts, composerFiles(more.Files))
+			if more.Text != "" {
+				cs.resetDraft(state.JoinDrafts(cs.Draft.Peek(), more.Text))
+			}
+			if len(more.Links) > 0 {
+				cs.LinkedThreads.Set(slices.Concat(cs.LinkedThreads.Peek(), more.Links))
+			}
 		}
 		if filled := withPreviews(c, st, atts); !slices.Equal(filled, cs.Attachments.Peek()) {
 			cs.Attachments.Set(filled)

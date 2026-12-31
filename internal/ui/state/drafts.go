@@ -93,7 +93,7 @@ func JoinComposerDrafts(a, b ComposerDraft) ComposerDraft {
 // composerDrafts are the desktop's drafts, of all hubs.
 type composerDrafts struct {
 	byKey   map[string]ComposerDraft
-	arrived map[string][]protocol.Attachment // uploaded once their composer was gone
+	arrived map[string]ComposerDraft // added by others than the composer, which may be open
 	changed func()
 }
 
@@ -114,19 +114,21 @@ func (s *AppState) Drafts() map[string]ComposerDraft {
 func (s *AppState) Draft(chat string) ComposerDraft {
 	s.moveDrafts()
 	key := DraftKey(s.ActiveHub.Key(), chat)
-	delete(s.drafts.arrived, key) // They are among its files.
+	delete(s.drafts.arrived, key) // It is in the draft.
 	return s.drafts.byKey[key]
 }
 
 func (s *AppState) moveDrafts() {
 	hub := s.ActiveHub.Key()
 	moved := MoveDrafts(s, s.drafts.byKey, hub, JoinComposerDrafts)
-	for key, d := range maps.Clone(s.drafts.byKey) {
+	for key, d := range s.drafts.byKey {
 		if of, id, _ := strings.Cut(key, " "); of == hub && IsPendingLaunchID(id) && s.LaunchedThread(id) == "" {
 			// The hub no longer knows which thread that was.
 			delete(s.drafts.byKey, key)
 			to := DraftKey(hub, newThreadChat)
+			d.Start = nil
 			s.drafts.byKey[to] = JoinComposerDrafts(s.drafts.byKey[to], d)
+			s.arrive(to, d)
 			moved = true
 		}
 	}
@@ -171,26 +173,30 @@ func (s *AppState) draftsChanged() {
 }
 
 // AddDraftFile adds a file whose upload ended after its composer was gone. One
-// that shows the chat again by now gets it from TakeDraftFiles.
+// that shows the chat again by now gets it from TakeArrived.
 func (s *AppState) AddDraftFile(hubID, chat string, file protocol.Attachment) {
 	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := s.DraftKeyNow(DraftKey(hubID, chat), s.ActiveHub.Key())
 	d := s.drafts.byKey[key]
 	d.Files = append(d.Files[:len(d.Files):len(d.Files)], file)
-	if s.drafts.arrived == nil {
-		s.drafts.arrived = make(map[string][]protocol.Attachment)
-	}
-	s.drafts.arrived[key] = append(s.drafts.arrived[key], file)
+	s.arrive(key, ComposerDraft{Files: []protocol.Attachment{file}})
 	s.SetDraft(hubID, chat, d)
+}
+
+func (s *AppState) arrive(key string, d ComposerDraft) {
+	if s.drafts.arrived == nil {
+		s.drafts.arrived = make(map[string]ComposerDraft)
+	}
+	s.drafts.arrived[key] = JoinComposerDrafts(s.drafts.arrived[key], d)
 	s.Touch(DomainNav)
 }
 
-// TakeDraftFiles hands over the files that AddDraftFile added to a chat.
-func (s *AppState) TakeDraftFiles(chat string) []protocol.Attachment {
+// TakeArrived hands an open composer what others added to its draft.
+func (s *AppState) TakeArrived(chat string) ComposerDraft {
 	key := DraftKey(s.ActiveHub.Key(), chat)
-	files := s.drafts.arrived[key]
+	d := s.drafts.arrived[key]
 	delete(s.drafts.arrived, key)
-	return files
+	return d
 }
 
 // LeftNewThread is the project of the new thread that was last written and not

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -427,5 +428,33 @@ func TestADraftForASandboxStaysWithItsProject(t *testing.T) {
 	a.holds("in a sandbox")
 	if _, ok := a.Find("Project: Gamma"); !ok {
 		t.Errorf("not in its project: %q", a.Texts())
+	}
+}
+
+// The app opens on New thread before the hub has said that it no longer knows
+// the launch that a draft was for.
+func TestADraftOfAForgottenLaunchReachesTheOpenComposer(t *testing.T) {
+	for _, projects := range []bool{false, true} {
+		a := openDraftApp(t, map[string]state.ComposerDraft{"hub-1 pending-1": {Text: "and then"}}, projects)
+		a.write("typed")
+		a.st.ApplyLaunches(nil, time.Now())
+		a.st.Notify()
+		a.Frame()
+		if !projects {
+			a.holds("typed\n\nand then")
+			hubWithThreads(a.st)
+			a.Frame()
+			a.holds("typed\n\nand then")
+			continue
+		}
+		a.holds("typed")
+		a.open("th-1")
+		found := false
+		for _, d := range a.st.Drafts() {
+			found = found || d.Text == "and then"
+		}
+		if !found {
+			t.Errorf("it is gone: %+v", a.st.Drafts())
+		}
 	}
 }
