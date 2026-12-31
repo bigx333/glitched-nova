@@ -109,7 +109,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 			Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				s.startNewThread(st)
+				s.chooseNewThread(st)
 			})
 	})
 }
@@ -360,7 +360,7 @@ func renderInboxEmpty(st *state.AppState, s *Shell, bucket string) {
 			Button("mobile-inbox-empty-cta", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "Start a thread"}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
-					s.startNewThread(st)
+					s.chooseNewThread(st)
 				})
 		},
 	}

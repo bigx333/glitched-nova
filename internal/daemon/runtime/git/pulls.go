@@ -490,6 +490,9 @@ func (c *PullsClient) detailForRepo(ctx context.Context, repoPath string, number
 	if repo == "" {
 		repo = c.resolveRepoFullName(ctx, repoPath)
 	}
+	if parts := strings.Split(repo, "/"); len(parts) == 3 { // with the host
+		repo = parts[1] + "/" + parts[2]
+	}
 	return convertGHPR(repo, "", raw), nil
 }
 
@@ -814,12 +817,42 @@ func (c *PullsClient) Review(ctx context.Context, params protocol.PRReviewParams
 	return err
 }
 
-// Merge merges a pull request via `gh pr merge`.
+// Merge merges a pull request via `gh pr merge`, at params.HeadSHA alone and
+// not if it has conflicts.
 func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) error {
 	if params.Number <= 0 {
 		return errors.New("gh: pull request number must be > 0")
 	}
-	args := []string{"pr", "merge", strconv.Itoa(params.Number)}
+	seen := strings.TrimSpace(params.HeadSHA)
+	if seen == "" {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Nothing was merged: the app didn't say which commit you saw. Update it.", false)
+	}
+	out, err := c.runGH(ctx, params.RepoPath, "pr", "view", strconv.Itoa(params.Number), "--json", "url,headRefOid,mergeable,baseRefName")
+	if err != nil {
+		return err
+	}
+	var now struct{ URL, HeadRefOid, Mergeable, BaseRefName string }
+	if err := json.Unmarshal(out, &now); err != nil {
+		return fmt.Errorf("gh pr view: parse json: %w", err)
+	}
+	pr := strconv.Itoa(params.Number)
+	if params.URL != "" {
+		// gh picks a repository of the folder by itself.
+		if !strings.EqualFold(now.URL, params.URL) {
+			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: in this folder, #%d is %s, and you saw %s.", params.Number, now.URL, params.URL), false)
+		}
+		pr = now.URL
+	}
+	if params.BaseBranch != "" && now.BaseRefName != params.BaseBranch {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: the pull request goes into %s now, not %s. Look at it again.", now.BaseRefName, params.BaseBranch), false)
+	}
+	if now.HeadRefOid != seen {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "Nothing was merged: the pull request has other commits than you saw. Look at it again.", false)
+	}
+	if now.Mergeable == "CONFLICTING" {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "Nothing was merged: it conflicts with "+now.BaseRefName+".", false)
+	}
+	args := []string{"pr", "merge", pr, "--match-head-commit", seen}
 	switch strings.ToLower(strings.TrimSpace(params.Method)) {
 	case "squash":
 		args = append(args, "--squash")
@@ -834,7 +867,7 @@ func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) 
 	if params.Auto {
 		args = append(args, "--auto")
 	}
-	_, err := c.runGH(ctx, params.RepoPath, args...)
+	_, err = c.runGH(ctx, params.RepoPath, args...)
 	return err
 }
 

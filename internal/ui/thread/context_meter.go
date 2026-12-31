@@ -58,7 +58,7 @@ type contextMeterModel struct {
 	ShortLabel  string
 	Pct         float64
 	LimitKnown  bool
-	Estimated   bool
+	Unknown     bool // The agent hasn't said yet.
 	Rows        []contextBreakdownRow
 	BarSegments []contextBarSegment
 	BarGap      float32
@@ -70,8 +70,11 @@ type contextMeterModel struct {
 	LimitTokens     int64
 }
 
-func buildContextMeterModel(usage *protocol.ContextUsage, estimated bool, trackWidth float32) contextMeterModel {
-	m := contextMeterModel{Estimated: estimated, CompactAtTokens: max(usage.CompactAtTokens, 0), LimitTokens: usage.LimitTokens}
+func buildContextMeterModel(usage *protocol.ContextUsage, trackWidth float32) contextMeterModel {
+	if usage == nil {
+		return contextMeterModel{Unknown: true, HeaderValue: "not reported yet", ShortLabel: "–"}
+	}
+	m := contextMeterModel{CompactAtTokens: max(usage.CompactAtTokens, 0), LimitTokens: usage.LimitTokens}
 	used := protocol.FormatTokens(usage.UsedTokens)
 	m.HeaderValue, m.ShortLabel = used, used
 	if usage.LimitTokens > 0 {
@@ -240,27 +243,6 @@ func contextMeterCompactTickFraction(usage *protocol.ContextUsage) (float32, boo
 	return float32(usage.CompactAtTokens) / float32(usage.LimitTokens), true
 }
 
-// estimateContextUsage derives a rough usage from the thread's messages
-// while the daemon has pushed none.
-func estimateContextUsage(st *state.AppState, threadID string) *protocol.ContextUsage {
-	var est int64 = 1200
-	if st != nil {
-		for _, m := range st.MessagesFor(threadID) {
-			est += int64(len(m.Text)/4 + 24)
-		}
-	}
-	const limit = int64(200000)
-	return &protocol.ContextUsage{
-		UsedTokens:  est,
-		LimitTokens: limit,
-		PercentUsed: float64(est) / float64(limit) * 100,
-		Segments: []protocol.ContextSegment{
-			{ID: "system_prompt", Label: "System prompt", Tokens: 800},
-			{ID: "messages", Label: "Messages", Tokens: max(est-800, 0)},
-		},
-	}
-}
-
 // ContextMeter is what a thread's context meter shows, with its colors.
 type ContextMeter struct {
 	contextMeterModel
@@ -283,11 +265,7 @@ func ContextMeterOf(st *state.AppState, threadID string, width func() float32) f
 			}
 		}
 		p := threadPaletteCtx(c, st)
-		estimated := usage == nil
-		if estimated {
-			usage = estimateContextUsage(st, threadID)
-		}
-		s := ContextMeter{contextMeterModel: buildContextMeterModel(usage, estimated, width())}
+		s := ContextMeter{contextMeterModel: buildContextMeterModel(usage, width())}
 		s.Dot, s.Ink, s.meter = p.TextFaint, p.TextMuted, p.Accent
 		if s.Pct >= 85 {
 			t := p.Tone(theme.ToneDanger)
@@ -428,8 +406,8 @@ func ContextDetails(st *state.AppState, threadID string, width func() float32, s
 	ui.Dynamic(func() {
 		s := snapFn()
 		p := pFn()
-		if s.Estimated {
-			theme.Label(theme.Small, "Estimated from visible messages", p.TextMuted)
+		if s.Unknown {
+			theme.Label(theme.Small, "The agent reports it with its next reply.", p.TextMuted)
 		}
 		if len(s.Rows) > 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {

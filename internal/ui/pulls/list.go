@@ -280,6 +280,8 @@ type ChecksSummary struct {
 	Label  string // "" without checks
 	Spoken string // the label for a screen reader
 	Failed int
+	// Pending aren't over yet.
+	Pending int
 }
 
 // SummarizeChecks sums up checks: failed as soon as one did, passed only once
@@ -294,11 +296,11 @@ func SummarizeChecks(checks []protocol.PullCheck) ChecksSummary {
 	}
 	if failed := n[checkFailed]; failed > 0 {
 		text := fmt.Sprintf("%d failed", failed)
-		return ChecksSummary{Tone: theme.ToneDanger, Icon: "xmark", Label: text, Spoken: "checks " + text, Failed: failed}
+		return ChecksSummary{Tone: theme.ToneDanger, Icon: "xmark", Label: text, Spoken: "checks " + text, Failed: failed, Pending: n[checkPending]}
 	}
 	label := fmt.Sprintf("%d/%d", n[checkPassed]+n[checkSkipped], len(checks))
 	if n[checkPending] > 0 {
-		return ChecksSummary{Tone: theme.ToneWarning, Icon: "clock", Label: label, Spoken: "checks " + label + ", not finished"}
+		return ChecksSummary{Tone: theme.ToneWarning, Icon: "clock", Label: label, Spoken: "checks " + label + ", not finished", Pending: n[checkPending]}
 	}
 	return ChecksSummary{Tone: theme.ToneSuccess, Icon: "checkmark", Label: label, Spoken: "checks " + label}
 }
@@ -327,6 +329,15 @@ func Mergeable(pr *protocol.PullRequest) string {
 		return "No, conflicts"
 	}
 	return "Not known yet"
+}
+
+// Conflicts is "Conflicts with main" for an open pull request that can't be
+// merged as it is, and "" for others.
+func Conflicts(pr *protocol.PullRequest) string {
+	if IsOpen(pr) && pr.Mergeable == "CONFLICTING" {
+		return "Conflicts with " + pr.BaseBranch
+	}
+	return ""
 }
 
 // Group is the pull requests of one state.

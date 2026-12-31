@@ -40,6 +40,19 @@ func (r *hubRig) logged() []string {
 	return append([]string(nil), r.logs...)
 }
 
+// waitForLog waits until the last line has text. A hub has the place a moment before
+// the log says so.
+func (r *hubRig) waitForLog(text string) {
+	r.Helper()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if logs := r.logged(); len(logs) > 0 && strings.Contains(logs[len(logs)-1], text) {
+			return
+		} else if time.Since(start) > 5*time.Second {
+			r.Fatalf("logged %q, want %q", logs, text)
+		}
+	}
+}
+
 // attach connects a hub with adm and waits for that. One that is dead takes the
 // connection and never answers.
 func (r *hubRig) attach(adm RelayAdmission, dead bool) (drop func()) {
@@ -97,6 +110,7 @@ func TestLiveHubKeepsItsPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.waitForLog("hub connected")
 	for range 2 {
 		for _, hub := range []RelayHub{other, oldHub} {
 			_, _, err := r.dial(hub, false)
@@ -124,6 +138,7 @@ func TestOldHubGivesWay(t *testing.T) {
 	if _, _, err := r.dial(oldHub, false); err != nil {
 		t.Fatal(err)
 	}
+	r.waitForLog("hub connected")
 	if _, _, err := r.dial(oldHub, false); err == nil {
 		t.Error("an old hub replaced another")
 	}
@@ -132,9 +147,7 @@ func TestOldHubGivesWay(t *testing.T) {
 		t.Errorf("the new hub: %v after %s", err, took)
 	}
 	r.holds(real)
-	if logs := r.logged(); !strings.Contains(logs[len(logs)-1], "in place of the one of ") {
-		t.Errorf("logged %q", logs)
-	}
+	r.waitForLog("in place of the one of ")
 }
 
 // After sleep or a change of network the old connection still looks open here.

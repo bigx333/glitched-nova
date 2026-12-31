@@ -218,7 +218,7 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 		switch method {
 		case protocol.MethodIssueCreate:
 			issue = params.(protocol.IssueCreateParams)
-		case protocol.MethodPRCreate:
+		case protocol.MethodPRPushCreate:
 			pull = params.(protocol.PRCreateParams)
 		}
 		return errNo

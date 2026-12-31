@@ -378,6 +378,9 @@ type ToolCallUpdateEvent struct {
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
 	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
+	// Formed says that some of it may be from a time when the call was still
+	// coming in, and end anywhere.
+	Formed bool `json:"formed,omitempty"`
 }
 
 // CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.

@@ -38,7 +38,7 @@ const (
 
 const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
 	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at,
-	reason, once_only, raw_input, files_json`
+	reason, once_only, raw_input, files_json, (SELECT provider_id FROM runs WHERE id = runtime_requests.run_id)`
 
 // answerStateValue is what is stored of an answer's state, which it takes twice.
 // An answer isn't left for a tool call that ended since the caller looked.

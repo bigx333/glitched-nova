@@ -155,6 +155,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			State:        protocol.PullStateOpen,
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
+			HeadSHA:      "abc",
+			URL:          fmt.Sprintf("https://github.com/org/nova/pull/%d", p.Number),
 			UpdatedAt:    now,
 		}, result)
 	case protocol.MethodPRChecks:
@@ -163,7 +165,7 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 		return decodeInto(protocol.PRCommentsResult{Comments: b.prComments}, result)
 	case protocol.MethodPRDiff:
 		return decodeInto(protocol.PRDiffResult{Files: b.prDiffFiles}, result)
-	case protocol.MethodPRCreate:
+	case protocol.MethodPRPushCreate:
 		p, _ := params.(protocol.PRCreateParams)
 		return decodeInto(protocol.PullRequest{
 			ID:           "org/nova#99",
@@ -196,7 +198,7 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			Body:        p.Body,
 			SubmittedAt: now,
 		}, result)
-	case protocol.MethodPRMerge, protocol.MethodPRMarkViewed:
+	case protocol.MethodPRMergeSeen, protocol.MethodPRMarkViewed:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodPRAction:
 		p, _ := params.(protocol.PRActionParams)
@@ -220,6 +222,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			Draft:        draft,
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
+			HeadSHA:      "abc",
+			URL:          fmt.Sprintf("https://github.com/org/nova/pull/%d", p.Number),
 			UpdatedAt:    now,
 		}, result)
 
@@ -1007,6 +1011,8 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
 			Mergeable:    "MERGEABLE",
+			HeadSHA:      "abc",
+			URL:          "https://github.com/org/nova/pull/7",
 			Labels:       []string{"ui"},
 			Reviewers:    []string{"reviewer"},
 			Additions:    320,
@@ -1598,7 +1604,15 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Squash & Merge"); err != nil {
 		t.Fatalf("click Squash & Merge: %v", err)
 	}
-	mergeCalls := bk.callsFor(protocol.MethodPRMerge)
+	if len(bk.callsFor(protocol.MethodPRMergeSeen)) != 0 || st.Modal == nil || st.Modal.Title != "Squash and merge?" {
+		t.Fatalf("it doesn't ask first: %+v", st.Modal)
+	}
+	tt.Frame()
+	if err := tt.Click("Merge"); err != nil {
+		t.Fatalf("click Merge: %v", err)
+	}
+	tt.Advance(time.Second)
+	mergeCalls := bk.callsFor(protocol.MethodPRMergeSeen)
 	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.merge with RepoPath, got %+v", mergeCalls)
 	}
@@ -1658,7 +1672,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Create PR"); err != nil {
 		t.Fatalf("click Create PR: %v", err)
 	}
-	createCalls := bk.callsFor(protocol.MethodPRCreate)
+	createCalls := bk.callsFor(protocol.MethodPRPushCreate)
 	if len(createCalls) == 0 || createCalls[0].Params.(protocol.PRCreateParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.create with RepoPath, got %+v", createCalls)
 	}

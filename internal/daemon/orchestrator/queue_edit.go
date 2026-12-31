@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -104,13 +105,22 @@ func (e *Engine) sendAfterEditLocked(ctx context.Context, threadID string) {
 	if err != nil || e.threadBusy(thread) || e.closed.Load() {
 		return
 	}
-	switch queue, _ := e.store.ListQueuedMessages(ctx, threadID); {
-	case len(queue) == 0:
-	case queue[0].EditID != "":
-		e.holdForEdit(ctx, queue[0]) // The next in turn is being edited too.
+	queue, _ := e.store.ListQueuedMessages(ctx, threadID)
+	switch next := nextQueued(queue); {
+	case next == nil:
+	case next.EditID != "":
+		e.holdForEdit(ctx, *next) // The next in turn is being edited too.
 	default:
-		e.sendQueuedLocked(ctx, thread.ProjectID, queue[0])
+		e.sendQueuedLocked(ctx, thread.ProjectID, *next)
 	}
+}
+
+// nextQueued is the message whose turn it is, also if it is being edited, or nil.
+func nextQueued(queue []protocol.QueuedMessage) *protocol.QueuedMessage {
+	if i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return !qm.Held }); i >= 0 {
+		return &queue[i]
+	}
+	return nil
 }
 
 // holdForEdit notes that a turn ended and qm would be sent now, if no edit had it.

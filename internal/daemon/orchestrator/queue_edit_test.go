@@ -332,3 +332,54 @@ func TestEditInADeletedThread(t *testing.T) {
 		}
 	}
 }
+
+// After a restart the hub holds the queue until the user sends something. An edit isn't
+// that, whether it began before the restart or after.
+func TestEditInAHeldQueue(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		for action, text := range map[string]string{save: "one!", cancel: "one"} {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			e.start()
+			id := e.queue(protocol.MessageSendParams{Text: "one"})
+			e.queue(protocol.MessageSendParams{Text: "two"})
+			e.edit(id, "a", begin, "")
+			e.ended() // The first is due now.
+			if err := e.eng.HoldQueues(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !before {
+				e.edit(id, "a", cancel, "")
+				e.edit(id, "a", begin, "")
+			}
+			e.edit(id, "a", action, "one!")
+			time.Sleep(300 * time.Millisecond)
+			e.waitFor(firstTurn)
+			e.wantQueue(text, "two")
+			if queue, err := e.st.ListQueuedMessages(t.Context(), e.thread); err != nil || !queue[0].Held || !queue[1].Held {
+				t.Fatalf("%s released the queue: %+v, %v", action, queue, err)
+			}
+			e.send(protocol.MessageSendParams{Text: "on"})
+			e.waitFor(firstTurn, "on"+plainTurn, text+plainTurn, "two"+plainTurn)
+			e.wantQueue()
+		}
+	}
+}
+
+// A new message releases the queue, but not the message that is being edited.
+func TestHeldQueueIsReleasedDuringAnEdit(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	id := e.queue(protocol.MessageSendParams{Text: "one"})
+	e.edit(id, "a", begin, "")
+	e.ended()
+	if err := e.eng.HoldQueues(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.send(protocol.MessageSendParams{Text: "on"})
+	e.ended()
+	e.waitFor(firstTurn, "on"+plainTurn)
+	e.wantQueue("one (edited)")
+	e.edit(id, "a", save, "one!")
+	e.waitFor(firstTurn, "on"+plainTurn, "one!"+plainTurn)
+	e.wantQueue()
+}

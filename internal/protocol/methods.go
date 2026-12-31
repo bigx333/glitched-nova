@@ -264,6 +264,11 @@ const (
 	MethodPRChecks     = "pr.checks"
 	MethodPRComments   = "pr.comments"
 	MethodPRCreate     = "pr.create"
+	// An older Nova takes pr.create and pr.merge too, but doesn't push first, or
+	// check what is merged. An app that promises that calls these, which it refuses.
+	MethodPRPushCreate = "pr.pushCreate"
+	MethodPRMergeSeen  = "pr.mergeSeen"
+	MethodPRDraft      = "pr.draft"
 	MethodPRComment    = "pr.comment"
 	MethodPRReview     = "pr.review"
 	MethodPRMerge      = "pr.merge"
@@ -1731,6 +1736,8 @@ type PRCommentsResult struct {
 	Comments []PullComment `json:"comments"`
 }
 
+// PRCreateParams opens a pull request. The hub first pushes HeadBranch, or the
+// branch that is checked out, if it is one of the repository at RepoPath.
 type PRCreateParams struct {
 	// Set only by the daemon after checking the worktree's origin.
 	VerifiedRepo string `json:"-"`
@@ -1763,6 +1770,9 @@ type PRReviewParams struct {
 type PRMergeParams struct {
 	RepoPath     string `json:"repoPath"`
 	Number       int    `json:"number"`
+	HeadSHA      string `json:"headSha"`          // the commit that the user saw: no other is merged
+	URL          string `json:"url,omitempty"`    // of the pull request that they saw
+	BaseBranch   string `json:"baseBranch,omitempty"` // that they saw it go into
 	Method       string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
 	Auto         bool   `json:"auto,omitempty"`

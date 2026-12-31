@@ -167,7 +167,7 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 		}
 	case "actions":
 		section("Review and merge", 0)
-		renderPullActions(st, ps, pr)
+		renderPullActions(st, s, ps, pr)
 	case "reviews":
 		section("Reviews", len(pr.Reviews))
 	case "review":
@@ -357,23 +357,7 @@ func renderPullComment(s *Shell, cm protocol.PullComment) {
 	})
 }
 
-// askFirst asks before what a tap by mistake can't take back. The desktop,
-// where a scroll presses nothing, doesn't.
-// The yes counts for the hub it was asked on: another one can have the same
-// pull request or thread.
-func askFirst(st *state.AppState, title, body, yes string, danger bool, do func()) {
-	epoch := st.HubEpoch()
-	st.Modal = &state.ModalState{Kind: "confirm", Title: title, Body: body, ConfirmLabel: yes, Danger: danger, OnConfirm: func() {
-		if st.HubEpoch() != epoch {
-			st.PushToast(state.ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
-			return
-		}
-		do()
-	}}
-	st.Touch(state.DomainModal)
-}
-
-func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest) {
+func renderPullActions(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest) {
 	id, name := pr.ID, fmt.Sprintf("#%d %s", pr.Number, pr.Title)
 	if pulls.RepoPath(st, pr) == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
 		Notice(theme.ToneWarning, pulls.RepoMissing)
@@ -390,20 +374,20 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 		switch {
 		case pulls.IsOpen(pr):
 			button("review", "Write a review", "square.and.pencil", ButtonSecondary, reviewing, func() { ps.review.Set(true) })
-			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy, func() {
-				body := name + "\n\nIts commits become one on " + pr.BaseBranch + "."
-				if failed := pulls.SummarizeChecks(pr.Checks).Failed; failed > 0 {
-					body += fmt.Sprintf(" %d of its checks failed.", failed)
-				}
-				askFirst(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
-			})
+			if why := pulls.Conflicts(pr); why != "" {
+				Notice(theme.ToneWarning, why+". It can't be merged until they are resolved.")
+				button("resolve", "Resolve Conflicts", "sparkles", ButtonPrimary, ps.StartingThread(id)(), func() {
+					ps.ResolveConflicts(st, id, func(threadID string) { s.openThread(st, threadID) })
+				})
+			}
+			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy || pulls.Conflicts(pr) != "", func() { ps.AskMerge(st, id) })
 			if pr.Draft {
 				button("ready", "Mark Ready for Review", "checkmark", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Ready) })
 			} else {
 				button("draft", "Convert to Draft", "doc.text", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Draft) })
 			}
 			button("close", "Close PR", "xmark", ButtonDanger, busy, func() {
-				askFirst(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
+				st.AskHere("Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
 			})
 		case pr.State == protocol.PullStateClosed:
 			button("reopen", "Reopen PR", "arrow.clockwise", ButtonPrimary, busy, func() { ps.Do(st, id, pulls.Reopen) })
