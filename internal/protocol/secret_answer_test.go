@@ -11,6 +11,10 @@ func TestShownHidesSecretAnswers(t *testing.T) {
 	if got := plain.Shown(res); !reflect.DeepEqual(got, res) {
 		t.Errorf("without a secret question: %+v", got)
 	}
+	secret := RuntimeRequest{Questions: []ClarifyQuestion{{ID: "a", Secret: true}}}
+	if got := secret.Shown(RuntimeRequestResolution{Decision: "rejected", Note: "x", Answers: res.Answers}); !reflect.DeepEqual(got, RuntimeRequestResolution{Decision: "dismiss"}) {
+		t.Errorf("dismissed: %+v", got)
+	}
 	for name, c := range map[string]struct {
 		questions []ClarifyQuestion
 		want      map[string][]string

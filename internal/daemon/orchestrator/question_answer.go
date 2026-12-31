@@ -81,6 +81,7 @@ func (e *Engine) hideAnswers(req protocol.RuntimeRequest, res protocol.RuntimeRe
 	for _, q := range req.Questions {
 		for _, v := range res.Answers[q.ID] {
 			if q.Secret && !slices.ContainsFunc(q.Options, func(o protocol.ClarifyOption) bool { return o.ID == v }) {
+				vals[fmt.Sprintf("hidden answer %d", len(vals)+1)] = v
 				vals[fmt.Sprintf("hidden answer %d", len(vals)+1)] = strings.TrimSpace(v)
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/protocol"
 )
 
@@ -138,9 +139,11 @@ func TestSecretAnswerToAQuestionTakenBackIsNotUsed(t *testing.T) {
 	as.mu.Lock()
 	as.requestNames[req.ID] = "taken back"
 	as.mu.Unlock()
-	got, answered, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
-	if err != nil || answered || got.Status != protocol.RequestStatusDismissed {
-		t.Errorf("answered %v, %s, %v", answered, got.Status, err)
+	for range 2 { // The hub may ask again.
+		got, answered, err := eng.AnswerRequest(ctx, "cmd", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
+		if err != nil || answered || got.Status != protocol.RequestStatusDismissed {
+			t.Errorf("answered %v, %s, %v", answered, got.Status, err)
+		}
 	}
 	if _, asked := answersIn(t, st, th.ID); len(asked) != 1 || !asked[0].Dismissed {
 		t.Errorf("the chat has %+v", asked)
@@ -158,5 +161,38 @@ func TestSecretsInTouchedPathsAreHidden(t *testing.T) {
 	ev := redactAgentEvent(provider.AgentEvent{ToolCallUpdate: &provider.ToolCallUpdateEvent{TouchedPaths: paths}}, map[string]string{"KEY": hiddenText})
 	if got := ev.ToolCallUpdate.TouchedPaths[0]; strings.Contains(got, hiddenText) || !strings.Contains(paths[0], hiddenText) {
 		t.Errorf("shown %q, the agent's own %q", got, paths[0])
+	}
+}
+
+// The agent has a secret answer before it is stored, so its turn can end first.
+func TestTurnThatEndsBeforeItsSecretAnswerIsStored(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, asksSecret())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	if !eng.deliverRequestResolution(ctx, th.ID, req.ID, secretAnswer) {
+		t.Fatal("the agent didn't get it")
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		th, _ = st.GetThread(ctx, th.ID)
+		return th.ActiveRunID == "" && !eng.HasActiveRun(th.ID)
+	}, "the turn didn't end")
+	if th.NeedsAttention || th.Status != protocol.ThreadStatusIdle {
+		t.Errorf("the thread is %s, needs attention %v", th.Status, th.NeedsAttention)
+	}
+}
+
+func TestSecretAnswerIsHiddenWithAndWithoutItsSpaces(t *testing.T) {
+	eng, _, _ := newMockEngine(t)
+	req := protocol.RuntimeRequest{ThreadID: "t", Questions: asksSecret().Requests[0].Questions}
+	eng.hideAnswers(req, protocol.RuntimeRequestResolution{Answers: map[string][]string{"pass": {" short1 "}}})
+	eng.hideAnswers(req, protocol.RuntimeRequestResolution{Answers: map[string][]string{"pass": {hiddenText + " "}}})
+	for _, said := range []string{"it is short1 !", "it is " + hiddenText + "."} {
+		if got := secrets.Redact(said, eng.redactValues("t")); strings.Contains(got, "short1") || strings.Contains(got, hiddenText) {
+			t.Errorf("shown %q", got)
+		}
 	}
 }

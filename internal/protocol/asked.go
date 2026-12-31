@@ -122,11 +122,11 @@ func (r RuntimeRequest) Shown(res RuntimeRequestResolution) RuntimeRequestResolu
 	if !r.AsksSecret() {
 		return res
 	}
-	out := RuntimeRequestResolution{Decision: "confirm"}
-	switch d := strings.ToLower(strings.TrimSpace(res.Decision)); d {
+	switch strings.ToLower(strings.TrimSpace(res.Decision)) {
 	case "dismiss", "later", "cancel", "deny", "rejected":
-		out.Decision = d
+		return RuntimeRequestResolution{Decision: "dismiss"}
 	}
+	out := RuntimeRequestResolution{Decision: "confirm"}
 	if strings.TrimSpace(res.Note) != "" {
 		out.Note = AnswerHidden
 	}

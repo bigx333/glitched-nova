@@ -2137,7 +2137,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	command, late := "request.resolve "+existing.ID, false
 	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
-		return existing, rec != nil, err // This very answer, sent again.
+		unused := existing.AsksSecret() && existing.Status == protocol.RequestStatusDismissed && !isDismissDecision(p.Resolution.Decision)
+		return existing, rec != nil && !unused, err // This very answer, sent again.
 	}
 	if existing.Status != protocol.RequestStatusPending {
 		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late || existing.AsksSecret() {
@@ -5475,7 +5476,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
-			_ = e.closeUnanswered(ctx, current)
+			if e.closeUnanswered(ctx, current) != nil {
+				continue // answered just now
+			}
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{
@@ -6345,8 +6348,10 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 
 	as.mu.Lock()
 	req := as.openRequests[requestID]
-	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
+	if !ok || !req.AsksSecret() { // A secret answer is stored after this. Until then the turn's end has to close the card.
+		delete(as.openRequests, requestID)
+	}
 	delete(as.requestNames, requestID)
 	sess := as.session
 	as.mu.Unlock()
