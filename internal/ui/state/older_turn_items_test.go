@@ -209,6 +209,25 @@ func TestLoadingEarlierMessagesContinuesOpenRun(t *testing.T) {
 	}
 }
 
+func TestUndatedToolActivityUpdatesSamePhase(t *testing.T) {
+	st := NewAppState(nil)
+	at := time.Unix(100, 0)
+	st.ActiveTurnItems["t"] = []protocol.TurnItem{{
+		ID: "x", Phase: protocol.TurnPhaseRunning, UpdatedAt: at, OutputPreview: "first",
+	}}
+	d := protocol.DeltaEvent{ThreadID: "t", Kind: protocol.DeltaToolActivity,
+		ToolActivity: &protocol.ToolActivityDelta{ItemID: "x", Phase: protocol.TurnPhaseRunning, Preview: "second"}}
+	st.applyDelta(&d)
+	if got := st.ActiveTurnItems["t"][0]; got.OutputPreview != "second" || !got.UpdatedAt.Equal(at) || got.ReceivedAt.IsZero() {
+		t.Fatalf("undated preview should update the row and keep its timestamp: %+v", got)
+	}
+	d.Timestamp, d.ToolActivity.Preview = at.Add(-time.Second), "stale"
+	st.applyDelta(&d)
+	if got := st.ActiveTurnItems["t"][0]; got.OutputPreview != "second" {
+		t.Fatalf("older dated preview overwrote the update: %+v", got)
+	}
+}
+
 func TestTurnItemVersionsUseDaemonClock(t *testing.T) {
 	const tid = "t"
 	st := NewAppState(nil)

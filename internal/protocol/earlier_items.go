@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 )
 
 // TurnItemCursor keeps the message page as well as the first ordinary
@@ -96,13 +97,20 @@ func (g *EarlierItems) Add(it TurnItem) {
 	}
 }
 
+func (it TurnItem) versionTime() time.Time {
+	if !it.UpdatedAt.IsZero() || it.borrowedCreatedAt {
+		return it.UpdatedAt
+	}
+	return it.CreatedAt
+}
+
 // CompareStepVersions orders snapshots of the same call. A finished call
 // stays finished even when timestamps are missing or clocks disagree.
 func CompareStepVersions(a, b TurnItem) int {
 	finished := func(it TurnItem) bool { return it.Phase == TurnPhaseDone || it.Phase == TurnPhaseFailed }
 	switch {
 	case finished(a) == finished(b):
-		return cmp.Or(a.UpdatedAt, a.CreatedAt).Compare(cmp.Or(b.UpdatedAt, b.CreatedAt))
+		return a.versionTime().Compare(b.versionTime())
 	case finished(a):
 		return 1
 	default:
@@ -149,11 +157,12 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 				// A live update can lack the message link and a saved
 				// completion can lack the original sort position.
 				row := &rows[i]
-				if row.MessageID == "" && it.MessageID != "" {
+				if it.MessageID != "" && (row.MessageID == "" || row.MessageID == it.MessageID) {
 					row.MessageID, row.Place = it.MessageID, cmp.Or(row.Place, it.Place)
 				}
 				if row.CreatedAt.IsZero() && !it.CreatedAt.IsZero() {
 					row.CreatedAt, row.Ordinal = it.CreatedAt, it.Ordinal
+					row.borrowedCreatedAt = true
 				}
 				continue
 			}
