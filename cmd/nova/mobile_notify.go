@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -213,6 +215,34 @@ func (n *phoneNotifier) resume() {
 	n.letGo()
 	n.push.change(func(w *pushWant) { w.visit++ })
 	n.check(false)
+}
+
+// phoneNotificationLink handles a single notification's ID (its link) or
+// the Android summary's list of links. A run and a question can belong to
+// the same thread. Threads on different hubs are always distinct.
+func phoneNotificationLink(id string) string {
+	data, group := strings.CutPrefix(id, "nova.threads:")
+	if !group {
+		return id
+	}
+	const inbox = "nova://inbox"
+	var links []string
+	if json.Unmarshal([]byte(data), &links) != nil || len(links) == 0 {
+		return inbox
+	}
+	var target string
+	for _, link := range links {
+		u, err := url.Parse(link)
+		if err != nil || u.Scheme != "nova" || u.Host != "thread" || len(u.Path) < 2 {
+			return inbox
+		}
+		next := notice.ThreadLink(strings.TrimPrefix(u.Path, "/"), u.Query().Get("hub"))
+		if target != "" && target != next {
+			return inbox
+		}
+		target = next
+	}
+	return target
 }
 
 // tell shows a notification about a thread. Its ID is the link that a tap opens,

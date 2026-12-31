@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -74,8 +75,7 @@ func main() {
 		handleURL(rawURL)
 	})
 
-	// A notification's ID is the link to its thread.
-	mygo.App.OnNotificationClick(handleURL)
+	mygo.App.OnNotificationClick(func(id string) { handleURL(phoneNotificationLink(id)) })
 	onPushOpened(handleURL)
 
 	mygo.App.WhenReady(func() {
@@ -134,6 +134,9 @@ func main() {
 				return err == nil && status == permissionflow.Granted
 			},
 			show: func(id, title, body string) error {
+				if runtime.GOOS == "android" && strings.HasPrefix(id, "nova://thread/") {
+					return mygo.Native("threadNotifications").Call(bgCtx, "show", map[string]string{"link": id, "title": title, "body": body}, nil)
+				}
 				shown[id] = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Body: body})
 				return shown[id].Show()
 			},
