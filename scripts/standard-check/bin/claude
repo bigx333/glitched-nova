@@ -190,7 +190,7 @@ def find(t):
 
 
 def fail(t):
-    t.tool("Bash", {"command": "npm run build", "description": "Build the shop"}, "Exit code 3\nsrc/app.js:4 SyntaxError: Unexpected token", 1, True)
+    t.tool("Bash", {"command": "npm run build", "description": "Build the shop"}, "Exit code 3\n" + ("a line of the build\n" * 60 if "long" in t.prompt else "") + "src/app.js:4 SyntaxError: Unexpected token", 1, True)
     t.text("The build failed.")
 
 
