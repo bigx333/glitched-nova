@@ -4567,6 +4567,18 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
 		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
+		if len(cp.Input) > 0 && len(vals) > 0 {
+			ev.Raw = nil // As for an incomplete call above.
+			r := &cp.Request
+			if hide, found := secrets.CutIn(cp.Input, vals); found {
+				// A part of a secret can be anywhere in what the adapter made of it.
+				r.Description, r.TargetPath, r.Files = "", "", nil
+				r.Reason = "The agent's request seems to end in the middle of a secret, so its details are hidden."
+				r.Title, r.ToolName, r.Command = hide(r.Title), hide(r.ToolName), hide(r.Command)
+			}
+			r.Description = secrets.RedactCut(r.Description, vals)
+			cp.Input = nil
+		}
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
