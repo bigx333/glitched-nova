@@ -4511,7 +4511,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 				slices.ContainsFunc(append([]string{cp.InputSummary}, cp.TouchedPaths...), func(s string) bool { return secrets.EndsIn(s, vals) }) {
 				cp.InputJSON, cp.InputSummary, cp.TouchedPaths = "", "", nil
 			}
-			cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
+			cp.Title = secrets.RedactPart(cp.Title, vals)
 		}
 		cp.Title = secrets.RedactCut(cp.Title, vals)
 		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
@@ -4590,7 +4590,7 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
 	if incomplete(&cp) {
-		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
+		cp.ToolName = secrets.RedactPart(cp.ToolName, vals)
 	}
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp

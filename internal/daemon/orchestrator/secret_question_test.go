@@ -264,6 +264,7 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		"all of it":    {"login", whole, "/n/x", whole},
 		"twice":        {"login", `{"command":"ls","p":"made_up_an","p":"x"}`, "/n/x", ""},
 		"other secret": {"login made_up_answ", `{"command":"ls","p":"made_up_answ"}`, "/n/made_up_answ", ""},
+		"with a mark":  {"login made_up_answ...", `{"command":"ls"}`, "/n/x", `{"command":"ls"}`},
 		"JSON in text": {"login", `"{\"command\":\"made_up_an"`, "/n/x", ""},
 	} {
 		for _, end := range []protocol.TurnItemPhase{protocol.TurnPhaseRunning, protocol.TurnPhaseDone, protocol.TurnPhaseFailed} {
@@ -280,7 +281,7 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		}
 	}
 	items, err := st.ListTurnItems(ctx, th.ID, "")
-	if err != nil || len(items) < 21 {
+	if err != nil || len(items) < 24 {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	seen := []any{items}

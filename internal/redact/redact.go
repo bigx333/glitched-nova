@@ -40,24 +40,52 @@ const minCut = 6
 // then hidden too.
 func Cut(s string, values map[string]string) string {
 	body, cut := strings.CutSuffix(s, "...")
-	if !cut || !EndsIn(body, values) {
-		return Text(s, values)
+	if at, name := cutAt(body, values); cut && name != "" {
+		return Text(body[:at], values) + "[" + name + "]..."
 	}
-	shown, kept := redact(body, values, true)
-	for _, h := range hiddenValues(values) {
-		if _, begun := find(kept, h.value); begun >= 0 {
-			return shown + "[" + h.name + "]..."
-		}
-	}
-	return shown + "..."
+	return Text(s, values)
+}
+
+// Part is Text for text that isn't complete yet, or was cut, with a mark for the
+// rest or without: the beginning of a secret at its end is hidden too.
+func Part(s string, values map[string]string) string {
+	body := strings.TrimSuffix(strings.TrimSuffix(s, "..."), "…")
+	return strings.TrimSuffix(Cut(body+"...", values), "...") + s[len(body):]
 }
 
 // EndsIn reports whether s ends within one of values, as text can that isn't
-// complete yet. Text must not have been there before: a value it replaces may
-// be a part of the one that s ends in.
+// complete yet. It needs the original: a value that Text has replaced may be a
+// part of the one that s ends in.
 func EndsIn(s string, values map[string]string) bool {
-	_, kept := redact(s, values, true)
-	return len(kept) >= minCut
+	_, name := cutAt(s, values)
+	return name != ""
+}
+
+// cutAt finds the secret that s ends in, and where to cut s so that neither a
+// part of it is left nor one of a whole secret that overlaps it. The name is
+// blank if there is none.
+func cutAt(s string, values map[string]string) (at int, name string) {
+	hidden := hiddenValues(values)
+	for ; at < len(s) && name == ""; at++ {
+		for _, h := range hidden {
+			if _, begun := find(s[at:], h.value); begun >= minCut {
+				name = h.name
+				break
+			}
+		}
+	}
+	if name == "" {
+		return len(s), ""
+	}
+	at--
+	for i := at - 1; i >= 0; i-- {
+		for _, h := range hidden {
+			if end, _ := find(s[i:], h.value); i+end > at {
+				at = i
+			}
+		}
+	}
+	return at, name
 }
 
 // JSONEndsIn is EndsIn for each text in a JSON document, also for those of which

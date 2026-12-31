@@ -2,6 +2,7 @@ package redact
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -24,13 +25,45 @@ func TestJSONEndsIn(t *testing.T) {
 	}
 }
 
-// A value that is a part of another one must not leave the beginning of that.
-func TestCutWithinOverlappingSecrets(t *testing.T) {
-	vals := map[string]string{"LONG": "frag123-ABCtailXYZ", "SHORT": "ABCtailX"}
-	if got := Cut("Run frag123-ABCtailX...", vals); got != "Run [LONG]..." {
-		t.Error(got)
+// Secrets that overlap must not leave parts of each other.
+func TestPartWithOverlappingSecrets(t *testing.T) {
+	vals := map[string]string{"LONG": "frag123-ABCtailXYZ", "SHORT": "ABCtailX", "FIRST": "first-frag123", "KEY": "abcdefghijk"}
+	for in, want := range map[string]string{
+		"Run frag123-ABCtailX":    "Run [LONG]",
+		"first-frag123-ABCt":      "[LONG]",
+		"say first-frag123 frag1": "say [FIRST] frag1",
+		"ABCtailX and frag123":    "[SHORT] and [LONG]",
+		`error \u0061b`:           `error \u0061b`, // Only two bytes of KEY.
+		`error \u0061bcdef`:       `error [KEY]`,
+		"":                        "",
+	} {
+		for _, mark := range []string{"", "...", "…"} {
+			if got := Part(in+mark, vals); got != want+mark {
+				t.Errorf("%q: %q", in+mark, got)
+			}
+		}
+		if got := Cut(in+"...", vals); got != want+"..." {
+			t.Errorf("cut %q: %q", in, got)
+		}
+		if got := EndsIn(in, vals); got != (want != Text(in, vals)) {
+			t.Errorf("%q ends in one: %v", in, got)
+		}
 	}
-	if got := Cut("Run ABCtailX and frag1...", vals); got != "Run [SHORT] and frag1..." {
-		t.Error(got)
+}
+
+// Whatever is cut wherever, no 6 bytes in a row of a secret stay.
+func TestPartLeavesNoPieceOfTheSecretItEndsIn(t *testing.T) {
+	vals := map[string]string{"A": "first-frag123", "B": "frag123-remaining-END", "C": "remaining", "D": "123-remainder"}
+	for _, text := range []string{"x first-frag123-remaining-END", "first-frag123-remainder", "a frag123-remaining-END"} {
+		for n := range len(text) + 1 {
+			got := Part(text[:n], vals)
+			for _, v := range vals {
+				for i := range len(v) - minCut + 1 {
+					if strings.Contains(got, v[i:i+minCut]) && EndsIn(text[:n], vals) {
+						t.Fatalf("%q: %q has %q", text[:n], got, v[i:i+minCut])
+					}
+				}
+			}
+		}
 	}
 }
