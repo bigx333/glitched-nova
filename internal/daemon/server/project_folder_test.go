@@ -172,7 +172,7 @@ func TestProjectFollowsItsMovedFolder(t *testing.T) {
 	for len(told) < 3 {
 		select {
 		case ev := <-events.Events():
-			if h := ev.Hint; h != nil && h.Scopes.ProjectID == f.project.ID {
+			if h := ev.Hint; h != nil && (h.Scopes.ProjectID == f.project.ID || h.Table == protocol.TableThreads) {
 				told[h.Table] = true
 			}
 		case <-time.After(10 * time.Second):
@@ -240,6 +240,61 @@ func TestProjectFolderBehindALink(t *testing.T) {
 	f.git(worktree.WorktreePath, "status")
 	if got := f.get(checkout.ID).WorktreePath; got != to {
 		t.Errorf("the checkout's thread is in %s", got)
+	}
+}
+
+// The project is a link to the folder that moved, which leads nowhere since.
+func TestProjectFolderWasALink(t *testing.T) {
+	t.Parallel()
+	f := newFolderFixture(t)
+	link := f.at("link")
+	if err := os.Symlink(f.old, link); err != nil {
+		t.Fatal(err)
+	}
+	sqlOn(t, f.srv.Store(), `UPDATE projects SET root_path = ? WHERE id = ?`, link, f.project.ID)
+	worktree, checkout := f.thread("In a worktree", "worktree"), f.thread("In the checkout", "checkout")
+	sqlOn(t, f.srv.Store(), `UPDATE threads SET worktree_path = ? WHERE id = ?`, f.old, checkout.ID)
+	to := f.move("old", "new")
+	if _, err := f.set(to); err != nil {
+		t.Fatal(err)
+	}
+	f.git(worktree.WorktreePath, "status")
+	if got := f.get(checkout.ID).WorktreePath; got != to {
+		t.Errorf("the checkout's thread is in %s", got)
+	}
+}
+
+// Threads count by where they work, not by their project.
+func TestProjectFolderAndThreadsOfOtherProjects(t *testing.T) {
+	t.Parallel()
+	f := newFolderFixture(t)
+	other := must[*protocol.Project](t, "other")(f.user.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "other", RootPath: f.newRepo("other")}))
+	in := func(project, title, path string) *protocol.Thread {
+		return must[*protocol.Thread](t, title)(f.user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{
+			ProjectID: project, Title: title, WorktreeMode: "existing_worktree", WorktreePath: path, ProviderID: "mock", ModelID: "mock-sonnet"}))
+	}
+	guest := in(other.ID, "Guest", f.thread("In a worktree", "worktree").WorktreePath)
+	sitting := in(other.ID, "Sitting", f.old)
+	away := in(f.project.ID, "Away", other.RootPath)
+	f.agent.hold = make(chan struct{})
+	f.send(away.ID)
+	f.send(guest.ID)
+	to := f.move("old", "new")
+	_, err := f.set(to)
+	f.refused(err, `"Guest"`)
+	if strings.Contains(err.Error(), "Away") {
+		t.Errorf("it names one that works elsewhere: %v", err)
+	}
+	close(f.agent.hold)
+	f.rest(guest.ID)
+	if _, err := f.set(to); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get(sitting.ID).WorktreePath; got != to {
+		t.Errorf("the other project's thread is in %s", got)
+	}
+	if got := f.get(away.ID).WorktreePath; got != other.RootPath {
+		t.Errorf("the thread elsewhere went to %s", got)
 	}
 }
 
@@ -345,7 +400,7 @@ func TestProjectFolderWaitsForNoTurn(t *testing.T) {
 	f.agent.cwds, f.agent.hold = nil, nil
 	f.agent.mu.Unlock()
 	engine := f.srv.Engine()
-	err = engine.ChangeProjectFolder(f.project.ID, func() error {
+	err = engine.ChangeFolders(func() error {
 		f.send(idle.ID)
 		time.Sleep(200 * time.Millisecond)
 		if got := f.agent.started(); len(got) != 0 {
@@ -362,8 +417,8 @@ func TestProjectFolderWaitsForNoTurn(t *testing.T) {
 		t.Errorf("the agent worked in %v", got)
 	}
 
-	done := engine.UseProjectFolder(f.project.ID)
-	if err := engine.ChangeProjectFolder(f.project.ID, func() error { return nil }); !errors.Is(err, orchestrator.ErrFolderInUse) {
+	done := engine.UseFolders()
+	if err := engine.ChangeFolders(func() error { return nil }); !errors.Is(err, orchestrator.ErrFolderInUse) {
 		t.Errorf("got %v while a worktree is made", err)
 	}
 	_, err = f.set(to)
@@ -406,7 +461,13 @@ func TestProjectFolderWithGitHubSync(t *testing.T) {
 	_, err = f.set(to)
 	f.refused(err, "else/fork")
 
-	gh.Do(func() { gh.OldNames, gh.Name = []string{"o/r"}, "o/renamed" })
+	// Another repository can have the name by now.
+	f.git(to, "remote", "set-url", "origin", "git@github.com:o/r.git")
+	gh.Do(func() { gh.RepoID++ })
+	_, err = f.set(to)
+	f.refused(err, "o/r")
+
+	gh.Do(func() { gh.RepoID--; gh.OldNames, gh.Name = []string{"o/r"}, "o/renamed" })
 	f.git(to, "remote", "set-url", "origin", "git@github.com:o/renamed.git")
 	now, err := f.set(to)
 	if err != nil || now.RootPath != to || now.GitHubIssues == nil || !now.GitHubIssues.Enabled {

@@ -1026,7 +1026,7 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			remote.HostID = targetHost
 			return remote, nil
 		}
-		defer s.engine.UseProjectFolder(p.ProjectID)()
+		defer s.engine.UseFolders()()
 		proj, err := s.store.GetProject(ctx, p.ProjectID)
 		if err != nil {
 			return nil, err
@@ -1508,7 +1508,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 
 		// Resolve worktree or scratch path without swallowing failures.
-		defer s.engine.UseProjectFolder(p.ProjectID)()
+		defer s.engine.UseFolders()()
 		var createdWT *protocol.Worktree
 		switch {
 		case p.WorktreeMode == "existing_worktree" || (p.WorktreeMode == "worktree" && p.WorktreePath != ""):
@@ -1823,7 +1823,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				titleForWT = strings.TrimSpace(*p.Title)
 			}
 
-			defer s.engine.UseProjectFolder(targetProjectID)()
+			defer s.engine.UseFolders()()
 			switch {
 			case hasExplicitPath || targetMode == "existing_worktree":
 				wtPath, verr := validateExistingWorktreeDir(explicitPath)
@@ -2153,6 +2153,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return remote, nil
 		}
+		defer s.engine.UseFolders()()
 		parent, err := s.store.GetThread(ctx, p.ParentThreadID)
 		if err != nil {
 			return nil, err
@@ -3249,7 +3250,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			p.WorktreePath = canonPath
 		}
 
-		defer s.engine.UseProjectFolder(p.ProjectID)()
+		defer s.engine.UseFolders()()
 		var (
 			createdWT   *protocol.Worktree
 			projectName string

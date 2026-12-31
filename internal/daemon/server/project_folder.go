@@ -26,6 +26,8 @@ func folderRefused(format string, args ...any) error {
 // first and can be done again, so another try repairs one that was cut off.
 func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFolderParams) (protocol.Project, error) {
 	none := protocol.Project{}
+	s.folderMoves.Lock() // Another change can take this one's place, or its folder.
+	defer s.folderMoves.Unlock()
 	proj, err := s.store.GetProject(ctx, p.ID)
 	if err != nil {
 		return none, err
@@ -44,8 +46,7 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 	} else if !fi.IsDir() {
 		return none, folderRefused("%s isn't a folder.", to)
 	}
-	freed, err := s.freeFolder(ctx, proj.ID, to)
-	if err != nil {
+	if _, err := s.freeFolder(ctx, proj.ID, to); err != nil {
 		return none, err
 	}
 	ident, err := s.git.CheckoutIdentity(ctx, to)
@@ -62,34 +63,48 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 
 	// Halfway is worse than late.
 	ctx = context.WithoutCancel(ctx)
-	err = s.engine.ChangeProjectFolder(proj.ID, func() error {
-		threads, err := s.store.ThreadsOfFolder(ctx, proj.ID)
+	err = s.engine.ChangeFolders(func() error {
+		freed, err := s.freeFolder(ctx, proj.ID, to)
 		if err != nil {
 			return err
 		}
-		threads = slices.DeleteFunc(threads, func(t protocol.Thread) bool { return t.ActiveRunID == "" && !s.engine.Working(t.ID) })
+		all, err := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID, IncludeArchived: true})
+		if err != nil {
+			return err
+		}
+		threads, err := s.store.ThreadPlaces(ctx)
+		if err != nil {
+			return err
+		}
+		inFolder := newMove(proj.RootPath, to, same)
+		threads = slices.DeleteFunc(threads, func(t protocol.Thread) bool {
+			if t.ActiveRunID == "" && !s.engine.Working(t.ID) {
+				return true
+			}
+			_, in := inFolder.find(t.WorktreePath)
+			return !in && !slices.ContainsFunc(all, func(wt protocol.Worktree) bool { return pathIn(t.WorktreePath, wt.Path) })
+		})
 		if len(threads) > 0 {
 			return folderRefused("The folder can't be changed while an agent works in the project. Stop or wait for %s.", threadNames(threads))
 		}
-		change := store.ProjectFolder{ID: proj.ID, Was: proj.RootPath, Is: to, Freed: freed}
-		inFolder := newMove(proj.RootPath, to, same)
-		change.Move = inFolder.of
+		_, err = os.Stat(proj.RootPath)
+		change := store.ProjectFolder{ID: proj.ID, Was: proj.RootPath, Is: to, Freed: freed, Move: inFolder.of, Gone: same || errors.Is(err, os.ErrNotExist)}
 		if isRepo {
-			if err := s.moveWorktrees(ctx, &change, inFolder, ident); err != nil {
+			if err := moveWorktrees(&change, all, inFolder, ident); err != nil {
 				return err
 			}
 		}
 		return s.store.SetProjectFolder(ctx, change)
 	})
 	if errors.Is(err, orchestrator.ErrFolderInUse) {
-		return none, folderRefused("Nova is just making a thread or a worktree in the project. Try again when that is done.")
+		return none, folderRefused("Nova is just making a thread or a worktree. Try again when that is done.")
 	}
 	if err != nil {
 		return none, err
 	}
 	s.search.Invalidate(proj.RootPath)
 	of := protocol.HintScopes{ProjectID: proj.ID}
-	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", of)
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{}) // of any project
 	s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintUpdate, "", of)
 	s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintUpdate, proj.ID, of)
 	return s.store.GetProject(ctx, proj.ID)
@@ -169,11 +184,7 @@ func (s *Server) sameRepository(ctx context.Context, proj protocol.Project, to s
 // moveWorktrees links Nova's worktrees of the project to the repository at its
 // new place, if the one at the old place is gone or the same. It adds to change
 // what is to be stored of them.
-func (s *Server) moveWorktrees(ctx context.Context, change *store.ProjectFolder, inFolder folderMove, ident protocol.CheckoutInfo) error {
-	all, err := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: change.ID, IncludeArchived: true})
-	if err != nil {
-		return err
-	}
+func moveWorktrees(change *store.ProjectFolder, all []protocol.Worktree, inFolder folderMove, ident protocol.CheckoutInfo) error {
 	// The project can be a folder in the repository.
 	repo := inFolder
 	repo.to = ident.Path
@@ -190,7 +201,6 @@ func (s *Server) moveWorktrees(ctx context.Context, change *store.ProjectFolder,
 		}
 	}
 	places := map[string]string{} // of worktrees by where they were
-	var moved []git.MovedWorktree
 	for _, wt := range all {
 		was := wt
 		places[wt.Path] = wt.Path
@@ -202,8 +212,12 @@ func (s *Server) moveWorktrees(ctx context.Context, change *store.ProjectFolder,
 		if to := repo.of(wt.Path); to != wt.Path {
 			wt.Path = git.RealPathOfGone(to)
 		}
+		if ok, err := git.FollowRepo(ident.CommonGitDir, was.Path, wt.Path); err != nil {
+			return err
+		} else if !ok {
+			continue // This one doesn't know it, as a new clone wouldn't.
+		}
 		places[was.Path] = wt.Path
-		moved = append(moved, git.MovedWorktree{Was: was.Path, Is: wt.Path})
 		if wt.Path != was.Path || wt.RepoPath != was.RepoPath {
 			change.Worktrees = append(change.Worktrees, wt)
 		}
@@ -214,7 +228,7 @@ func (s *Server) moveWorktrees(ctx context.Context, change *store.ProjectFolder,
 		}
 		return inFolder.of(path)
 	}
-	return git.FollowRepo(ident.CommonGitDir, moved)
+	return nil
 }
 
 // folderMove tells where the paths in a folder are after it moved.
@@ -226,30 +240,61 @@ type folderMove struct {
 
 func newMove(from, to string, same bool) folderMove {
 	m := folderMove{from: []string{filepath.Clean(from)}, to: to, same: same}
-	if real := git.RealPathOfGone(from); real != m.from[0] {
-		m.from = append(m.from, real)
+	// It can be a link to the folder that moved, and lead nowhere now.
+	for at := m.from[0]; len(m.from) < 10; {
+		if real := git.RealPathOfGone(at); !slices.Contains(m.from, real) {
+			m.from = append(m.from, real)
+		}
+		next, err := os.Readlink(at)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(next) {
+			next = filepath.Join(filepath.Dir(at), next)
+		}
+		if at = filepath.Clean(next); slices.Contains(m.from, at) {
+			break
+		}
+		m.from = append(m.from, at)
 	}
 	return m
 }
 
+// of returns where path is now, which is the path itself outside the folder.
 func (m folderMove) of(path string) string {
-	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
+	if below, ok := m.find(path); ok {
+		return filepath.Join(m.to, below)
+	}
+	return path
+}
+
+// find returns the part of path below the folder, if it is in it.
+func (m folderMove) find(path string) (below string, ok bool) {
+	path = filepath.Clean(path)
+	for at := path; ; at = filepath.Dir(at) {
 		if slices.ContainsFunc(m.from, func(from string) bool { return samePath(from, at) }) || m.same && git.SameFolder(at, m.to) {
-			below, err := filepath.Rel(at, filepath.Clean(path))
-			if err != nil {
-				return path
-			}
-			return filepath.Join(m.to, below)
+			below, err := filepath.Rel(at, path)
+			return below, err == nil
 		}
 		if at == filepath.Dir(at) {
-			return path
+			return "", false
 		}
 	}
 }
 
-// samePath compares names. On a Mac, case doesn't tell folders apart.
+func pathIn(path, folder string) bool {
+	below, err := filepath.Rel(folder, path)
+	return err == nil && filepath.IsLocal(below)
+}
+
+// samePath compares names. On a Mac, case tells folders apart on some disks
+// only, so there it takes that nothing is at b, or the same folder.
 func samePath(a, b string) bool {
-	return a == b || runtime.GOOS == "darwin" && strings.EqualFold(a, b)
+	if a == b || runtime.GOOS != "darwin" || !strings.EqualFold(a, b) {
+		return a == b
+	}
+	_, err := os.Lstat(b)
+	return errors.Is(err, os.ErrNotExist) || git.SameFolder(a, b)
 }
 
 func threadNames(threads []protocol.Thread) string {

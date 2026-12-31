@@ -18,21 +18,23 @@ type ProjectFolder struct {
 	// Worktrees are the project's that have another path or repository now.
 	Worktrees []protocol.Worktree
 	// Move returns where a path in the old folder is now, or else the path itself.
-	// Threads are asked for with the worktrees at their old paths.
 	Move func(path string) string
+	// Gone is set if nothing is at Was any more, or the same folder. Then the
+	// threads of other projects that work in it move too.
+	Gone bool
 }
 
-// ThreadsOfFolder lists the threads of a project that work in its folder or in a
-// worktree, with their ID, code, title and active run only.
-func (s *Store) ThreadsOfFolder(ctx context.Context, projectID string) ([]protocol.Thread, error) {
-	rows, err := s.readQuery(ctx, `SELECT id, code, title, active_run_id FROM threads
-		WHERE project_id = ? AND worktree_mode <> 'scratch' ORDER BY created_at`, projectID)
+// ThreadPlaces lists all threads with their ID, code, title, active run and the
+// folder that they work in, only.
+func (s *Store) ThreadPlaces(ctx context.Context) ([]protocol.Thread, error) {
+	rows, err := s.readQuery(ctx, `SELECT t.id, t.code, t.title, t.active_run_id, COALESCE(NULLIF(t.worktree_path, ''), p.root_path, '')
+		FROM threads t LEFT JOIN projects p ON p.id = t.project_id ORDER BY t.created_at`)
 	if err != nil {
 		return nil, err
 	}
 	var out []protocol.Thread
 	for _, r := range rows.Values {
-		out = append(out, protocol.Thread{ID: asString(r[0]), Code: asString(r[1]), Title: asString(r[2]), ActiveRunID: asString(r[3])})
+		out = append(out, protocol.Thread{ID: asString(r[0]), Code: asString(r[1]), Title: asString(r[2]), ActiveRunID: asString(r[3]), WorktreePath: asString(r[4])})
 	}
 	return out, nil
 }
@@ -53,11 +55,17 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		var stmts []sqlite.Statement
 		for _, id := range c.Freed {
-			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE projects SET root_path = '', updated_at = ? WHERE id = ? AND archived_at IS NOT NULL
-				AND NOT EXISTS (SELECT 1 FROM threads WHERE project_id = projects.id) AND NOT EXISTS (SELECT 1 FROM issues WHERE project_id = projects.id)`, Args: []any{now, id}})
+			rows, err := w.Query(ctx, `SELECT 1 FROM projects WHERE id = ? AND archived_at IS NOT NULL
+				AND NOT EXISTS (SELECT 1 FROM threads WHERE project_id = projects.id) AND NOT EXISTS (SELECT 1 FROM issues WHERE project_id = projects.id)`, id)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 {
+				return fmt.Errorf("%w: the project that was removed is used again", ErrConflict)
+			}
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE projects SET root_path = '', updated_at = ? WHERE id = ?`, Args: []any{now, id}})
 		}
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE projects SET root_path = ?, updated_at = ? WHERE id = ? AND root_path = ?`, Args: []any{c.Is, now, c.ID, c.Was}})
-		set := len(stmts) - 1
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE projects SET root_path = ?, updated_at = ? WHERE id = ?`, Args: []any{c.Is, now, c.ID}})
 		for _, wt := range c.Worktrees {
 			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE worktrees SET path = ?, repo_path = ?, updated_at = ? WHERE id = ?`, Args: []any{wt.Path, wt.RepoPath, now, wt.ID}})
 		}
@@ -65,7 +73,9 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 		for _, t := range []struct{ table, column string }{
 			{"threads", "worktree_path"}, {"project_repos", "local_path"}, {"mcp_servers", "cwd"}, {"skills", "source_path"},
 		} {
-			rows, err := w.Query(ctx, `SELECT DISTINCT `+t.column+` FROM `+t.table+` WHERE project_id = ? AND `+t.column+` <> ''`, c.ID)
+			where := ` WHERE (project_id = ? OR ?) AND ` + t.column + ` <> ''`
+			whose := []any{c.ID, c.Gone && t.table == "threads"}
+			rows, err := w.Query(ctx, `SELECT DISTINCT `+t.column+` FROM `+t.table+where, whose...)
 			if err != nil {
 				return err
 			}
@@ -80,8 +90,8 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 			}
 			if len(args) > 0 {
 				stmts = append(stmts, sqlite.Statement{
-					SQL:  `UPDATE ` + t.table + ` SET ` + t.column + ` = CASE ` + t.column + cases.String() + ` ELSE ` + t.column + ` END WHERE project_id = ?`,
-					Args: append(args, c.ID),
+					SQL:  `UPDATE ` + t.table + ` SET ` + t.column + ` = CASE ` + t.column + cases.String() + ` ELSE ` + t.column + ` END` + where,
+					Args: append(args, whose...),
 				})
 			}
 		}
@@ -92,10 +102,7 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 		if len(rows.Values) == 0 {
 			return fmt.Errorf("%w: the project's folder was changed meanwhile", ErrConflict)
 		}
-		results, err := w.Transaction(ctx, stmts)
-		if err == nil && results[set].Changes == 0 {
-			err = ErrConflict
-		}
+		_, err = w.Transaction(ctx, stmts)
 		return err
 	})
 }

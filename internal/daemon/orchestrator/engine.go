@@ -222,7 +222,7 @@ type Engine struct {
 	threadLocks  *KeyedLock
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
-	projectFolders projectFolders
+	folderUse folderUse
 
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
@@ -2739,11 +2739,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	if as != nil {
 		e.flushStreamedText(ctx, as, 0)
 	}
-	source, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		return protocol.Thread{}, err
-	}
-	defer e.UseProjectFolder(source.ProjectID)()
+	defer e.UseFolders()()
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -2802,6 +2798,7 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	e.preemptIdleCompaction(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
+	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
@@ -2812,11 +2809,6 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	if cp.ThreadID != thread.ID {
 		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
-	}
-
-	defer e.UseProjectFolder(thread.ProjectID)()
-	if thread, err = e.store.GetThread(ctx, p.ThreadID); err != nil {
-		return err
 	}
 
 	// Not earlier: if the rollback is refused, the session goes on and may suggest.
@@ -2915,6 +2907,7 @@ func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol
 // parent thread), registers crew membership, and optionally dispatches an
 // initial prompt turn.
 func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	defer e.UseFolders()()
 	captain, err := e.store.GetThread(ctx, captainID)
 	if err != nil {
 		return protocol.Thread{}, err

@@ -24,15 +24,21 @@ func TestFollowRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	common := filepath.Join(to, ".git")
-	all := []MovedWorktree{{a, a}, {b, b}, {f.at("gone"), f.at("gone")}}
-	if err := FollowRepo(common, all[:1]); err != nil { // cut off after one
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := FollowRepo(common, all); err != nil {
-			t.Fatal(err)
+	follow := func(common, was, is string, want bool) {
+		t.Helper()
+		if ok, err := FollowRepo(common, was, is); err != nil || ok != want {
+			t.Fatalf("%s: %v, %v", is, ok, err)
 		}
+	}
+	// A new clone knows none of them.
+	clone := f.at("src/clone")
+	f.git(to, "clone", "-q", to, clone)
+	follow(filepath.Join(clone, ".git"), a, a, false)
+	follow(common, a, a, true) // cut off after one
+	follow(common, f.at("gone"), f.at("gone"), true)
+	for range 2 {
 		for _, wt := range []string{a, b} {
+			follow(common, wt, wt, true)
 			f.git(wt, "status")
 			if place, repo, ok := readMark(wt); !ok || place != wt || repo != common {
 				t.Errorf("the mark of %s says %s, %s", wt, place, repo)
@@ -53,9 +59,9 @@ func TestFollowRepo(t *testing.T) {
 	if n := CutOffWorktrees(back); n != 0 {
 		t.Errorf("%d worktrees are said to be the user's", n)
 	}
-	if err := FollowRepo(back, append(all, MovedWorktree{Was: in, Is: filepath.Join(from, "in")})); err != nil {
-		t.Fatal(err)
-	}
+	follow(back, a, a, true)
+	follow(back, b, b, true)
+	follow(back, in, filepath.Join(from, "in"), true)
 	f.git(filepath.Join(from, "in"), "status")
 	if place, repo, _ := readMark(filepath.Join(from, "in")); place != filepath.Join(from, "in") || repo != back {
 		t.Errorf("its mark says %s, %s", place, repo)
@@ -67,9 +73,7 @@ func TestFollowRepo(t *testing.T) {
 	// A worktree of the same name that belongs to another repository.
 	other := f.initRepo("src/other")
 	f.git(other, "worktree", "add", "-q", "-b", "x", f.at("elsewhere/a"))
-	if err := FollowRepo(back, []MovedWorktree{{f.at("elsewhere/a"), f.at("elsewhere/a")}}); err != nil {
-		t.Fatal(err)
-	}
+	follow(back, f.at("elsewhere/a"), f.at("elsewhere/a"), false)
 	if got := f.git(f.at("elsewhere/a"), "rev-parse", "--path-format=absolute", "--git-common-dir"); filepath.Clean(got) != filepath.Join(other, ".git") {
 		t.Errorf("the other worktree belongs to %s", got)
 	}
