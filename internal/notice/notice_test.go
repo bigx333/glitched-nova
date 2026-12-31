@@ -1,28 +1,69 @@
 package notice
 
 import (
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
 )
 
 func TestRunEnd(t *testing.T) {
+	const user, itself = protocol.RunByUser, protocol.RunByItself
 	for _, c := range []struct {
 		status protocol.RunStatus
+		by     protocol.RunStarter
 		crew   bool
-		title  string // "" if the user isn't told
+		what   string // "" if the user isn't told
 	}{
-		{protocol.RunStatusCompleted, false, "Turn completed"},
-		{protocol.RunStatusCompleted, true, ""},
-		{protocol.RunStatusFailed, false, "Run failed"},
-		{protocol.RunStatusFailed, true, "Run failed"},
-		{protocol.RunStatusAborted, false, ""},
-		{protocol.RunStatusAborted, true, ""},
+		{protocol.RunStatusCompleted, "", false, "Finished"},
+		{protocol.RunStatusCompleted, "", true, ""},
+		{protocol.RunStatusCompleted, user, false, "Finished"},
+		{protocol.RunStatusCompleted, user, true, "Finished"},
+		{protocol.RunStatusCompleted, itself, false, ""},
+		{protocol.RunStatusCompleted, itself, true, ""},
+		{protocol.RunStatusFailed, "", false, "Failed"},
+		{protocol.RunStatusFailed, "", true, "Failed"},
+		{protocol.RunStatusFailed, itself, true, "Failed"},
+		{protocol.RunStatusAborted, "", false, ""},
+		{protocol.RunStatusAborted, "", true, ""},
+		{protocol.RunStatusInterrupted, user, false, ""},
 	} {
-		title, ok := RunEnd(c.status, c.crew)
-		if ok != (c.title != "") || ok && title != c.title {
-			t.Errorf("%s, crew %v: %q, %v", c.status, c.crew, title, ok)
+		what, ok := RunEnd(c.status, c.by, c.crew)
+		if ok != (c.what != "") || ok && what != c.what {
+			t.Errorf("%s by %q, crew %v: %q, %v", c.status, c.by, c.crew, what, ok)
 		}
+	}
+}
+
+func TestText(t *testing.T) {
+	for _, c := range [][5]string{
+		{"Deploy", Finished, "", "Deploy", "Finished"},
+		{" Deploy ", Finished, "It is up.", "Deploy", "It is up."},
+		{"", Finished, "", "Finished", ""},
+		{"", Finished, "It is up.", "Finished", "It is up."},
+	} {
+		if title, body := Text(c[0], c[1], c[2]); title != c[3] || body != c[4] {
+			t.Errorf("%q: %q, %q", c, title, body)
+		}
+	}
+}
+
+func TestLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", " \n": "",
+		"The **tests** pass, see [#12](https://x.y/12).\n\nMore.": "The tests pass, see #12.",
+		"## Result\n\nIt\nworks.":                                 "It works.",
+		"# Done":                                                  "Done",
+		"- `a.go` is new\n- b.go too":                             "a.go is new",
+		"```\ngo test\n```":                                       "go test",
+		strings.Repeat("ä", 300):                                  strings.Repeat("ä", 199) + "…",
+	} {
+		if got := Line(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if got := Error("exit\n status 1"); got != "Failed: exit status 1" || Error(" ") != "Failed" {
+		t.Errorf("an error: %q", got)
 	}
 }
 

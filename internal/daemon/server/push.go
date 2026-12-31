@@ -174,35 +174,35 @@ func (s *Server) pushOpenRequests(hostID string) {
 	})
 }
 
-// pushText returns what a notification says. If the user hides the
-// thread's title, it is the same for all threads: it goes through Google and
-// may show on a locked phone.
+// pushText returns what a notification says: the thread's title and what
+// happened, in fixed words. It goes through Google or Apple and may show on a
+// locked phone, so nothing else of the thread may be in it. If the user hides
+// the title too, it is the same for all threads.
 func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error) {
-	prefs, err := s.store.GetPreferences(ctx)
-	if err != nil {
+	th, lookup := s.threadForPush(ctx, ev)
+	what := notice.NeedsAnswer
+	if ev.RequestID != "" {
+		tell = s.stillAsks(ctx, ev)
+	} else {
+		_, noLink := s.store.CrewLink(ctx, ev.ThreadID)
+		what, tell = notice.RunEnd(ev.RunStatus, ev.StartedBy, notice.IsCrew(th, noLink == nil))
+		if ev.RunStatus == protocol.RunStatusCompleted {
+			err = lookup // A failure is told of whoever's thread it is.
+		}
+	}
+	// Last, as the user may have changed it while a machine was asked.
+	prefs, prefsErr := s.store.GetPreferences(ctx)
+	if errors.Is(lookup, store.ErrNotFound) && (!prefs.PushHideTitles || ev.RunStatus == protocol.RunStatusCompleted) {
+		return "", "", false, prefsErr // deleted
+	}
+	if err = errors.Join(err, prefsErr); err != nil {
 		return "", "", false, err
 	}
-	crew := false
-	if !prefs.PushHideTitles || ev.RunStatus == protocol.RunStatusCompleted {
-		var th protocol.Thread
-		th, err = s.threadForPush(ctx, ev)
-		if errors.Is(err, store.ErrNotFound) {
-			return "", "", false, nil // deleted
-		}
-		if !prefs.PushHideTitles {
-			body = th.Title
-		}
-		_, noLink := s.store.CrewLink(ctx, ev.ThreadID)
-		crew = notice.IsCrew(th, noLink == nil)
+	if prefs.PushHideTitles {
+		th.Title = ""
 	}
-	if ev.RequestID != "" {
-		return notice.NeedsInput, body, s.stillAsks(ctx, ev), nil
-	}
-	title, tell = notice.RunEnd(ev.RunStatus, crew)
-	if ev.RunStatus != protocol.RunStatusCompleted {
-		err = nil // It is told of whoever's thread it is.
-	}
-	return title, body, tell, err
+	title, body = notice.Text(th.Title, what, "")
+	return title, body, tell, nil
 }
 
 // stillAsks reports whether a request waits for the user, as far as the hub can

@@ -162,6 +162,12 @@ type composerState struct {
 	gone  bool        // The view is.
 	// pendingStart is where New thread was to run, until the projects are known.
 	pendingStart *protocol.ThreadCreateParams
+	// The list of commands or mentions above the composer: the key of the marked
+	// one, empty for the first, and the query whose list Escape closed.
+	offerMarked  *ui.Signal[string]
+	offersClosed *ui.Signal[string]
+	chips        MentionChips
+	recall       composerRecall
 
 	// Retained element references
 	// Editor is the draft editor's element, for its focus.
@@ -177,6 +183,10 @@ func (cs *composerState) initSignals() {
 	if cs.editorFocused == nil {
 		cs.editorFocused = ui.NewSignal(false)
 	}
+	if cs.offerMarked == nil {
+		cs.offerMarked, cs.offersClosed = ui.NewSignal(""), ui.NewSignal("")
+	}
+	cs.editor.chips, cs.markdown.chips = &cs.chips, &cs.chips
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
 		cs.codePicker.query = ui.NewSignal("")
@@ -418,6 +428,7 @@ func (m Mention) Insert(draft string) (text, threadID string) {
 // the composer's folder.
 type MentionSearch struct {
 	files     map[string][]string
+	last      string // the key of the files that came last
 	inFlight  string
 	offline   bool
 	lastReqAt time.Time
@@ -1407,56 +1418,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			}
 		})
 
-		// Inline @ mention suggestion popup above composer
-		ui.Show(func() bool {
-			_, active := MentionQuery(cs.Draft.Get())
-			return active
-		}, func() {
-			type mentionKey struct {
-				host  string
-				query string
-				root  string
-				rev   uint64
-				data  uint64
-			}
-			ui.DynamicOn(func() mentionKey {
-				var dv uint64
-				if st != nil {
-					dv = st.Track(state.DomainData, state.DomainThreads)
-				}
-				q, _ := MentionQuery(cs.Draft.Get())
-				return mentionKey{
-					query: q,
-					host:  composerWorkspaceHost(st, cs, opts.ThreadID),
-					root:  composerWorkspaceRoot(st, cs, opts.ThreadID),
-					rev:   cs.Mentions.Rev(),
-					data:  dv,
-				}
-			}, func(k mentionKey) {
-				renderMentionPopup(st, cs, opts.KeyPrefix, opts.ThreadID, k.query)
-			})
-		})
-
-		// Inline / slash command picker above composer
-		ui.Show(func() bool {
-			_, active := SlashPrefix(cs.Draft.Get())
-			return active
-		}, func() {
-			type slashKey struct {
-				prefix string
-				data   uint64
-			}
-			ui.DynamicOn(func() slashKey {
-				var dv uint64
-				if st != nil {
-					dv = st.Track(state.DomainData)
-				}
-				p, _ := SlashPrefix(cs.Draft.Get())
-				return slashKey{prefix: p, data: dv}
-			}, func(k slashKey) {
-				renderSlashPopup(st, cs, opts, k.prefix)
-			})
-		})
+		renderComposerOffers(st, cs, opts)
 
 		// Optional inline attachment path adder
 		ui.Show(cs.ShowAttachBar.Get, func() {
@@ -1674,6 +1636,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			doc := cs.editor.doc
 			editorFocus := ui.NewSignal(false)
 			onKey := func(key ui.Key, mods ui.Modifiers) bool {
+				if !doc.Composing() && (cs.editor.deleteChip(key, mods) || mods == 0 && (cs.offerKey(st, opts, key) || cs.recallKey(st, opts.ThreadID, key))) {
+					return true
+				}
 				empty := doc.Document().Text().Len() == 0
 				sug := ui.Untrack(offeredSuggestionFn)
 				if key == ui.KeyTab && mods == 0 && sug != "" && empty {
@@ -1783,6 +1748,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						LineHeight:  composerEditorLineHeight,
 						Theme:       composerEditorTheme(k.text, k.muted),
 						OnKey:       onKey,
+						// The arrows go through the messages sent past one that ends in code.
+						KeyFirst: func(key ui.Key, mods ui.Modifiers) bool {
+							return mods == 0 && !doc.Composing() && cs.recalled() && cs.recallKey(st, opts.ThreadID, key)
+						},
 						WindowKey: func(key ui.Key, mods ui.Modifiers) {
 							if st != nil && st.WindowShortcut != nil {
 								st.WindowShortcut(mods, key)
@@ -2815,6 +2784,7 @@ func (m *MentionSearch) Find(st *state.AppState, hostID, root, query string) {
 			m.files = make(map[string][]string)
 		}
 		m.files[cacheKey] = slices.Clone(res.Files)
+		m.last = cacheKey
 		m.rev.Set(ui.Untrack(m.Rev) + 1)
 	})
 }
@@ -2838,10 +2808,15 @@ func (m *MentionSearch) Candidates(st *state.AppState, threadID, newHostID, host
 
 	usedBackendFiles := false
 	if root != "" && !m.offline {
-		if files, ok := m.files[mentionCacheKey(st, hostID, root, query)]; ok {
+		files, ok := m.files[mentionCacheKey(st, hostID, root, query)]
+		waiting := !ok && strings.HasPrefix(m.last, mentionCacheKey(st, hostID, root, ""))
+		if waiting { // Those of the query before that fit, so that the list stays.
+			files, ok = m.files[m.last]
+		}
+		if ok {
 			usedBackendFiles = true
 			for _, f := range files {
-				add(f, f, "file", "doc.text", false)
+				add(f, f, "file", "doc.text", waiting)
 			}
 		}
 	}
@@ -2877,45 +2852,6 @@ func (m *MentionSearch) Candidates(st *state.AppState, threadID, newHostID, host
 		out = out[:12]
 	}
 	return out
-}
-
-func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
-	root := composerWorkspaceRoot(st, cs, threadID)
-	items := cs.Mentions.Candidates(st, threadID, cs.HostID.Peek(), composerWorkspaceHost(st, cs, threadID), root, query)
-	if len(items) == 0 {
-		return
-	}
-	p := ui.Untrack(theme.Current)
-	theme.PopoverSurface(ui.Column().Key(keyPrefix+"-mention-pop"), p).
-		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
-		Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
-				theme.Label(theme.Mono, "@"+query, p.AccentInk).Style(style.SingleLine(true))
-			}})
-			for i, item := range items {
-				cand := item
-				row := theme.ListRow(fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
-					Label("Mention " + cand.Label)
-				row.OnClick(func() {
-					d, linked := cand.Insert(cs.Draft.Peek())
-					cs.Draft.Set(d)
-					ui.Flush()
-					if linked != "" { // as when dragged from the sidebar
-						stageLinkedThread(st, cs, threadID, linked)
-						return
-					}
-					if cs.Editor.Valid() {
-						cs.editor.caretToEnd()
-						cs.Editor.Focus()
-					}
-				})
-				row.Children(func() {
-					theme.Icon(cand.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(theme.Body, cand.Label, p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					theme.NeutralChip(cand.Kind)
-				})
-			}
-		})
 }
 
 func availableSlashCommands(st *state.AppState, opts composerOptions) []SlashCommand {
@@ -3010,52 +2946,6 @@ func formatSkillPrompt(name, desc, content, extraArgs string) string {
 		return base + "\n\n" + args
 	}
 	return base
-}
-
-func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
-	all := availableSlashCommands(st, opts)
-	matches := make([]SlashCommand, 0, len(all))
-	for _, cmd := range all {
-		if strings.HasPrefix(cmd.Command, prefix) {
-			matches = append(matches, cmd)
-		}
-	}
-	if len(matches) == 0 {
-		return
-	}
-	p := ui.Untrack(theme.Current)
-	theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-slash-pop"), p).
-		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
-		Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{Title: "Slash commands"})
-			for _, cmd := range matches {
-				sc := cmd
-				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
-					Label(sc.Command + " " + sc.Label)
-				row.OnClick(func() {
-					if text := sc.Prompt(""); text != "" {
-						cs.Draft.Set(text)
-						ui.Flush()
-						if cs.Editor.Valid() {
-							cs.editor.caretToEnd()
-							cs.Editor.Focus()
-						}
-						return
-					}
-					if !PlanWaits(st, opts.ThreadID, sc.Command) && runBuiltinSlashCommand(sc.Command, st, cs, opts) {
-						cs.resetDraft("")
-					}
-				})
-				row.Children(func() {
-					theme.Icon(sc.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(theme.Mono, sc.Command, p.Text).Style(style.SingleLine(true), style.NoShrink(true))
-					theme.Label(theme.Small, sc.Description, p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if sc.IsSkill {
-						theme.TonalChip(theme.ToneAccent, "skill")
-					}
-				})
-			}
-		})
 }
 
 // slashCommandFields splits a "/cmd args" draft into its lower-cased command

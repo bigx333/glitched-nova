@@ -233,6 +233,17 @@ func newTerminalOpener(backend *clientBackend) panes.TerminalOpener {
 	}
 }
 
+// onOtherHub reports whether a notification's link is of a hub that isn't in
+// use now.
+func onOtherHub(link string, st *state.AppState) bool {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return false
+	}
+	hub := u.Query().Get("hub")
+	return hub != "" && st.ActiveHub.ID != "" && hub != st.ActiveHub.ID
+}
+
 // parseNovaURL parses nova:// and glitched-nova:// deep-link URLs into a navigation Route.
 func parseNovaURL(rawURL string) (state.Route, bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -407,6 +418,10 @@ func runGUI(args []string) error {
 				return
 			}
 			if route.Kind == state.RouteThread && route.ID != "" {
+				if onOtherHub(raw, st) {
+					st.PushToast(state.ToastInfo, "This thread is on another hub", "Switch to that hub to open it.")
+					return
+				}
 				st.OpenOrFocusThread(route.ID)
 			} else {
 				st.Navigate(route)
@@ -424,6 +439,8 @@ func runGUI(args []string) error {
 	mygo.App.OnOpenURL(func(rawURL string) {
 		routeURL(rawURL)
 	})
+
+	mygo.App.OnNotificationClick(routeURL) // Its ID is the link to its thread.
 
 	mygo.App.OnSecondInstance(func(secondArgs []string, _ string) {
 		for _, a := range secondArgs {
@@ -689,8 +706,8 @@ func runGUI(args []string) error {
 		}
 
 		// Native macOS desktop notifications for run completion & attention requests.
-		backend.SetNotifyFunc(func(title, subtitle, body, group string) {
-			shell.SendNotification(title, subtitle, body, group)
+		backend.SetNotifyFunc(func(id, title, body, group string) {
+			shell.SendNotification(id, title, body, group)
 		})
 
 		showMainWindow := func() {

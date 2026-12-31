@@ -362,7 +362,7 @@ func TestMessageMeetsTheTurnAfterBackgroundWork(t *testing.T) {
 	c.awaitTurnEnd(first)
 	c.awaitStatus(protocol.ThreadStatusBackground)
 	// As SendMessage commits it.
-	second, err := c.eng.createFollowUpRun(ctx, c.eng.session(c.id))
+	second, err := c.eng.createFollowUpRun(ctx, c.eng.session(c.id), protocol.RunByUser)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,12 +14,13 @@ import (
 // Markdown a user types. The raw characters stay visible and editable; they
 // are only colored and bolded.
 type composerMarkdownPalette struct {
-	Marker   style.Color // syntax characters: #, **, `, ```, [](), >
-	Emphasis style.Color // *italic* text, which can't be drawn italic
-	Code     style.Color // inline code and fenced blocks
-	Link     style.Color // link text and bare URLs
-	LinkURL  style.Color // the (url) part of [text](url)
-	List     style.Color // list markers and task boxes
+	Marker   style.Color      // syntax characters: #, **, `, ```, [](), >
+	Emphasis style.Color      // *italic* text, which can't be drawn italic
+	Code     style.Color      // inline code and fenced blocks
+	Link     style.Color      // link text and bare URLs
+	LinkURL  style.Color      // the (url) part of [text](url)
+	List     style.Color      // list markers and task boxes
+	Chip     theme.ToneColors // a mention's chip
 }
 
 const composerMarkdownBold style.Weight = 700
@@ -32,6 +33,7 @@ func composerMarkdownPaletteFor(p theme.Palette) composerMarkdownPalette {
 		Link:     p.AccentInk,
 		LinkURL:  p.TextMuted,
 		List:     p.AccentInk,
+		Chip:     p.Tone(theme.ToneAccent),
 	}
 }
 
@@ -559,14 +561,23 @@ type composerMarkdownCache struct {
 	pal    composerMarkdownPalette
 	ranges []ui.TextRange
 	valid  bool
+	chips  *MentionChips
+	// chipsRev is that of chips as last looked at.
+	chipsRev int
 	// gen counts the scans, as the editor's SpansVersion.
 	gen int
 }
 
 func (m *composerMarkdownCache) rangesFor(text string, pal composerMarkdownPalette) []ui.TextRange {
-	if !m.valid || m.text != text || m.pal != pal {
+	if !m.valid || m.text != text || m.pal != pal || m.chips != nil && m.chips.rev != m.chipsRev {
 		m.text, m.pal, m.valid = text, pal, true
 		m.ranges = composerMarkdownRanges(text, pal)
+		if m.chips != nil {
+			m.chipsRev = m.chips.rev
+			for _, r := range m.chips.Ranges(text) {
+				m.ranges = append(m.ranges, ui.TextRange{Start: r[0], End: r[1], Color: pal.Chip.Ink, Weight: 400, Background: pal.Chip.Soft})
+			}
+		}
 		m.gen++
 	}
 	return m.ranges
