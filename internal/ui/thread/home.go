@@ -70,14 +70,15 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		Branch:          ui.NewSignal(snap.Branch),
 	}
 	cs.initSignals()
-	left, ok := "", false
+	var start *protocol.ThreadCreateParams
 	if preHost == "" && projID == "" {
-		left, ok = st.LeftNewThread()
+		start = st.NewThreadStart()
+		st.TakeAddedProject()
 	}
-	if ok {
-		cs.resume(cs.takeDraft(st, state.NewThreadChat(left)), left)
+	if start != nil {
+		cs.resume(cs.takeDraft(st, state.NewThreadChat(start.ProjectID)), start)
 	} else if d := cs.takeDraft(st, state.NewThreadChat(snap.ProjectID)); d.Start != nil && (preHost == "" || st.NormalizeLaunchHostID(d.Start.HostID) == snap.HostID) {
-		cs.resume(d, snap.ProjectID)
+		cs.resume(d, nil)
 	}
 	draft, anns := quotesIntoDraft(withPrompt(hydrated, cs.Draft.Peek()), quotes)
 	cs.Draft, cs.mountAnnotations = ui.NewSignal(draft), anns
@@ -122,13 +123,12 @@ func HomeView(st *state.AppState) ui.Element {
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
-	if cs.Draft.Peek() != "" {
-		c.Post(func() {
-			if cs.Editor.Valid() {
-				cs.Editor.Focus()
-			}
-		})
+	takeKeyboard := func() {
+		if cs.Editor.Valid() && st.ConsumeComposerFocus("") {
+			cs.Editor.Focus()
+		}
 	}
+	c.Post(takeKeyboard)
 	// Trigger remote host provider load once after mount if needed.
 	if hid := cs.HostID.Peek(); hid != "" {
 		c.Post(func() { ensureHostProvidersLoaded(st, cs, hid) })
@@ -143,7 +143,7 @@ func HomeView(st *state.AppState) ui.Element {
 	}
 	ui.Watch(func() homeSyncKey {
 		return homeSyncKey{
-			ver:    st.Track(state.DomainNav, state.DomainData, state.DomainThreads),
+			ver:    st.Track(state.DomainNav, state.DomainData, state.DomainThreads, state.DomainModal, state.DomainPalette),
 			hostID: cs.HostID.Get(),
 			projID: cs.ProjectID.Get(),
 			skip:   cs.SkipProjectSetup.Get(),
@@ -157,7 +157,7 @@ func HomeView(st *state.AppState) ui.Element {
 			left, _ := st.LeftNewThread()
 			d := st.Draft(state.NewThreadChat(left))
 			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
-			cs.resume(d, left)
+			cs.resume(d, &protocol.ThreadCreateParams{ProjectID: left})
 			cs.loadDraft(d)
 		}
 		cs.takeArrived(st) // before the draft goes to another project
@@ -170,6 +170,9 @@ func HomeView(st *state.AppState) ui.Element {
 		if _, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok && hydrated != "" && cs.place.chat != state.NewThreadChat(projID) {
 			cs.goToProject(st, projID)
 			cs.pendingStart, how = nil, draftStays
+		}
+		if added := st.TakeAddedProject(); added != "" {
+			cs.goToProject(st, added)
 		}
 		if cs.SkipProjectSetup.Peek() {
 			cs.pendingStart = nil // Work without a project was chosen meanwhile.
@@ -192,7 +195,11 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.UserPickedBranch = false
 		}
 		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup.Peek() {
-			cs.ProjectID.Set(hostProjects[0].ID)
+			next := hostProjects[0].ID
+			if start := st.NewThreadStart(); start != nil && slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == start.ProjectID }) {
+				next = start.ProjectID
+			}
+			cs.ProjectID.Set(next)
 			cs.UserPickedBranch = false
 			how = draftJoins
 		}
@@ -211,6 +218,7 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.editor.caretToEnd()
 			cs.Editor.Focus()
 		}
+		takeKeyboard()
 	})
 	cs.keepDraft(c, st)
 

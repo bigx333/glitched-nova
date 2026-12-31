@@ -233,7 +233,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 	c.Post(applyRequestedComposerFocus)
 	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainNav) + st.TrackThreadMessages(threadID)
+		return st.Track(state.DomainData, state.DomainNav, state.DomainModal, state.DomainPalette) + st.TrackThreadMessages(threadID)
 	}, func(_, _ uint64) {
 		if applyChatQuotes(st, cs, threadID) && cs.Editor.Valid() {
 			ui.Flush()
@@ -1212,7 +1212,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 					}
 					theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
 						OnClick(func() {
-							st.DismissPendingLaunch(pendingID)
+							st.DismissLaunchToDraft(pendingID)
 						})
 				})
 			}

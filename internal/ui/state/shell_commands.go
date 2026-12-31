@@ -92,20 +92,16 @@ func (s *AppState) StageShellCommand(threadID, rawCommand string) (string, bool)
 func (s *AppState) FocusShell(threadID string) string {
 	tabID := s.EnsureShellTab(threadID)
 	if tabID != "" {
-		s.shellWantsFocus = shellCommandKey{threadID: threadID, tabID: tabID}
+		s.ByKeyboard(func() { s.askKeyboard(keyboardPlace{threadID, tabID}) })
 		s.Touch(DomainTiles)
 	}
 	return tabID
 }
 
-// TakeShellFocus reports whether FocusShell asked for this tab's terminal to
-// have the keyboard, once.
+// TakeShellFocus reports whether this tab's terminal is to have the keyboard
+// now, once.
 func (s *AppState) TakeShellFocus(threadID, tabID string) bool {
-	if tabID == "" || s.shellWantsFocus != (shellCommandKey{threadID: threadID, tabID: tabID}) {
-		return false
-	}
-	s.shellWantsFocus = shellCommandKey{}
-	return true
+	return tabID != "" && s.takeKeyboard(keyboardPlace{threadID, tabID})
 }
 
 // TakeShellCommand atomically removes and returns the pending staged shell
