@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -163,7 +164,7 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 					Button("mobile-archived-delete-"+threadID, ButtonSpec{Variant: ButtonGhost, Tone: theme.ToneDanger, Compact: true, Icon: "trash", AccessLabel: chat.Delete}).OnClick(func() {
 						mygo.Haptics.Selection()
 						th, _ := st.KnownThread(threadID)
-						chat.ConfirmDelete(st, th, func() { deleteMobileThread(st, s, th, threadID) })
+						chat.ConfirmDelete(st, th, func(how protocol.ThreadDeleteParams) { deleteMobileThread(st, s, th, threadID, how) })
 					})
 				})
 		})

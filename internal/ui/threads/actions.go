@@ -57,15 +57,13 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 					st.ForgetThread(id)
 					st.Touch(state.DomainThreads)
 				}
-			} else if ask := protocol.SandboxDeletesToConfirm(err); tc.ask != nil && len(ask) > 0 {
+			} else if ask, work := protocol.SandboxDeletesToConfirm(err), protocol.WorkLossesToConfirm(err); tc.ask != nil && len(ask)+len(work) > 0 {
 				refused = append(refused, id)
 				for _, p := range ask {
 					if !slices.ContainsFunc(sandboxes, func(have protocol.SandboxDeletePreview) bool { return have.HostID == p.HostID }) {
 						sandboxes = append(sandboxes, p)
 					}
 				}
-			} else if work := protocol.WorkLossesToConfirm(err); tc.ask != nil && len(work) > 0 {
-				refused = append(refused, id)
 				losses = append(losses, work...)
 			} else {
 				lastErr = err
@@ -233,19 +231,11 @@ func MoveToFolder(st *state.AppState, ids []string, f protocol.Folder) {
 // runs once the user has said yes.
 func ConfirmDelete(st *state.AppState, ids []string, onConfirm func()) {
 	toDelete := slices.Clone(ids)
-	st.Modal = &state.ModalState{
-		Kind:         "confirm",
-		Title:        fmt.Sprintf("Delete %d thread(s)?", len(toDelete)),
-		Body:         "This deletes the selected threads permanently.",
-		ConfirmLabel: "Delete",
-		Danger:       true,
-		OnConfirm: func() {
-			onConfirm()
-			// They go once the hub has deleted them.
-			deleteThreads(st, toDelete, protocol.ThreadDeleteParams{})
-		},
-	}
-	st.Touch(state.DomainModal)
+	st.ConfirmDeleteThreads(st.RunAsync, toDelete, fmt.Sprintf("Delete %d thread(s)?", len(toDelete)), "This deletes the selected threads permanently.", func(how protocol.ThreadDeleteParams) {
+		onConfirm()
+		// They go once the hub has deleted them.
+		deleteThreads(st, toDelete, how)
+	})
 }
 
 // deleteThreads deletes threads, asking about the sandboxes and the work that
@@ -267,16 +257,8 @@ func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeletePa
 			if len(refused) > 1 {
 				what = "these threads"
 			}
-			again := func(how protocol.ThreadDeleteParams) { deleteThreads(st, refused, how) }
-			if len(sandboxes) == 0 {
-				st.ConfirmWorkLoss(what, losses, how, again)
-				return
-			}
-			// The hub asks about the work after this.
-			st.ConfirmSandboxDeletes(what, sandboxes, func(yes protocol.ThreadDeleteParams) {
-				yes.LoseWork = how.LoseWork
-				again(yes)
-			})
+			// More goes than the user was asked about.
+			st.ConfirmLosses("", "", what, sandboxes, losses, how, func(how protocol.ThreadDeleteParams) { deleteThreads(st, refused, how) })
 		},
 	}.run(st, ids)
 }

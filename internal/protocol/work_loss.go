@@ -1,11 +1,16 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
+
+// WorkLossNames is how many files and commits of a kind a WorkLoss names.
+const WorkLossNames = 200
 
 // WorkLoss is what goes with a worktree's folder when it is deleted.
 type WorkLoss struct {
@@ -16,7 +21,7 @@ type WorkLoss struct {
 	Path   string `json:"path"`
 	Branch string `json:"branch,omitempty"`
 
-	// The lists have the first few, and the counts are of all.
+	// The lists have the first WorkLossNames, and the counts are of all.
 	Changed      []string `json:"changed,omitempty"` // not committed
 	ChangedCount int      `json:"changedCount,omitempty"`
 	Ignored      []string `json:"ignored,omitempty"`
@@ -95,8 +100,16 @@ func someOf(names []string, n int, one string) string {
 	if n == 1 {
 		word = one
 	}
+	more := n - len(names)
+	if len(names) > 5 { // One under the other, or nobody could read them.
+		list := "\n– " + strings.Join(names, "\n– ")
+		if more > 0 {
+			list += fmt.Sprintf("\n– and %d more", more)
+		}
+		return fmt.Sprintf("%d %s:%s", n, word, list)
+	}
 	list := strings.Join(names, ", ")
-	if more := n - len(names); more > 0 {
+	if more > 0 {
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return fmt.Sprintf("%d %s (%s)", n, word, list)
@@ -115,7 +128,12 @@ func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 	if n := len(losses) - 6; n > 0 {
 		more = fmt.Sprintf(" The same goes for %d more folders.", n)
 	}
-	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(losses[:min(6, len(losses))]), "\n", " ")+more+
+	few := slices.Clone(losses[:min(6, len(losses))])
+	for i := range few { // A text for people and agents, not the question.
+		l := &few[i]
+		l.Changed, l.Ignored, l.Commits = l.Changed[:min(5, len(l.Changed))], l.Ignored[:min(5, len(l.Ignored))], l.Commits[:min(5, len(l.Commits))]
+	}
+	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(few), "\n", " ")+more+
 		" Confirm it in an up-to-date Nova app, or name each id in loseWork.", false)
 	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
 	return e
@@ -141,4 +159,27 @@ func WorkLossesToConfirm(err error) []WorkLoss {
 		return nil
 	}
 	return d.ConfirmWorkLoss
+}
+
+// Counted is "1 file" or "3 files".
+func Counted(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
+}
+
+// JoinNeedsConfirm makes one refusal of two, so that the user is asked once.
+// Either can be nil. One that nobody can confirm stands alone.
+func JoinNeedsConfirm(sandboxes, work error) error {
+	var a, b *RPCError
+	if !errors.As(sandboxes, &a) || !errors.As(work, &b) || len(a.Details) == 0 {
+		return cmp.Or(sandboxes, work)
+	}
+	e := NewRPCError(ErrCodeConflict, a.Message+" "+b.Message, false)
+	e.Details, _ = json.Marshal(struct {
+		SandboxDeleteNeedsConfirm
+		WorkLossNeedsConfirm
+	}{SandboxDeleteNeedsConfirm{SandboxDeletesToConfirm(a)}, WorkLossNeedsConfirm{WorkLossesToConfirm(b)}})
+	return e
 }

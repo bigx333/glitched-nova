@@ -847,7 +847,7 @@ func renderMobileErrorBanner(
 							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
-								deleteMobileThread(st, s, th, threadID)
+								deleteMobileThread(st, s, th, threadID, protocol.ThreadDeleteParams{})
 							})
 					})
 				})
@@ -887,7 +887,7 @@ func listTab(captain bool) int {
 	return TabInbox
 }
 
-func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
+func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string, how protocol.ThreadDeleteParams) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -915,7 +915,8 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
 		runBackendWithTimeout(st, timeout, work, done)
 	}
-	st.DeleteThread(run, threadID, func(err error) {
+	how.ID = threadID
+	st.DeleteThreadAsAgreed(run, how, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return

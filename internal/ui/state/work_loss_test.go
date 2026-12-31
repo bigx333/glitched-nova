@@ -19,6 +19,7 @@ type lossyHub struct {
 	worktrees []protocol.WorktreeDeleteParams
 	preview   protocol.WorkLoss
 	noPreview error
+	goes      protocol.ThreadDeletePreviewResult
 }
 
 func (b *lossyHub) refuse() error {
@@ -37,6 +38,9 @@ func (b *lossyHub) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams
 
 func (b *lossyHub) Call(_ context.Context, method string, params, result any) error {
 	switch method {
+	case protocol.MethodThreadDeletePreview:
+		*result.(*protocol.ThreadDeletePreviewResult) = b.goes
+		return b.noPreview
 	case protocol.MethodWorktreeDeletePreview:
 		*result.(*protocol.WorkLoss) = b.preview
 		return b.noPreview
@@ -78,6 +82,42 @@ func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
 	want := protocol.ThreadDeleteParams{ID: "t", DeleteSandbox: true, LoseWork: []string{"one", "one", "other"}}
 	if done != 1 || st.Modal != nil || len(be.threads) != 4 || !reflect.DeepEqual(be.threads[3], want) {
 		t.Errorf("done %d, calls %+v", done, be.threads)
+	}
+}
+
+// One question has the chat, the sandbox and the work, and one yes is enough.
+func TestDeletingACaptainAsksOnce(t *testing.T) {
+	box := protocol.SandboxDeletePreview{SandboxID: "sb", Name: "blue-box", Copy: protocol.SandboxCopyCurrent}
+	for name, c := range map[string]struct {
+		hub  lossyHub
+		says []string
+		how  protocol.ThreadDeleteParams
+	}{
+		"nothing else": {says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
+		"all": {hub: lossyHub{goes: protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{box}, Losses: []protocol.WorkLoss{oneLoss, otherLoss}}},
+			says: []string{"Its messages are deleted too.", "sandbox", "/w/one", "/w/other"},
+			how:  protocol.ThreadDeleteParams{ID: "cap", DeleteSandbox: true, OnlySandboxes: []string{"sb"}, LoseWork: []string{"one", "other"}}},
+		"an older hub": {hub: lossyHub{noPreview: errors.New("unknown")}, says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := &c.hub
+			st := NewAppState(be)
+			st.Captains = []protocol.Thread{{ID: "cap", Title: "Cap", Kind: protocol.ThreadKindCaptain}}
+			gone := false
+			st.ConfirmDeleteCaptain(runNow, "cap", "Cap", func() { gone = true })
+			if len(be.threads) != 0 {
+				t.Fatal("deleted before the question")
+			}
+			asked := confirm(t, st)
+			for _, part := range append(c.says, `Delete "Cap"?`) {
+				if !strings.Contains(asked, part) {
+					t.Errorf("%q doesn't say %q", asked, part)
+				}
+			}
+			if !gone || st.Modal != nil || len(be.threads) != 1 || !reflect.DeepEqual(be.threads[0], c.how) {
+				t.Errorf("gone %v, asks %+v, calls %+v", gone, st.Modal, be.threads)
+			}
+		})
 	}
 }
 

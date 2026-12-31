@@ -45,6 +45,20 @@ type lossHub struct {
 	state.BaseBackend
 	losses map[string]protocol.WorkLoss
 	gone   []string
+	looks  bool // answers the preview, as a hub of today does
+}
+
+func (h *lossHub) Call(_ context.Context, method string, params, result any) error {
+	if method != protocol.MethodThreadDeletePreview || !h.looks {
+		return errNo
+	}
+	for _, id := range params.(protocol.ThreadDeletePreviewParams).IDs {
+		if l, ok := h.losses[id]; ok {
+			res := result.(*protocol.ThreadDeletePreviewResult)
+			res.Losses = append(res.Losses, l)
+		}
+	}
+	return nil
 }
 
 func (h *lossHub) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
@@ -74,5 +88,22 @@ func TestDeletingThreadsAsksOnceAboutTheirWork(t *testing.T) {
 	st.Modal.OnConfirm()
 	if len(hub.gone) != 3 || len(st.Threads) != 0 {
 		t.Errorf("deleted %q", hub.gone)
+	}
+}
+
+// The first question already has all of it, and nothing goes before the yes.
+func TestDeletingThreadsAsksOnceAboutAllOfThem(t *testing.T) {
+	hub := &lossHub{looks: true, losses: map[string]protocol.WorkLoss{"b": {ID: "1", Path: "/w/b", Changed: []string{"b.go"}, ChangedCount: 1}}}
+	st := state.NewAppState(hub)
+	st.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}}
+	ConfirmDelete(st, []string{"a", "b"}, func() {})
+	asked := st.Modal
+	if asked == nil || !strings.Contains(asked.Title, "Delete 2 thread(s)?") || !strings.Contains(asked.Body, "b.go") || len(hub.gone) != 0 {
+		t.Fatalf("deleted %q, asks %+v", hub.gone, asked)
+	}
+	st.Modal = nil
+	asked.OnConfirm()
+	if len(hub.gone) != 2 || st.Modal != nil {
+		t.Errorf("deleted %q, asks %+v", hub.gone, st.Modal)
 	}
 }

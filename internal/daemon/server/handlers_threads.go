@@ -1981,8 +1981,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		losses, err := s.workLosses(ctx, p.IDs...)
-		return protocol.ThreadDeletePreviewResult{Losses: losses}, err
+		return s.deletionPreview(ctx, p.IDs)
 
 	case protocol.MethodThreadDelete:
 		p, err := decodeParams[protocol.ThreadDeleteParams](req.Params)
@@ -3051,14 +3050,15 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
-	if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+	sandboxes, err := s.subagentSandboxes(ctx, p.ID)
+	if err != nil {
 		return err
 	}
 	losses, err := s.workLosses(ctx, p.ID)
 	if err != nil {
 		return err
 	}
-	if err := errUnlessAgreed(p, losses); err != nil {
+	if err := protocol.JoinNeedsConfirm(errUnlessConfirmed(p, sandboxes...), errUnlessAgreed(p, losses)); err != nil {
 		return err
 	}
 	s.untrackNewbornCaptain(p.ID)

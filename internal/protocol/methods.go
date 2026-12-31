@@ -489,6 +489,8 @@ type ThreadDeleteParams struct {
 	ID              string   `json:"id"`
 	DeleteSandbox   bool     `json:"deleteSandbox,omitempty"`
 	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
+	// OnlySandboxes, if set, has the IDs of the sandboxes that DeleteSandbox is for.
+	OnlySandboxes []string `json:"onlySandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 	// LoseWork has the IDs of the losses (WorkLoss) in subagents' worktrees that
@@ -496,14 +498,15 @@ type ThreadDeleteParams struct {
 	LoseWork []string `json:"loseWork,omitempty"`
 }
 
-// ThreadDeletePreviewParams asks what work on this machine would go with threads
-// and their subagents.
+// ThreadDeletePreviewParams asks what would go with threads if all of them were
+// deleted. ThreadDeleteParams says how to agree to it.
 type ThreadDeletePreviewParams struct {
 	IDs []string `json:"ids"`
 }
 
 type ThreadDeletePreviewResult struct {
-	Losses []WorkLoss `json:"losses,omitempty"`
+	Losses    []WorkLoss             `json:"losses,omitempty"`
+	Sandboxes []SandboxDeletePreview `json:"sandboxes,omitempty"`
 }
 
 // IDParams addresses a single resource by ID.

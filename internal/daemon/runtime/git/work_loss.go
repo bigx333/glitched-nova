@@ -54,7 +54,13 @@ func (m *WorktreeManager) WorkLoss(ctx context.Context, repoPath, worktreePath s
 		sum := sha256.Sum256(raw)
 		loss.ID = hex.EncodeToString(sum[:16])
 	}
-	const most = 5
+	for i, name := range loss.Changed {
+		loss.Changed[i] = withCount(name, inside)
+	}
+	for i, name := range loss.Ignored {
+		loss.Ignored[i] = withCount(name, inside)
+	}
+	const most = protocol.WorkLossNames
 	for _, c := range commits[:min(most, len(commits))] {
 		_, title, _ := strings.Cut(c, " ")
 		loss.Commits = append(loss.Commits, "“"+title+"”")
@@ -77,10 +83,10 @@ func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, 
 
 	// The user's settings can hide files from git status.
 	env, done, err := m.seeAllEdits(ctx, at)
+	defer done()
 	if err != nil {
 		return nil, err
 	}
-	defer done()
 	out, _, err := m.runner.Run(ctx, at, PriorityInteractive, env, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 	if err != nil {
 		return nil, err
@@ -95,6 +101,8 @@ func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, 
 			i++ // the old name
 		}
 		switch {
+		case state != "??" && state != "!!": // Also of a file that Nova would leave out below.
+			loss.Changed = append(loss.Changed, name)
 		case name == riftMarkerFile || name == archiveMarkerFile || name == ".nova/artifacts/.gitignore":
 		case strings.HasPrefix(name, driveFolder): // see below
 		case strings.HasSuffix(name, "/") && strings.HasPrefix(driveFolder, name):
@@ -110,10 +118,12 @@ func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, 
 
 	loss.Ignored = append(loss.Ignored, UnsyncedDrive(at)...)
 
-	if _, err := m.runner.RunText(ctx, at, PriorityInteractive, nil, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-		return nil, ctx.Err() // no commit yet
+	args := []string{"log", "--format=%H %s"}
+	if _, err := m.runner.RunText(ctx, at, PriorityInteractive, nil, "rev-parse", "--verify", "--quiet", "HEAD"); err == nil {
+		args = append(args, "HEAD")
+	} else if ctx.Err() != nil || !loss.Rift {
+		return nil, ctx.Err() // No commit yet. A Rift copy can have some on other branches.
 	}
-	args := []string{"log", "--format=%H %s", "HEAD"}
 	stdin := ""
 	if loss.Rift {
 		// All that this repository has and the project's doesn't.
@@ -183,6 +193,20 @@ func (m *WorktreeManager) seeAllEdits(ctx context.Context, at string) (env map[s
 	return env, done, nil
 }
 
+// withCount is a folder's name with how many of files are in it, or name.
+func withCount(name string, files []string) string {
+	if !strings.HasSuffix(name, "/") {
+		return name
+	}
+	n := 0
+	for _, f := range files {
+		if strings.HasPrefix(f, name) {
+			n++
+		}
+	}
+	return name + " (" + protocol.Counted(n, "file") + ")"
+}
+
 // filesBelow lists the files in those of names that are folders. Git names such
 // a folder once, whatever comes to be in it.
 func filesBelow(ctx context.Context, at string, names []string) []string {
@@ -218,7 +242,7 @@ func UnsyncedDrive(at string) []string {
 	var files []string
 	threads, _ := os.ReadDir(filepath.Join(at, driveFolder))
 	for _, t := range threads {
-		if t.Name() == ".gitignore" {
+		if t.Name() == ".gitignore" { // Nova's own. The Drive takes none that a user makes further down.
 			continue
 		}
 		top := filepath.Join(at, driveFolder, t.Name())
@@ -234,7 +258,7 @@ func UnsyncedDrive(at string) []string {
 			}
 			rel, _ := filepath.Rel(top, p)
 			rel = filepath.ToSlash(rel)
-			if rel == DriveStateFile || d != nil && (d.Name() == ".gitignore" || d.Name() == ".DS_Store") {
+			if rel == DriveStateFile || filepath.Base(p) == ".DS_Store" {
 				return nil
 			}
 			// The Drive takes no file above 10 MB.

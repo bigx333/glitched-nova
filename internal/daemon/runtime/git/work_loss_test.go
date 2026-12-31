@@ -67,6 +67,16 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			r.put(".nova/drive/thr_1/user/new.md", "x")
 			r.put(".nova/drive/thr_1/.state.json", `{"user/notes.md":{"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}}`)
 		}, want: "2 entries (.nova/drive/thr_1/user/new.md, .nova/drive/thr_1/user/notes.md)"},
+		"a Drive file with something else staged": {do: func(r *lossRig) {
+			r.put(".nova/drive/thr_1/.state.json", `{"user/notes.md":{"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}}`)
+			r.put(".nova/drive/thr_1/user/notes.md", "staged")
+			gitIn(r.T, r.wt, "add", "-f", ".nova/drive/thr_1/user/notes.md")
+			r.put(".nova/drive/thr_1/user/notes.md", "x")
+		}, want: "Not committed: 1 file (.nova/drive/thr_1/user/notes.md)."},
+		"a .gitignore that the Drive doesn't take": {do: func(r *lossRig) {
+			r.put(".nova/drive/.gitignore", "*\n")
+			r.put(".nova/drive/thr_1/user/project/.gitignore", "x")
+		}, want: ".nova/drive/thr_1/user/project/.gitignore"},
 		"a Drive file under an ignored .nova": {do: func(r *lossRig) {
 			gitIn(r.T, r.wt, "config", "core.excludesFile", filepath.Join(r.wt, ".git-excludes"))
 			r.put(".git-excludes", ".nova/\n.git-excludes\n")
@@ -102,7 +112,7 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			for _, n := range strings.Split("abcdefg", "") {
 				r.put(n, n)
 			}
-		}, want: "7 files (a, b, c, d, e and 2 more)"},
+		}, want: "Not committed: 7 files:\n– a\n– b\n– c\n– d\n– e\n– f\n– g."},
 		"ignored files": {do: func(r *lossRig) {
 			r.put(".gitignore", ".env\ncache/\n")
 			gitIn(r.T, r.wt, "add", ".gitignore")
@@ -111,7 +121,7 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			r.put(".env", "KEY=1")
 			r.put("cache/a", "x")
 			r.put("cache/b", "x")
-		}, want: "Ignored by Git: 2 entries (.env, cache/).", not: "Not pushed"},
+		}, want: "Ignored by Git: 2 entries (.env, cache/ (2 files)).", not: "Not pushed"},
 		"commits": {do: func(r *lossRig) { gitIn(r.T, r.wt, "commit", "-q", "--allow-empty", "-m", "Finish it") },
 			want: "Not pushed: 1 commit (“Finish it”). It stays in the project's repository on the branch nova/work."},
 		"commits on no branch": {do: func(r *lossRig) {
@@ -209,6 +219,23 @@ func TestRiftCopyForTheTrashIsNotDeletedForGood(t *testing.T) {
 	r.m.SetRiftBinary(filepath.Join(t.TempDir(), "gone"))
 	if err := r.m.deleteRiftWorkspace(t.Context(), r.repo, r.wt, false); err == nil || !isThere(r.wt) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A copy without a commit on its branch still has its other branches.
+func TestWorkLossOfARiftCopyWithoutACommitCheckedOut(t *testing.T) {
+	r := newLossRig(t)
+	copied := filepath.Join(filepath.Dir(r.wt), "copy")
+	if err := os.CopyFS(copied, os.DirFS(r.repo)); err != nil {
+		t.Fatal(err)
+	}
+	r.wt = copied
+	r.put(riftMarkerFile, "ws\n")
+	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "Only here")
+	gitIn(t, copied, "checkout", "-q", "--orphan", "fresh")
+	gitIn(t, copied, "rm", "-rqf", ".")
+	if l := r.look(); l.CommitCount != 1 || !strings.Contains(l.Consequences(), "Only here") {
+		t.Fatalf("got %+v", l)
 	}
 }
 

@@ -65,6 +65,14 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 		}
 	}
 
+	var all protocol.ThreadDeletePreviewResult
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &all); err != nil || len(all.Losses) != 2 {
+		t.Fatalf("the preview has %+v, %v", all, err)
+	}
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &all); err != nil || len(all.Losses) != 2 {
+		t.Fatalf("the preview of threads on two machines has %+v, %v", all, err)
+	}
+
 	_, err = user.ThreadDelete(ctx, parent.ID)
 	losses := protocol.WorkLossesToConfirm(err)
 	if len(losses) != 2 || !strings.Contains(err.Error(), "here.go") || !strings.Contains(err.Error(), "there.go") {

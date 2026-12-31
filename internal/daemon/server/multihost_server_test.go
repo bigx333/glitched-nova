@@ -1503,6 +1503,13 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 		t.Fatalf("ThreadCreate t2: %v", err)
 	}
 
+	// Only both of them take the sandbox along, and one question can say so first.
+	for want, ids := range [][]string{{t1.ID}, {t1.ID, t2.ID}} {
+		var goes protocol.ThreadDeletePreviewResult
+		if err := cli.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &goes); err != nil || len(goes.Sandboxes) != want {
+			t.Fatalf("with %d threads: %+v, %v", len(ids), goes, err)
+		}
+	}
 	if _, err := cli.ThreadDelete(ctx, t1.ID); err != nil {
 		t.Fatalf("ThreadDelete t1: %v", err)
 	}
@@ -1516,6 +1523,9 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	// The last one takes the sandbox along, so it needs a confirmation.
 	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, OnlySandboxes: []string{"another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
+		t.Fatalf("a yes for another sandbox: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")
