@@ -20,6 +20,7 @@ import (
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
@@ -1749,6 +1750,7 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "shell.focus", Keys: "Cmd+J", Category: "Panes", Label: "Open / Focus Shell Terminal"},
 		{Action: "diffs.open", Keys: "Cmd+D", Category: "Panes", Label: "Open Diffs Pane"},
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
+		{Action: state.ActionChatFind, Keys: "Cmd+F", Category: "Threads", Label: chat.FindInChat},
 		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
 		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},

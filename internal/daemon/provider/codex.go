@@ -1050,6 +1050,8 @@ type codexSession struct {
 	sampleCancel      context.CancelFunc
 	closed            bool
 	granted           bool // Something was allowed for the session, which only Codex knows.
+	tellInstructions  string // goes with the next message, as Codex didn't take it by itself
+	untold            bool   // The next turn brings the conversation its instructions.
 	serverRequests    map[string]*codexPendingRequest
 	openItems         map[string]*codexOpenItem
 	streamedTextItems map[string]bool
@@ -1334,7 +1336,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
-		if skillsRefused && sp != "" {
+		// Codex keeps to those in the conversation, and takes these when it compacts it.
+		// Without them it would drop the old ones then and have none.
+		if sp != "" {
 			params["developerInstructions"] = sp
 		}
 		res, err = s.openThread(ctx, "thread/resume", params, config)
@@ -1417,7 +1421,38 @@ func (s *codexSession) handshake(ctx context.Context) error {
 			Resumed:           resumed,
 		},
 	})
+	if s.req.ResumeOnly || s.req.OneQuestion || len(s.req.Instructions) == 0 {
+		return nil
+	}
+	if !resumed {
+		s.stateMu.Lock()
+		s.untold = true
+		s.stateMu.Unlock()
+	} else if update := s.req.instructionsUpdate(); update != "" {
+		s.updateInstructions(ctx, sid, update)
+	}
 	return nil
+}
+
+// updateInstructions adds update to the conversation as a message of the
+// developer, which Codex drops when it compacts and puts in the instructions of
+// the resume. If this Codex can't, the update goes with the next message.
+func (s *codexSession) updateInstructions(ctx context.Context, sid, update string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := s.call(ctx, "thread/inject_items", map[string]any{
+		"threadId": sid,
+		"items": []map[string]any{{
+			"type": "message", "role": "developer",
+			"content": []map[string]any{{"type": "input_text", "text": update}},
+		}},
+	}); err != nil {
+		s.stateMu.Lock()
+		s.tellInstructions, s.untold = update, true
+		s.stateMu.Unlock()
+		return
+	}
+	s.emit(AgentEvent{Kind: EventInstructionsTold})
 }
 
 // ListModels queries the running app-server via paginated `model/list` and
@@ -1539,6 +1574,7 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.usageTurnID = ""
 	s.runUsage = protocol.TokenUsage{}
 	s.turnStartedEmit = ""
+	tell, untold := s.tellInstructions, s.untold && !input.Compact
 	s.stateMu.Unlock()
 
 	s.ctrl.BeginTurn(turnID)
@@ -1553,6 +1589,9 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	if input.Effort != "" {
 		params["effort"] = string(input.Effort)
+	}
+	if tell != "" {
+		params["input"] = append([]map[string]any{{"type": "text", "text": asInstructions(tell)}}, buildCodexUserInputs(input.Text, input.Attachments)...)
 	}
 	switch input.Speed {
 	case protocol.ModelSpeedFast:
@@ -1572,6 +1611,12 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		s.stateMu.Unlock()
 		s.ctrl.EndTurn()
 		return fmt.Errorf("codex %s: %w", method, err)
+	}
+	if untold {
+		s.stateMu.Lock()
+		s.tellInstructions, s.untold = "", false
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventInstructionsTold})
 	}
 
 	var startResp struct {

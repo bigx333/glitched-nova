@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -603,11 +605,26 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
 	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread)
 
+	sections := e.threadInstructions(ctx, thread, cwd, false)
+	// Codex then has these, though it may not say so. Not knowing has the next start
+	// tell it all.
+	told, err := e.store.InstructionsTold(ctx, thread.ID, sessionID)
+	if err != nil {
+		return out, err
+	}
+	if told != nil && !maps.Equal(told, provider.FingerprintInstructions(sections)) {
+		if err := e.store.SetInstructionsTold(ctx, thread.ID, "", store.InstructionsTold{Session: sessionID}); err != nil {
+			return out, err
+		}
+	}
+
 	ctrl := provider.NewTurnControl(ctx)
 	defer ctrl.Cancel()
 	req := provider.SessionRequest{
 		ThreadID:          thread.ID,
 		ProviderSessionID: sessionID,
+		SystemPrompt:      provider.JoinInstructions(sections), // Codex keeps only these.
+		Instructions:      sections,
 		Cwd:               cwd,
 		Model:             model,
 		Effort:            thread.Effort,

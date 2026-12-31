@@ -1435,6 +1435,11 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version:    42,
+		Name:       "instructions_told",
+		Statements: []string{`ALTER TABLE runs ADD COLUMN instructions_told TEXT`},
+	},
+	{
 		Version: 43,
 		Name:    "run_limits",
 		Statements: []string{
