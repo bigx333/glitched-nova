@@ -6627,14 +6627,11 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	if err != nil {
 		return err
 	}
-	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 5})
 	if err != nil {
 		return err
 	}
-	last := ""
-	if len(page.Messages) > 0 {
-		last = page.Messages[0].ID
-	}
+	last := protocol.LastMessageID(page.Messages)
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}
