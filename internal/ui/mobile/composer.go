@@ -243,7 +243,6 @@ func renderTouchComposer(
 
 				renderDraftFiles(st, s)
 				renderSendWait(s)
-				s.watchSendWait()
 
 				inputW := ui.NewSignal(float32(0))
 				placeholderFn := func() string {
@@ -276,6 +275,7 @@ func renderTouchComposer(
 				clip := ui.Current().Clipboard()
 				field := ui.TextArea(s.draftTextSig)
 				s.composerText = field
+				s.watchSendWait()
 				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).
