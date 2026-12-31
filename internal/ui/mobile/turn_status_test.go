@@ -75,6 +75,7 @@ func TestWorkingSignTellsTheTime(t *testing.T) {
 	})
 }
 
+// BACK-02. The list stays until the last task has finished.
 func TestBackgroundWorkHasNames(t *testing.T) {
 	onBothApps(t, func(st *state.AppState, at time.Time) {
 		withThread(func(th *protocol.Thread) {
@@ -86,8 +87,14 @@ func TestBackgroundWorkHasNames(t *testing.T) {
 		withThread(func(th *protocol.Thread) { th.Background = th.Background[1:] })(st, time.Time{})
 		advanceFrames(tt, 2*time.Second)
 		saysNow(t, tt, "one is done", false, "full suite")
-		saysNow(t, tt, "one is done", true, "Unnamed task")
+		saysNow(t, tt, "one is done", true, "Unnamed task", "Stop")
 		saysNow(t, tt, "seconds later", false, "30s")
+		st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) {
+			th.Background = nil
+			th.Status = protocol.ThreadStatusIdle
+		})
+		tt.Frame()
+		saysNow(t, tt, "both done", false, "Waiting for background work", "Unnamed task", "Stop")
 	})
 }
 

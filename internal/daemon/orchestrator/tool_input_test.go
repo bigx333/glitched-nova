@@ -149,3 +149,59 @@ func TestHeldOutputIsHiddenWhenTheCommandEnds(t *testing.T) {
 		t.Errorf("shows %q, %v", item.OutputPreview, err)
 	}
 }
+
+// A call can have private arguments even with an empty vault.
+func TestImportedToolInputWithoutKnownValues(t *testing.T) {
+	const typed = `{"text":"made-up-text"}`
+	const batch = `[{"token":"made-up-token","label":"keep"}]`
+	session := provider.ImportedSession{TurnItems: []provider.ImportedToolCall{
+		{ToolCallUpdateEvent: provider.ToolCallUpdateEvent{ToolName: "browser_type", InputJSON: typed, InputSummary: typed}},
+		{ToolCallUpdateEvent: provider.ToolCallUpdateEvent{ToolName: "batch", InputJSON: batch, InputSummary: batch}},
+	}}
+	var e Engine
+	e.RedactImport(&session)
+	if call := session.TurnItems[0]; call.InputJSON != "" || call.InputSummary != "" {
+		t.Error("kept typed input")
+	}
+	const want = `[{"token":"[hidden]","label":"keep"}]`
+	if call := session.TurnItems[1]; call.InputJSON != want || call.InputSummary != want {
+		t.Error("expected private fields to be hidden in the arguments and their summary")
+	}
+}
+
+func TestImportOnlyShortensPlainToolPreviews(t *testing.T) {
+	const fake = "fictional-preview-key"
+	before := strings.Repeat("x", 193)
+	summary := before + fake + strings.Repeat("y", 100)
+	call := provider.ToolCallUpdateEvent{ToolName: "apply_patch", InputSummary: summary}
+	var e Engine
+	e.SetExtraRedactions(func() map[string]string { return map[string]string{"K": fake} })
+	live := prepareAgentEvent(provider.AgentEvent{ToolCallUpdate: &call}, e.redactValues("thread"))
+	if live.ToolCallUpdate.InputSummary != strings.ReplaceAll(summary, fake, "[K]") {
+		t.Error("the live preview was shortened")
+	}
+	session := provider.ImportedSession{TurnItems: []provider.ImportedToolCall{{ToolCallUpdateEvent: call}}}
+	e.RedactImport(&session)
+	if session.TurnItems[0].InputSummary != before+"[K]y..." {
+		t.Error("the import should shorten the preview after redaction")
+	}
+}
+
+func TestImportedWorkingFolderFallsBackToProject(t *testing.T) {
+	e, st, _ := newMockEngine(t)
+	ctx := t.Context()
+	project, err := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "example", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.SetExtraRedactions(func() map[string]string { return map[string]string{"KEY": "fictional-folder"} })
+	const dir = "/work/fictional-folder"
+	session := provider.ImportedSession{
+		Candidate: protocol.ImportCandidate{ProjectPath: dir},
+		Thread:    protocol.Thread{ProjectID: project.ID, WorktreePath: dir},
+	}
+	e.RedactImport(&session)
+	if session.Candidate.ProjectPath != "/work/[KEY]" || e.resolveThreadCwd(ctx, session.Thread) != project.RootPath {
+		t.Error("the next turn should use the project root instead of the redacted display path")
+	}
+}
