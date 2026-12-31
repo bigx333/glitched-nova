@@ -165,9 +165,11 @@ const defaultThreadsElsewhereTimeout = 5 * time.Second
 // Each remote host is queried concurrently with a bounded timeout so a single
 // slow or wedged peer cannot stall captain.list or thread.list. One that doesn't
 // answer keeps the threads that it had: clients take the list for all there is.
-func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) []hostThreads {
+// asleep has those of all sandboxes that didn't, also of ones that p doesn't want.
+func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) (lists []hostThreads, asleep []protocol.Thread) {
 	p.HostID = hosts.LocalHostIDAlias
-	remotes := s.onlineRemoteHosts(ctx)
+	began := s.machines(ctx)
+	remotes := s.toAsk(ctx, began)
 	timeout := s.threadsElsewhereTimeout
 	if timeout <= 0 {
 		timeout = defaultThreadsElsewhereTimeout
@@ -201,7 +203,6 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 	}
 	wg.Wait()
 
-	var lists []hostThreads
 	on := map[string][]string{}
 	for i, l := range results {
 		if !ok[i] {
@@ -215,10 +216,9 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 		}
 		lists = append(lists, l)
 	}
-	if p.CaptainID != "" && s.hosts != nil { // Crew stay in sight while their machine is away.
-		all, _ := s.hosts.ListHosts(ctx, protocol.HostListParams{})
-		for _, h := range all {
-			// Of a sandbox, cachedThreadsForStoppedSandboxes has them.
+	if p.CaptainID != "" { // Crew stay in sight while their machine is away.
+		for _, h := range began {
+			// Those of a sandbox are in asleep.
 			if !h.IsLocal && h.Enabled && h.Kind != protocol.HostKindSandbox && h.Status != protocol.HostStatusOnline {
 				l := s.askedForThreads(h.ID, p)
 				l.remembered = true
@@ -234,7 +234,23 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			}
 		}
 	}
-	return lists
+	return lists, s.threadsAsleep(ctx, unanswered(began, s.machines(ctx), lists))
+}
+
+// unanswered returns the hosts of now that none of lists is an answer of. One that
+// came online since the asking began is as it was then: its connecting clears
+// what it had stored.
+func unanswered(began, now []protocol.Host, lists []hostThreads) (out []protocol.Host) {
+	for _, h := range now {
+		if slices.ContainsFunc(lists, func(l hostThreads) bool { return l.hostID == h.ID && !l.remembered }) {
+			continue
+		}
+		if i := slices.IndexFunc(began, func(was protocol.Host) bool { return was.ID == h.ID }); i >= 0 && h.Status == protocol.HostStatusOnline {
+			h = began[i]
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // noteListed has the threads of an answer in the lists while the machine doesn't
