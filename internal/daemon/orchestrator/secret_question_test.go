@@ -230,3 +230,13 @@ func TestSecretAnswerIsHiddenWithAndWithoutItsSpaces(t *testing.T) {
 		}
 	}
 }
+
+// What is typed stays out of the arguments, whatever else is hidden.
+func TestHiddenToolNameStillDecides(t *testing.T) {
+	ev := filterToolInput(provider.AgentEvent{ToolCallUpdate: &provider.ToolCallUpdateEvent{
+		ToolName: "mcp__nova-browser__browser_type", Phase: protocol.TurnPhaseRunning, InputJSON: `{"text":"typed"}`, InputSummary: "typed",
+	}}, map[string]string{"KEY": "browser_type"})
+	if tc := ev.ToolCallUpdate; tc.InputJSON != "" || tc.InputSummary != "" || strings.Contains(tc.ToolName, "browser_type") {
+		t.Errorf("%+v", tc)
+	}
+}

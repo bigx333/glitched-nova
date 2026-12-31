@@ -4498,7 +4498,6 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.ToolCallUpdate != nil {
 		cp := *ev.ToolCallUpdate
 		cp.Title = secrets.RedactCut(cp.Title, vals)
-		cp.ToolName = secrets.RedactCut(cp.ToolName, vals) // Some agents have only a title.
 		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
 		if cp.InputJSON != "" {
 			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
@@ -4573,13 +4572,16 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
 		// A secret in it may be half there. The next updates have all of it again.
 		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
-		for _, name := range []*string{&cp.Title, &cp.ToolName} {
-			*name = strings.TrimSuffix(secrets.RedactCut(*name+"...", vals), "...")
-		}
+		cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
 	}
 	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
+	// The name decides the above, so it is last. Some agents put the title there.
+	if cp.Phase == protocol.TurnPhaseForming {
+		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
+	}
+	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
 	return ev
 }
