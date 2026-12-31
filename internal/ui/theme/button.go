@@ -80,6 +80,21 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 		b.Key(key)
 	}
 
+	bgFn := func() s.Color {
+		p := Current()
+		if active {
+			return p.Active
+		}
+		return buttonFaceOf(p, variant).bg
+	}
+	fgFn := func() s.Color {
+		p := Current()
+		if active {
+			return p.Text
+		}
+		return buttonFaceOf(p, variant).fg
+	}
+
 	hasBorder := variant == ButtonSecondary || variant == ButtonDangerCharged
 	raised := variant == ButtonPrimary || variant == ButtonDangerFilled
 
@@ -93,15 +108,13 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 		sz.text.StyleAttr(),
-		// Resolve all states from the same palette on live theme changes.
+		s.Background(bgFn),
+		s.TextColor(fgFn),
+		// State attributes need concrete colors, resolved together on theme changes.
 		s.Dynamic(func() s.Attr {
 			p := Current()
 			f := buttonFaceOf(p, variant)
-			if active {
-				f.bg, f.fg = p.Active, p.Text
-			}
 			return s.Of(
-				s.Background(f.bg), s.TextColor(f.fg),
 				s.Hover(s.Background(f.hover), s.TextColor(f.fgHover)),
 				s.Pressed(s.Background(f.pressed), s.TextColor(f.fgHover)),
 				s.Disabled(s.Background(p.Hover), s.TextColor(p.DisabledButtonInk)),
