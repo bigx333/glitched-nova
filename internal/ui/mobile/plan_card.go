@@ -89,19 +89,36 @@ func renderPlanAnswer(st *state.AppState, s *Shell, guard *chat.CardGuard, req p
 // renderPlanAccess draws what the plan of req is carried out with. A tap opens the
 // sheet to pick another access for it.
 func renderPlanAccess(st *state.AppState, s *Shell, req protocol.RuntimeRequest) {
-	open, key := ui.NewSignal(false), req.Key()
-	name := func() string { return thread.AccessLabel(chat.PlanAccess(st, req)) }
-	ui.DynamicOn(name, func(label string) {
-		Button("m-plan-access-"+key, ButtonSpec{Variant: ButtonSecondary, Label: thread.AccessName + ": " + label, AccessLabel: chat.PlanAccessName + ": " + label}).
+	ui.DynamicOn(func() string { return thread.AccessLabel(chat.PlanAccess(st, req)) }, func(label string) {
+		Button("m-plan-access-"+req.Key(), ButtonSpec{Variant: ButtonSecondary, Label: thread.AccessName + ": " + label, AccessLabel: chat.PlanAccessName + ": " + label}).
 			Style(mygostyle.Width(mygostyle.Fill)).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				open.Set(true)
+				s.planAccess.of.Set(contextTarget{s.currentChatThreadID(st), st.HubEpoch()})
+				s.planAccess.req.Set(&req)
+				s.planAccess.open.Set(true)
 			})
 	})
+}
+
+// planAccessSheet picks the access for a plan. It isn't part of the plan's card,
+// which the chat can draw anew at any time.
+type planAccessSheet struct {
+	open *ui.Signal[bool]
+	of   *ui.Signal[contextTarget] // the chat that it was opened in
+	req  *ui.Signal[*protocol.RuntimeRequest]
+}
+
+func newPlanAccessSheet() *planAccessSheet {
+	return &planAccessSheet{open: ui.NewSignal(false), of: ui.NewSignal(contextTarget{}), req: ui.NewSignal[*protocol.RuntimeRequest](nil)}
+}
+
+func renderPlanAccessSheet(st *state.AppState, s *Shell) {
+	sh := s.planAccess
+	closeWhenLeft(st, s, sh.open, sh.of)
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	Sheet(s, open, SheetSpec{
+	Sheet(s, sh.open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			const height = sheetGrabberHeight + 48 + 3*76 + sheetScrollBottom // with descriptions of two lines
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
@@ -110,23 +127,28 @@ func renderPlanAccess(st *state.AppState, s *Shell, req protocol.RuntimeRequest)
 	}, func() {
 		ui.ScrollView().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-				ui.DynamicOn(func() protocol.PermissionMode { return chat.PlanAccess(st, req) }, func(now protocol.PermissionMode) {
-					Group(func() {
-						for _, o := range thread.AccessModes {
-							desc, off := thread.PlanAccessDesc(req, o)
-							row := GroupRow("m-plan-access-"+string(o.Mode), GroupRowSpec{
-								Leading: func() { accessTile(o.Mode) }, Title: o.Name, Subtitle: desc, Checked: now == o.Mode,
-							})
-							if off {
-								row.Disabled(true)
-								continue
+				ui.DynamicOn(sh.req.Get, func(req *protocol.RuntimeRequest) {
+					if req == nil {
+						return
+					}
+					ui.DynamicOn(func() protocol.PermissionMode { return chat.PlanAccess(st, *req) }, func(now protocol.PermissionMode) {
+						Group(func() {
+							for _, o := range thread.AccessModes {
+								desc, off := thread.PlanAccessDesc(*req, o)
+								row := GroupRow("m-plan-access-"+string(o.Mode), GroupRowSpec{
+									Leading: func() { accessTile(o.Mode) }, Title: o.Name, Subtitle: desc, Checked: now == o.Mode,
+								})
+								if off {
+									row.Disabled(true)
+									continue
+								}
+								row.OnClick(func() {
+									mygo.Haptics.Selection()
+									sh.open.Set(false)
+									st.PickPlanAccess(*req, o.Mode)
+								})
 							}
-							row.OnClick(func() {
-								mygo.Haptics.Selection()
-								open.Set(false)
-								st.PickPlanAccess(req, o.Mode)
-							})
-						}
+						})
 					})
 				})
 			})
