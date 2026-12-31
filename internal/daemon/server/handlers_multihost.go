@@ -2269,7 +2269,13 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		hasEP = true
 	}
-	if !hasEP {
+	if !needed && !s.cfg.SkipSandboxBootstrap { // needsNovad has found it there.
+		at, err := s.store.GetSandbox(ctx, inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		inst.HTTPURL, inst.WSURL = at.HTTPURL, at.WSURL
+	} else if !hasEP {
 		resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if eperr != nil {
 			return nil, eperr

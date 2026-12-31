@@ -117,7 +117,9 @@ func TestAWakeKeepsAnOldNovadThatWorks(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitUntil(t, "the end of its work", func() bool { return !h.works() })
-			h.hub.FindOldNovadsForTest(t.Context())
+			if name != "a turn" { // The next use can come before the hub looks.
+				h.hub.FindOldNovadsForTest(t.Context())
+			}
 			if n := len(h.box.launches()) - launches; n != 0 {
 				t.Errorf("it was replaced %d times before the next use", n)
 			}
