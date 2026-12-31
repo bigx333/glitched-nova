@@ -378,6 +378,7 @@ type ToolCallUpdateEvent struct {
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
 	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
+	ParentID      string                 `json:"parentId,omitempty"` // the ItemID of the subagent whose work it is
 }
 
 // CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.

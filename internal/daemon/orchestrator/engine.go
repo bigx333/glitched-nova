@@ -369,6 +369,8 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
+	thoughts         []protocol.Thought // Of assistantReason.
+	textBlockAt      int                // Where in assistantText its last block begins.
 	textBlocks       textBlocks
 	reasonBlocks     textBlocks
 	calls            map[string]callName   // The calls of this process, by the agent's names.
@@ -3443,6 +3445,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
+	as.thoughts, as.textBlockAt = nil, 0
 	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
@@ -4286,13 +4289,13 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
 	runID, msgID := as.activeRunID, as.activeMessageID
-	text, reason := as.assistantText.String(), as.assistantReason.String()
+	text, reason, thoughts := as.assistantText.String(), as.assistantReason.String(), slices.Clone(as.thoughts)
 	if unsaved {
 		as.lastFlush = e.nowFn()
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil); err != nil {
+		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, as.modelID, nil); err != nil {
 			as.mu.Lock()
 			as.unsavedText = true
 			as.mu.Unlock()
@@ -4809,6 +4812,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
 		heldText := len(as.textRedactHeld)
+		if id := ev.TextDelta.BlockID; id != "" && id != as.textBlocks.block {
+			as.textBlockAt = as.assistantText.Len() + heldText
+		}
 		deltaText := as.textBlocks.next(ev.TextDelta.BlockID, ev.TextDelta.Delta, as.assistantText.String(), as.textRedactHeld)
 		if len(redactVals) > 0 {
 			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
@@ -4870,12 +4876,20 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.ReasoningDelta.Delta, ev.ReasoningDelta.Done)
+		if ev.ReasoningDelta.Delta != "" {
+			as.noteThoughtLocked(out)
+		}
 		deltaReason := as.reasonBlocks.next(ev.ReasoningDelta.BlockID, ev.ReasoningDelta.Delta, as.assistantReason.String(), as.reasonRedactHeld)
 		if len(redactVals) > 0 {
 			deltaReason, as.reasonRedactHeld = secrets.RedactStream(as.reasonRedactHeld+deltaReason, redactVals, ev.ReasoningDelta.Done)
 		} else if as.reasonRedactHeld != "" {
 			deltaReason = as.reasonRedactHeld + deltaReason
 			as.reasonRedactHeld = ""
+		}
+		var thought *protocol.Thought
+		if n := len(as.thoughts); n > 0 {
+			last := as.thoughts[n-1]
+			thought = &last
 		}
 		reasonAt := as.assistantReason.Len()
 		if deltaReason != "" {
@@ -4909,6 +4923,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 					Delta:     deltaReason,
 					Done:      ev.ReasoningDelta.Done,
 					Offset:    &reasonAt,
+					Thought:   thought,
 				},
 			})
 		}
@@ -4919,8 +4934,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		e.openFollowUpTurn(ctx, as)
 		out := output{mid: ev.MidBlock}
-		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, out, redactVals)
 		tc := ev.ToolCallUpdate
+		if tc.ParentID == "" { // A subagent's work isn't in the agent's own text.
+			e.splitAtProviderMessageBoundary(ctx, as, tc.MessageID, out, redactVals)
+		}
 		as.mu.Lock()
 		if as.toolsSince.IsZero() {
 			as.toolsSince = cmp.Or(ev.Timestamp, now)
@@ -4935,7 +4952,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		_, known := as.openItems[tc.ItemID]
 		as.mu.Unlock()
-		if !known {
+		if !known && tc.ParentID == "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
 		e.keepReplacement(ctx, as, nil)
@@ -4946,11 +4963,15 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
-			if !out.mid {
-				as.streamingBlock = ""
+			var place *protocol.Place
+			if tc.ParentID == "" {
+				if !out.mid {
+					as.streamingBlock = ""
+				}
+				as.toolSinceText = true
+				place = as.placeLocked(out)
 			}
 			as.activeMsgItems++
-			as.toolSinceText = true
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -4960,6 +4981,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				Ordinal:    as.itemOrdinal,
 				Kind:       tc.Kind,
 				ToolCallID: tc.ToolCallID,
+				Place:      place,
+				ParentID:   tc.ParentID,
 				CreatedAt:  now,
 			}
 			as.openItems[tc.ItemID] = item
@@ -4984,6 +5007,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if tc.OutputPreview != "" {
 			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)
+			if tc.Kind == protocol.TurnItemSubagentText || tc.Kind == protocol.TurnItemSubagentThought {
+				item.OutputPreview = cutText(tc.OutputPreview, maxSubagentText)
+			}
 		}
 		if len(tc.TouchedPaths) > 0 {
 			item.TouchedPaths = append([]string(nil), tc.TouchedPaths...)
@@ -5381,6 +5407,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
+	thoughts := slices.Clone(as.thoughts)
 	answerAt := as.answerAt
 	if len(redactVals) > 0 {
 		textSnap = secrets.Redact(textSnap, redactVals)
@@ -5533,7 +5560,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
+		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, thoughts, as.modelID, usage)
 	}
 	stored()
 
@@ -6776,7 +6803,7 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) error {
+func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, modelID string, usage *protocol.TokenUsage) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
 	}
@@ -6788,6 +6815,7 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 		Status:    status,
 		Text:      text,
 		Reasoning: reasoning,
+		Thoughts:  thoughts,
 		ModelID:   modelID,
 		Usage:     usage,
 		UpdatedAt: e.nowFn(),

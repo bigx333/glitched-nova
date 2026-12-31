@@ -614,6 +614,7 @@ type Message struct {
 	CutOff          bool             `json:"cutOff,omitempty"` // Aborted because Nova restarted, not by the user.
 	Text            string           `json:"text"`
 	Reasoning       string           `json:"reasoning,omitempty"`
+	Thoughts        []Thought        `json:"thoughts,omitempty"` // Where the blocks of Reasoning belong; none if they come first.
 	Parts           []ContentPart    `json:"parts,omitempty"`
 	Attachments     []Attachment     `json:"attachments,omitempty"`
 	ParentMessageID string           `json:"parentMessageId,omitempty"`
@@ -635,6 +636,20 @@ type Message struct {
 	Actions []ReplyAction `json:"actions,omitempty"`
 }
 
+// Thought is a block of a message's reasoning. It goes on up to the next one's
+// At, or to the end.
+type Thought struct {
+	At   int `json:"at"`   // How many bytes of the reasoning come before it.
+	Text int `json:"text"` // How many bytes of the message's text came before it.
+}
+
+// Place is where in a message a call was made: after so many bytes of its text
+// and of its reasoning.
+type Place struct {
+	Text    int `json:"text"`
+	Thought int `json:"thought"`
+}
+
 // TurnItemKind classifies structured tool activity rows in a turn.
 type TurnItemKind string
 
@@ -648,6 +663,9 @@ const (
 	TurnItemMCPTool          TurnItemKind = "mcp_tool"
 	TurnItemWebSearch        TurnItemKind = "web_search"
 	TurnItemKindNotification TurnItemKind = "notification"
+	// What a subagent wrote and thought is in OutputPreview. ParentID is set.
+	TurnItemSubagentText    TurnItemKind = "subagent_text"
+	TurnItemSubagentThought TurnItemKind = "subagent_thought"
 )
 
 // TurnItemPhase tracks the live phase of a TurnItem.
@@ -684,6 +702,8 @@ type TurnItem struct {
 	ExitCode      *int            `json:"exitCode,omitempty"`
 	DurationMs    int64           `json:"durationMs,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	Place         *Place          `json:"place,omitempty"`    // In the message; nil if the hub didn't note it.
+	ParentID      string          `json:"parentId,omitempty"` // The item of the subagent whose work it is.
 	JournalOffset int64           `json:"journalOffset"`
 	JournalLength int64           `json:"journalLength,omitempty"`
 	Meta          json.RawMessage `json:"meta,omitempty"`

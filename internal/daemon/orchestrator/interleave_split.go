@@ -116,10 +116,11 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 	// Else textRedactHeld stays put, as reasonRedactHeld does: the next delta
 	// joins it, so a secret straddling the split is still redacted whole.
 	textSnap := as.assistantText.String()
-	reasonSnap := as.assistantReason.String()
+	reasonSnap, thoughts := as.assistantReason.String(), as.thoughts
 	as.activeMessageID = newMsg.ID
 	as.activeMsgItems = 0
 	as.assistantText.Reset()
+	as.thoughts, as.textBlockAt = nil, 0
 	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.lastFlush = now
@@ -129,7 +130,7 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, thoughts, as.modelID, nil)
 	stored()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaTextDelta,

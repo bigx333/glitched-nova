@@ -387,6 +387,9 @@ func collectHandoffTurns(input HandoffInput) ([]handoffTurn, []string) {
 
 	// Attach TurnItems to their respective turns.
 	for _, it := range input.TurnItems {
+		if it.Kind == protocol.TurnItemSubagentText || it.Kind == protocol.TurnItemSubagentThought {
+			continue // The agent didn't read it either.
+		}
 		if input.ExcludeRunID != "" && it.RunID == input.ExcludeRunID {
 			continue
 		}
