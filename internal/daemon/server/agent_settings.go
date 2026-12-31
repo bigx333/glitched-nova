@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/redact"
@@ -22,13 +26,50 @@ const (
 )
 
 // hubSettings is what this sandbox last heard of the user's choices on the hub.
-// They are kept in memory only: the hub has them.
+// They are kept in memory only, as the hub has them, except for the rules: those
+// also hold after a restart while the hub is away.
 type hubSettings struct {
 	mu     sync.Mutex
 	last   provider.AgentSettings
 	models []string // to ask for; only ever grows
 	heard  int      // answers so far
 	about  int      // how many of models last is about
+
+	rulesFile string // "" to keep none
+	saved     savedRules
+}
+
+// savedRules are the rules of an AgentSettings, by the same names.
+type savedRules struct {
+	Rules        *provider.ClaudeRules `json:"claudeRules"`
+	RulesUnknown bool                  `json:"claudeRulesUnknown,omitempty"`
+}
+
+// loadRules reads the rules from before a restart.
+func (h *hubSettings) loadRules(path string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rulesFile, h.last.RulesUnknown = path, true
+	var was savedRules
+	if raw, err := os.ReadFile(path); err == nil && json.Unmarshal(raw, &was) == nil && was.Rules != nil {
+		h.saved, h.last.Rules, h.last.RulesUnknown = was, was.Rules, was.RulesUnknown
+	}
+}
+
+func (h *hubSettings) saveRulesLocked() {
+	rules := savedRules{h.last.Rules, h.last.RulesUnknown}
+	if h.rulesFile == "" || rules.Rules == nil || reflect.DeepEqual(rules, h.saved) {
+		return
+	}
+	raw, err := json.Marshal(rules)
+	if err == nil {
+		err = lifecycle.WriteFileAtomic(h.rulesFile, raw, 0o600)
+	}
+	if err != nil {
+		log.Printf("server: the hub's rules for Claude Code were not saved: %v", err)
+		return
+	}
+	h.saved = rules
 }
 
 // ask returns the models to ask the hub for, with more among them, and how many
@@ -52,6 +93,7 @@ func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, h
 	if heard == h.heard || news.ReadAt > h.last.ReadAt {
 		h.last, h.about = updated, len(models)
 		h.heard++
+		h.saveRulesLocked()
 		return h.last
 	}
 	// Only what it says about more models is news.
@@ -74,6 +116,12 @@ func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, h
 // hubSettingsAsk is a sandbox's question.
 type hubSettingsAsk struct {
 	Models []string `json:"models"`
+}
+
+func (h *hubSettings) hasHeard() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.heard > 0
 }
 
 func (h *hubSettings) current() provider.AgentSettings {
@@ -166,7 +214,7 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 		return provider.AgentSettings{}
 	}
 	wait := hubSettingsWait
-	if s.fromHub.current() != (provider.AgentSettings{}) {
+	if s.fromHub.hasHeard() {
 		wait = 0 // for a hub that is away
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubSettingsWait)
@@ -183,7 +231,7 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 		if last.Nova != nil {
 			nova = *last.Nova
 		}
-		nova.WrittenTitles, last.Nova = new(false), &nova
+		nova.WrittenTitles, nova.Old, last.Nova = new(false), true, &nova
 		return last
 	}
 	s.fromHub.mu.Lock()
@@ -192,7 +240,24 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
 		go s.switchLocked(prefs)() // An agent that hangs may not hold up this one.
 	}
+	if n := s.fromHub.last.Nova; n != nil && n.AutoResumeAfterLimit != nil {
+		if err := s.keepContinueAfterLimit(ctx, *n.AutoResumeAfterLimit); err != nil {
+			log.Printf("server: keep the hub's setting for usage limits: %v", err)
+			old := *n
+			old.Old, settings.Nova = true, &old // Nothing goes on by the one from before.
+		}
+	}
 	return settings
+}
+
+// keepContinueAfterLimit makes the hub's setting this sandbox's own, by which the runs
+// here go that wait for a usage limit to reset.
+func (s *Server) keepContinueAfterLimit(ctx context.Context, on bool) error {
+	prefs, err := s.store.GetPreferences(ctx)
+	if err == nil && prefs.AutoResumeAfterLimitEnabled() != on {
+		_, err = s.store.UpdatePreferences(ctx, fmt.Appendf(nil, `{"autoResumeAfterLimit":%t}`, on))
+	}
+	return err
 }
 
 // setSwitches goes by the hub on a sandbox, and else by prefs.
@@ -208,11 +273,4 @@ func (s *Server) switchLocked(prefs protocol.AppPreferences) (tell func()) {
 	prefs = s.fromHub.last.Nova.Over(prefs)
 	s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
 	return s.engine.SwitchPromptSuggestions(prefs.PromptSuggestionsEnabled())
-}
-
-// resumesAfterLimit reports whether the user wants threads here to go on once a
-// usage limit resets.
-func (s *Server) resumesAfterLimit(ctx context.Context) bool {
-	prefs, err := s.store.GetPreferences(ctx)
-	return err == nil && s.fromHub.current().Nova.Over(prefs).AutoResumeAfterLimitEnabled()
 }

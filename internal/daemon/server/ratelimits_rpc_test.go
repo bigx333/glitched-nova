@@ -105,15 +105,28 @@ func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
 
 func limitResumeFixture(t *testing.T, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
 	t.Helper()
-	return limitResumeFixtureAfter(t, 10*time.Millisecond, autoResume, runErr)
+	return limitResumeFixtureAfter(t, 300*time.Millisecond, autoResume, runErr)
 }
 
-func limitResumeFixtureAfter(t *testing.T, settle time.Duration, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
+func limitResumeFixtureAfter(t *testing.T, resetsIn time.Duration, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
 	t.Helper()
-	t.Cleanup(server.SetLimitResumeTimingForTest(settle, 50*time.Millisecond))
 	ctx := context.Background()
+	// The provider reports the session window as exhausted, resetting soon.
+	reset := time.Now().Add(time.Second + resetsIn)
+	used := 100.0
+	limits := &provider.RateLimitUpdate{
+		ProviderID: provider.MockDriverID,
+		Windows: []protocol.RateLimitWindow{{
+			ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: &reset,
+			Status: protocol.RateLimitStatusRejected,
+		}},
+	}
+	first := provider.MockTurnScript{Error: runErr}
+	if runErr == limitHitError {
+		first.Limits = limits
+	}
 	mock := provider.NewMockAdapter(
-		provider.MockTurnScript{Error: runErr},
+		first,
 		provider.MockTurnScript{TextChunks: []string{"resumed"}},
 	)
 	srv := startTestServer(t, mock)
@@ -124,16 +137,8 @@ func limitResumeFixtureAfter(t *testing.T, settle time.Duration, autoResume *boo
 			t.Fatalf("SettingsUpdate: %v", err)
 		}
 	}
-	// The provider reports the session window as exhausted, resetting soon.
-	reset := time.Now().Add(300 * time.Millisecond)
-	used := 100.0
-	srv.Engine().Registry().RateLimits().Apply(provider.RateLimitUpdate{
-		ProviderID: provider.MockDriverID,
-		Windows: []protocol.RateLimitWindow{{
-			ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: &reset,
-			Status: protocol.RateLimitStatusRejected,
-		}},
-	})
+	srv.Engine().SetLimitGrace(50 * time.Millisecond)
+	srv.Engine().Registry().RateLimits().Apply(*limits)
 	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Limited", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatalf("ThreadCreate: %v", err)
@@ -162,25 +167,71 @@ func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
 	_, sent, _ := limitResumeFixture(t, nil, limitHitError)
 	waitFor(t, func() bool {
 		texts := sent()
-		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
+		return len(texts) == 2 && texts[1] == protocol.LimitContinuePrompt
 	}, "thread was not resumed after the limit reset")
 }
 
-// The machine can sleep through the limit's end before anything is planned.
+// The machine can sleep through the limit's end before the run is over.
 func TestServer_AutoResumeAfterALimitThatEndedMeanwhile(t *testing.T) {
-	_, sent, _ := limitResumeFixtureAfter(t, 600*time.Millisecond, nil, limitHitError)
+	_, sent, _ := limitResumeFixtureAfter(t, -time.Minute, nil, limitHitError)
 	waitFor(t, func() bool {
 		texts := sent()
-		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
+		return len(texts) == 2 && texts[1] == protocol.LimitContinuePrompt
 	}, "thread was not resumed though its limit is over")
 }
 
 func TestServer_AutoResumeCanBeDisabled(t *testing.T) {
 	off := false
 	_, sent, _ := limitResumeFixture(t, &off, limitHitError)
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(1800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {
 		t.Fatalf("auto-resume must not fire when disabled; turns=%q", texts)
+	}
+}
+
+// An app chooses for one run. It can be behind, and is told so.
+func TestServer_LimitResetChoice(t *testing.T) {
+	ctx := t.Context()
+	reset := time.Now().Add(time.Hour)
+	used := 100.0
+	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError, Limits: &provider.RateLimitUpdate{
+		ProviderID: provider.MockDriverID,
+		Windows:    []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}},
+	}}))
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Limited", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Do the work"}); err != nil {
+		t.Fatal(err)
+	}
+	limit := func() protocol.RunLimit {
+		t.Helper()
+		waitFor(t, func() bool {
+			got, err := cli.ThreadGet(ctx, th.ID)
+			return err == nil && got.LastRunLimit != nil
+		}, "the thread doesn't tell of its limit")
+		got, err := cli.ThreadGet(ctx, th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got.LastRunLimit
+	}
+	before := limit()
+	if before.Then != protocol.LimitContinues {
+		t.Fatalf("the limit is %+v", before)
+	}
+	for goOn, want := range map[bool]protocol.LimitThen{false: protocol.LimitWaits, true: protocol.LimitContinues} {
+		if err := cli.Call(ctx, protocol.MethodThreadAtLimitReset, protocol.ThreadAtLimitResetParams{ThreadID: th.ID, RunID: before.RunID, Continue: goOn}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := limit().Then; got != want {
+			t.Errorf("after the choice %v it is %q", goOn, got)
+		}
+	}
+	if err := cli.Call(ctx, protocol.MethodThreadAtLimitReset, protocol.ThreadAtLimitResetParams{ThreadID: th.ID, RunID: "another"}, nil); err == nil {
+		t.Error("a choice for another run is taken")
 	}
 }
 
@@ -189,7 +240,7 @@ func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
 	time.Sleep(60 * time.Millisecond) // let the failed run settle
 	send("I'll take it from here")
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(1800 * time.Millisecond)
 	texts := sent()
 	if len(texts) != 2 || texts[1] != "I'll take it from here" {
 		t.Fatalf("auto-resume must not fire after the user moved on; turns=%q", texts)
@@ -202,7 +253,7 @@ func TestServer_AutoResumeIgnoresUnrelatedFailure(t *testing.T) {
 	// The window is exhausted, but the run failed for another reason.
 	_, sent, _ := limitResumeFixture(t, nil, "tool crashed: exit status 2")
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(1800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {
 		t.Fatalf("auto-resume must only follow a usage-limit failure; turns=%q", texts)
 	}

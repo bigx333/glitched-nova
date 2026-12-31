@@ -124,7 +124,7 @@ func TestMobileSecretsCardNamesTheFile(t *testing.T) {
 // The second tap of a double tap comes when the next card is in the place of
 // the one that the first tap answered.
 func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
-	for kind, button := range map[protocol.RuntimeRequestKind]string{protocol.RequestKindPermission: "Allow once", protocol.RequestKindEnvRequest: "Save to Thread"} {
+	for kind, button := range map[protocol.RuntimeRequestKind]string{protocol.RequestKindPermission: "Allow once", protocol.RequestKindEnvRequest: "Save to Thread", protocol.RequestKindClarify: "Dismiss"} {
 		be := &mockMobileBackend{}
 		st := seededAppState(be, &mockMobileHubs{})
 		for _, id := range []string{"r1", "r2", "r3"} {

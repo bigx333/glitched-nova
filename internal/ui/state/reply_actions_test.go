@@ -244,3 +244,16 @@ func TestReplyActionPillLooks(t *testing.T) {
 		}
 	}
 }
+
+// The note that a restart cut the run off is no reply of the run: its buttons go
+// to the end of the chat instead.
+func TestReplyActionIsNotAtTheNoteOfARestart(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveMessages["thr"] = []protocol.Message{{ID: protocol.CutOffNote + "r1", ThreadID: "thr", RunID: "r1", Role: protocol.RoleAssistant, Status: "aborted"}}
+	a := replyAction("act", protocol.ReplyActionStateReady, "", time.Now())
+	a.MessageID, a.RunID = "", "r1"
+	st.ApplyReplyActionDelta(a)
+	if acts := st.MessagesFor("thr")[0].Actions; len(acts) != 0 || len(st.UnattachedReplyActionsFor("thr")) != 1 {
+		t.Errorf("the note has %+v", acts)
+	}
+}

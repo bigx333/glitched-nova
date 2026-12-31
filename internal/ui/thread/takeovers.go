@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -33,6 +34,9 @@ type takeoverUIState struct {
 
 	// AllFiles has the requests whose card shows all of their changes.
 	AllFiles map[string]*ui.Signal[bool]
+
+	// Guard keeps presses meant for one card from the next.
+	Guard *chat.CardGuard
 
 	// Element ref to guard A-Z / 1-9 / Enter hotkeys when typing in "Other" field
 	OtherInput ui.Element
@@ -67,20 +71,54 @@ func (ts *takeoverUIState) step(pending []protocol.RuntimeRequest, id string, by
 	}
 }
 
-// showsPermission reports whether the stack shows a permission card of
-// pending, whose Allow takes Cmd+Enter: expanded, the active request one
-// the stack renders as a permission card. Asked as a key comes, it reads
-// the stack's state as it is.
-func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bool {
+// takesAllowKey reports whether the card that the stack shows of pending takes
+// Cmd+Enter: a permission card for its Allow, and a question card with an answer
+// for its Confirm. Asked as a key comes, it reads the stack's state as it is.
+func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.RuntimeRequest) bool {
 	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
 		return false
 	}
 	shown := pending[ts.active(pending)]
 	switch shown.Kind {
-	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
+	case protocol.RequestKindClarify:
+		if _, _, ok := confirmKey(st); !ok {
+			return false
+		}
+		questions := clarifyQuestions(shown)
+		draft := st.QuestionDraft(shown)
+		q := questions[min(max(draft.Step.Peek(), 0), len(questions)-1)]
+		return ui.Untrack(func() bool { return clarifyAnswered(q, draft.Answer(q.ID)) })
+	case protocol.RequestKindEnvRequest:
 		return false
 	}
 	return shown.ToolName != protocol.ToolCrossThreadSend && shown.Plan() == ""
+}
+
+// confirmKey returns the key of a permission card's Allow if it confirms a question
+// card, too: a key of its own, without Cmd, Ctrl or Alt, chooses or types there.
+func confirmKey(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
+	mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow)
+	return mods, key, ok && mods&^ui.Shift != 0
+}
+
+// clarifyQuestions returns what a question card asks, each with an ID.
+func clarifyQuestions(req protocol.RuntimeRequest) []protocol.ClarifyQuestion {
+	if len(req.Questions) == 0 {
+		return []protocol.ClarifyQuestion{{ID: "q-default", Prompt: req.Description, AllowOther: true}}
+	}
+	out := slices.Clone(req.Questions)
+	for i := range out {
+		if out[i].ID == "" {
+			out[i].ID = fmt.Sprintf("q-%d", i)
+		}
+	}
+	return out
+}
+
+// clarifyAnswered reports whether q of a question card has an answer to confirm.
+func clarifyAnswered(q protocol.ClarifyQuestion, a *state.QuestionAnswer) bool {
+	return len(a.Selected.Get()) > 0 ||
+		(a.UseOther.Get() || len(q.Options) == 0) && strings.TrimSpace(a.Other.Get()) != ""
 }
 
 func newTakeoverUIState() *takeoverUIState {
@@ -150,7 +188,7 @@ var clarifyDigitKeys = [9]ui.Key{
 // composerFocused reports a composer text input focused, whose typing the
 // cards' letter, digit and Enter hotkeys leave to it. bind gets the
 // stack's state as it shows, for the composer to ask which card shows
-// (showsPermission).
+// (takesAllowKey).
 func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, bind func(*takeoverUIState)) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
@@ -174,6 +212,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
 		ts := next
+		ts.Guard = chat.NewCardGuard()
 		ui.OnCleanup(func() { next = newTakeoverUIState() })
 		if bind != nil {
 			bind(ts)
@@ -215,9 +254,12 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				ts.shownID, ts.shownAt = activeReq.Key(), idx
 
 				if k.minimized {
+					ts.Guard.Show("")
 					renderTakeoverBar(st, ts, threadID, activeReq, idx, len(pending))
 					return
 				}
+
+				ts.Guard.Show(activeReq.Key())
 
 				// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
 				// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
@@ -325,7 +367,9 @@ func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Colo
 		}
 		return p.TextMuted
 	}
-	btn.OnClick(onClick)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
 	btn.Children(func() { icon(fgFn) })
 	return btn
 }
@@ -428,16 +472,8 @@ func renderClarifyTakeover(
 	composerFocused func() bool,
 ) {
 	c := ui.Current()
-	questions := req.Questions
-	if len(questions) == 0 {
-		questions = []protocol.ClarifyQuestion{
-			{
-				ID:         "q-default",
-				Prompt:     req.Description,
-				AllowOther: true,
-			},
-		}
-	}
+	guard := ts.Guard
+	questions := clarifyQuestions(req)
 	draft := st.QuestionDraft(req)
 	stepSig := draft.Step
 
@@ -452,9 +488,6 @@ func renderClarifyTakeover(
 		return s
 	}, func(step int) {
 		q := questions[step]
-		if q.ID == "" {
-			q.ID = fmt.Sprintf("q-%d", step)
-		}
 
 		picked := draft.Answer(q.ID)
 		selSig, otherSig, useOtherSig := picked.Selected, picked.Other, picked.UseOther
@@ -531,7 +564,7 @@ func renderClarifyTakeover(
 		}
 
 		canConfirmFn := func() bool {
-			return len(selSig.Get()) > 0 || (useOtherFn() && strings.TrimSpace(otherSig.Get()) != "")
+			return clarifyAnswered(q, picked)
 		}
 
 		actionFocus := ui.NewSignal("")
@@ -551,11 +584,8 @@ func renderClarifyTakeover(
 			}
 			clearActionFocus()
 			answers := make(map[string][]string, len(questions))
-			for qi, qq := range questions {
+			for _, qq := range questions {
 				qID := qq.ID
-				if qID == "" {
-					qID = fmt.Sprintf("q-%d", qi)
-				}
 				a := draft.Answer(qID)
 				vals := slices.Clone(a.Selected.Peek())
 				otherTxt := strings.TrimSpace(a.Other.Peek())
@@ -568,6 +598,17 @@ func renderClarifyTakeover(
 				Decision: "confirm",
 				Answers:  answers,
 			})
+		}
+
+		// confirmStep is what the primary button and its keys do.
+		confirmStep := func() {
+			switch {
+			case !ui.Untrack(canConfirmFn):
+			case step < len(questions)-1:
+				stepSig.Set(step + 1)
+			default:
+				confirmClarify()
+			}
 		}
 
 		// Determine counter ("1/N") and ^ / v prev/next cycling behavior.
@@ -726,15 +767,13 @@ func renderClarifyTakeover(
 					ui.Shortcut(0, ui.KeySpace, func() { choose(pointed.Peek()) })
 				})
 				ui.Show(canConfirmFn, func() {
-					ui.Shortcut(0, ui.KeyEnter, func() {
-						if step < len(questions)-1 {
-							stepSig.Set(step + 1)
-						} else {
-							confirmClarify()
-						}
-					})
+					guard.Shortcut(0, ui.KeyEnter, confirmStep)
 				})
 			})
+			// The key of a permission card's Allow, also while typing.
+			if mods, key, ok := confirmKey(st); ok {
+				ui.Show(canConfirmFn, func() { guard.Shortcut(mods, key, confirmStep) })
+			}
 
 			// They lead out of the custom answer too.
 			ui.Show(func() bool { return !composerFocused() }, func() {
@@ -763,9 +802,9 @@ func renderClarifyTakeover(
 							}, onNext)
 						}
 						takeoverMinimizeButton(ts, req.Key())
-						takeoverHeaderButton("clarify-close-"+req.Key(), "Close", "Dismiss", func(fg func() s.Color) {
+						guard.Button(takeoverHeaderButton("clarify-close-"+req.Key(), "Close", "Dismiss", func(fg func() s.Color) {
 							ui.Dynamic(func() { theme.Icon("xmark", 11, fg()) })
-						}, dismissClarify).FocusBind(actionFocus, "close")
+						}, nil), dismissClarify).FocusBind(actionFocus, "close")
 					})
 				})
 
@@ -830,14 +869,10 @@ func renderClarifyTakeover(
 										Placeholder("Type a custom answer...").
 										OnSubmit(func() {
 											if strings.TrimSpace(otherSig.Peek()) != "" {
-												if step < len(questions)-1 {
-													stepSig.Set(step + 1)
-												} else {
-													confirmClarify()
-												}
+												confirmStep()
 											}
 										})
-									inpEl := inp.Key("clarify-other-input-" + req.Key() + "-" + q.ID).
+									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
 										Ref(&ts.OtherInput).
 										Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted })).
 										Label("Type a custom answer...").
@@ -846,6 +881,7 @@ func renderClarifyTakeover(
 												selSig.Set(nil)
 											}
 										})
+									guard.Keys(inpEl, ui.KeyEnter)
 									theme.Body.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
 									theme.FieldFrame(inpEl, theme.Palette{}, theme.SizeLarge)
 								})
@@ -858,9 +894,8 @@ func renderClarifyTakeover(
 			ui.Row().Key("clarify-footer-"+req.Key()).
 				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6)).
 				Children(func() {
-					theme.Button("clarify-dismiss-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}).
-						FocusBind(actionFocus, "dismiss").
-						OnClick(dismissClarify)
+					guard.Button(theme.Button("clarify-dismiss-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}), dismissClarify).
+						FocusBind(actionFocus, "dismiss")
 					key, label, text := "clarify-confirm-"+req.Key(), "Confirm", "Confirm"
 					next := step < len(questions)-1
 					if next {
@@ -876,17 +911,10 @@ func renderClarifyTakeover(
 						})).
 						Label(label).
 						Disabled(func() bool { return !canConfirmFn() })
-					b.OnClick(func() {
-						switch {
-						case !ui.Untrack(canConfirmFn):
-						case next:
-							stepSig.Set(step + 1)
-						default:
-							confirmClarify()
-						}
-					})
+					guard.Button(b, confirmStep)
 					b.Children(func() {
 						ui.Text(text).Style(s.SingleLine(true))
+						theme.Caption.Apply(ui.Text("⌘↵")).Style(s.TextColor(func() s.Color { return theme.Current().AccentText.Alpha(0.7) }), s.SingleLine(true))
 					})
 				})
 		})
@@ -899,6 +927,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 
 	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
 	allowNow := answer("allow")
+	guard := ts.Guard
 
 	// A message to another thread is allowed that once, and by its button only:
 	// a key could allow a long text that nobody has read.
@@ -907,7 +936,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
-			ui.Shortcut(mods, key, allowNow)
+			guard.Shortcut(mods, key, allowNow)
 		}
 
 		title := req.Title
@@ -983,23 +1012,18 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					theme.Button("perm-deny-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).
-						OnClick(answer("deny"))
-					theme.Button("perm-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
-						OnClick(answer("later"))
+					guard.Button(theme.Button("perm-deny-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}), answer("deny"))
+					guard.Button(theme.Button("perm-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}), answer("later"))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if send {
-						theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow"}).
-							OnClick(allowNow)
+						guard.Button(theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow"}), allowNow)
 						return
 					}
 					if !req.OnceOnly {
-						theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
-							OnClick(answer("always"))
+						guard.Button(theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}), answer("always"))
 					}
-					theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
-						OnClick(allowNow)
+					guard.Button(theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}), allowNow)
 				})
 			})
 	})
@@ -1027,6 +1051,7 @@ func takeoverHeader(ts *takeoverUIState, reqID, icon, title string, trailing fun
 func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
 
+	guard := ts.Guard
 	crew := req.ThreadID != threadID // the value is for that thread alone
 
 	value := func(f protocol.EnvRequestField) string { return ts.envValue(req.Key(), f.Key, f.DefaultVal).Get() }
@@ -1098,7 +1123,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						inpEl := inp.Key("env-in-" + req.Key() + "-" + f.Key).
+						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
 							Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted }))
 
 						theme.Mono.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
@@ -1142,19 +1167,16 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		ui.Row().Key("env-actions-"+req.Key()).
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
-				theme.Button("env-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
-					OnClick(func() {
-						st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
-					})
+				guard.Button(theme.Button("env-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}), func() {
+					st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
+				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if !crew {
-						theme.Button("env-save-project-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).
-							Disabled(missing).
-							OnClick(func() { saveEnv(protocol.EnvScopeProject) })
+						guard.Button(theme.Button("env-save-project-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).
+							Disabled(missing), func() { saveEnv(protocol.EnvScopeProject) })
 					}
-					theme.Button("env-save-thread-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).
-						Disabled(missing).
-						OnClick(func() { saveEnv(protocol.EnvScopeThread) })
+					guard.Button(theme.Button("env-save-thread-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).
+						Disabled(missing), func() { saveEnv(protocol.EnvScopeThread) })
 				})
 			})
 	})

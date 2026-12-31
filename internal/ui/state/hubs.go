@@ -202,7 +202,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.ThreadErrors = make(map[string]string)
 	for _, msgs := range s.UnsentMessages {
 		for i := range msgs { // An older version kept them without their hub.
-			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.ID)
+			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.Key())
 		}
 	}
 	s.boatWaking = nil
@@ -218,6 +218,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
 	s.DismissedPromptSuggestions = make(map[string]string)
 	s.CommandOutputs = make(map[ItemKey]CommandOutput)
+	s.ToolInputs = nil
 	s.commandOrder = nil
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)

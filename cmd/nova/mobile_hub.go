@@ -329,7 +329,7 @@ func (m *MobileHubManager) connectActiveLocked(ctx context.Context) error {
 		if m.state != nil {
 			m.dispatchUI(func() {
 				m.applyMobileHubViewsOnUI(views, "")
-				m.state.Connection = state.ConnDisconnected
+				m.state.SetConnection(state.ConnDisconnected)
 				m.state.ConnectionError = ""
 				m.state.HubSwitching = false
 			})
@@ -576,6 +576,11 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 		_ = client.RemoveClientCacheForHub(filepath.Join(m.dataDir, client.ClientCacheFileName), hubID)
 	}
 
+	defer m.dispatchUI(func() {
+		if m.state != nil {
+			m.state.ForgetHubUnsent(hubID)
+		}
+	})
 	if wasActive {
 		m.stopActiveConnectionLocked(nil)
 		views, _ := m.snapshotRemoteViewsLocked("")
@@ -583,7 +588,7 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 			m.dispatchUI(func() {
 				m.state.SwitchToHub(state.HubProfileView{})
 				m.applyMobileHubViewsOnUI(views, "")
-				m.state.Connection = state.ConnDisconnected
+				m.state.SetConnection(state.ConnDisconnected)
 				m.state.ConnectionError = ""
 				m.state.HubSwitching = false
 			})
@@ -815,7 +820,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	if m.state != nil {
 		m.dispatchUI(func() {
 			m.state.HubSwitching = true
-			m.state.Connection = state.ConnReconnecting
+			m.state.SetConnection(state.ConnReconnecting)
 			m.state.ConnectionError = ""
 		})
 	}
@@ -892,12 +897,12 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 				}
 				switch cs {
 				case client.StateConnected:
-					m.state.Connection = state.ConnConnected
+					m.state.SetConnection(state.ConnConnected)
 					m.state.ConnectionError = ""
 				case client.StateConnecting, client.StateReconnecting:
-					m.state.Connection = state.ConnReconnecting
+					m.state.SetConnection(state.ConnReconnecting)
 				default:
-					m.state.Connection = state.ConnDisconnected
+					m.state.SetConnection(state.ConnDisconnected)
 				}
 			})
 		},
@@ -945,7 +950,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	if m.state != nil {
 		m.dispatchUI(func() {
 			m.applyMobileHubViewsOnUI(refreshedViews, refreshedActiveID)
-			m.state.Connection = state.ConnConnected
+			m.state.SetConnection(state.ConnConnected)
 			m.state.ConnectionError = ""
 			m.state.HubSwitching = false
 		})
@@ -1105,7 +1110,7 @@ func (m *MobileHubManager) markDisconnectedOnUI(err error, views []state.HubProf
 	}
 	m.dispatchUI(func() {
 		m.applyMobileHubViewsOnUI(views, activeID)
-		m.state.Connection = state.ConnDisconnected
+		m.state.SetConnection(state.ConnDisconnected)
 		m.state.ConnectionError = msg
 		m.state.HubSwitching = false
 	})

@@ -66,6 +66,48 @@ func (s *Shell) hasNewDraft() bool {
 	return s.Drafts[chat] != "" || slices.ContainsFunc(s.files().Peek(), func(f DraftFile) bool { return f.Chat == chat })
 }
 
+func (s *Shell) addDraftFiles(st *state.AppState, to string, d state.ComposerDraft) {
+	files := slices.Clone(s.files().Peek())
+	add := func(f DraftFile) {
+		s.draftFileKey++
+		f.Chat, f.key = to, s.draftFileKey
+		files = append(files, f)
+	}
+	for _, f := range d.Files {
+		add(DraftFile{Attachment: f, HubID: st.ActiveHub.ID})
+	}
+	for _, th := range d.Links {
+		add(DraftFile{Thread: th})
+	}
+	s.files().Set(files)
+}
+
+// addDraftText puts text above what the draft has.
+func (s *Shell) addDraftText(to, text string) {
+	if s.DraftChat == to {
+		s.DraftText = state.JoinDrafts(text, s.DraftText)
+	} else if text != "" {
+		if s.Drafts == nil {
+			s.Drafts = make(map[string]string)
+		}
+		s.Drafts[to] = state.JoinDrafts(text, s.Drafts[to])
+	}
+}
+
+// addToDraft adds d to the draft of a thread of the active hub, or without one of
+// the new chat.
+func (s *Shell) addToDraft(st *state.AppState, threadID string, d state.ComposerDraft) {
+	s.syncDraft(st)
+	hub, _, _ := strings.Cut(s.DraftChat, " ")
+	to := state.DraftKey(cmp.Or(st.ActiveHub.ID, hub), threadID)
+	s.addDraftFiles(st, to, d)
+	s.addDraftText(to, d.Text)
+	if s.DraftChat == to && s.draftTextSig != nil {
+		s.draftTextSig.Set(s.DraftText)
+	}
+	s.touch()
+}
+
 // dismissLaunch dismisses a launch and puts what it was to do into the draft of
 // a new chat, which opens if the launch was on the screen.
 func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
@@ -95,27 +137,10 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 			files[i].Chat, kept = to, true
 		}
 	}
-	add := func(f DraftFile) {
-		s.draftFileKey++
-		f.Chat, f.key = to, s.draftFileKey
-		files = append(files, f)
-	}
-	for _, f := range d.Files {
-		add(DraftFile{Attachment: f, HubID: st.ActiveHub.ID})
-	}
-	for _, th := range d.Links {
-		add(DraftFile{Thread: th})
-	}
 	s.files().Set(files)
+	s.addDraftFiles(st, to, d)
 	s.leaveThread(st, id, captain)
-	if s.DraftChat == to {
-		s.DraftText = state.JoinDrafts(d.Text, s.DraftText)
-	} else if d.Text != "" {
-		if s.Drafts == nil {
-			s.Drafts = make(map[string]string)
-		}
-		s.Drafts[to] = state.JoinDrafts(d.Text, s.Drafts[to])
-	}
+	s.addDraftText(to, d.Text)
 	switch {
 	case !kept:
 	case shown:

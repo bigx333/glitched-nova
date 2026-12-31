@@ -104,3 +104,70 @@ func TestPhoneUnsentMessageStaysWithItsChat(t *testing.T) {
 		t.Fatalf("draft %q, unsent %+v", sh.DraftText, st.UnsentMessages)
 	}
 }
+
+// As on the desktop, a message written while the hub is away waits above the box.
+func TestPhoneMessageWaitsForTheHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+	sh := NewShell()
+	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
+	messagesLoaded(st, sh, "th-1")
+	tt := newPhoneTester(t, st, sh)
+	tt.Resize(320, 640)
+	tt.Frame()
+	st.SetConnection(state.ConnReconnecting)
+	st.Touch(state.DomainConnection)
+	send := func(text string) {
+		sh.DraftText = text
+		sh.Sync()
+		tt.Frame()
+		tt.Frame()
+		tapByLabel(t, tt, "Send message")
+		tt.Frame()
+	}
+	texts := []string{"Check the build", "And a second message that is far too long for one line"}
+	send(texts[0])
+	send(texts[1])
+	if sh.DraftText != "" || len(be.sent) != 0 || len(st.Toasts) != 0 {
+		t.Fatalf("box %q, sent %+v, toasts %+v", sh.DraftText, be.sent, st.Toasts)
+	}
+	wantTexts(t, tt, "Goes out when the hub is back (2)")
+	wantNoTexts(t, tt, "Send again")
+	for _, text := range texts {
+		edit, drop := findRect(t, tt, "Edit: "+text), findRect(t, tt, "Remove: "+text)
+		if edit.H < HitMin || drop.H < HitMin || edit.X < 0 || edit.X+edit.W > drop.X || drop.X+drop.W > 320 {
+			t.Errorf("%q: Edit %+v, Remove %+v", text, edit, drop)
+		}
+	}
+	tapByLabel(t, tt, "Edit: "+texts[1])
+	tt.Frame()
+	if sh.DraftText != texts[1] || len(st.Unsent("th-1")) != 1 {
+		t.Fatalf("box %q, waiting %+v", sh.DraftText, st.Unsent("th-1"))
+	}
+	st.SetConnection(state.ConnConnected)
+	st.ShowThreads(st.Threads)
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	if len(be.sent) != 1 || be.sent[0].Text != texts[0] || len(st.UnsentMessages) != 0 {
+		t.Fatalf("sent %+v, left %+v", be.sent, st.UnsentMessages)
+	}
+
+	// Nor is anything lost that can't wait, or whose thread is deleted.
+	st.LoadUnsent(nil, nil, context.Canceled)
+	st.SetConnection(state.ConnReconnecting)
+	tapByLabel(t, tt, "Send message")
+	tt.Frame()
+	if sh.DraftText != texts[1] {
+		t.Errorf("box %q", sh.DraftText)
+	}
+	st.LoadUnsent(nil, nil, nil)
+	send(texts[0])
+	st.RemoveThread("th-1")
+	tt.Frame()
+	st.Toasts[len(st.Toasts)-1].OnAction()
+	tt.Frame()
+	if !sh.ComposingNew || sh.DraftText != texts[0] {
+		t.Errorf("a new chat has %q", sh.DraftText)
+	}
+}

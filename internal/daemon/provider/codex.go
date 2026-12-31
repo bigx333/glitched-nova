@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2544,7 +2545,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			},
 		})
 
-	case "item/commandExecution/outputDelta":
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
 		var p struct {
 			ItemID string `json:"itemId"`
 			Delta  string `json:"delta"`
@@ -2571,29 +2572,6 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 				Stream:     stream,
 				Chunk:      p.Delta,
 				Offset:     offset,
-			},
-		})
-
-	case "item/fileChange/outputDelta":
-		var p struct {
-			ItemID string `json:"itemId"`
-			Delta  string `json:"delta"`
-		}
-		_ = json.Unmarshal(params, &p)
-		if p.Delta == "" {
-			return
-		}
-		s.emit(AgentEvent{
-			Kind: EventToolCallUpdate,
-			Raw:  append(json.RawMessage(nil), rawLine...),
-			ToolCallUpdate: &ToolCallUpdateEvent{
-				ItemID:        p.ItemID,
-				ToolCallID:    p.ItemID,
-				Kind:          protocol.TurnItemFileEdit,
-				Phase:         protocol.TurnPhaseRunning,
-				ToolName:      "fileChange",
-				Title:         "File changes",
-				OutputPreview: truncatePreview(p.Delta, 500),
 			},
 		})
 
@@ -2632,6 +2610,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
 			u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 			s.adapter.rateLimits.apply(u)
+			s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: &u})
 		}
 
 	case "turn/plan/updated":
@@ -2697,19 +2676,21 @@ func (w *codexWord) UnmarshalJSON(raw []byte) error {
 }
 
 type codexItemPayload struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	Status           string `json:"status"`
-	Text             string `json:"text"`
-	Command          any    `json:"command"`
-	AggregatedOutput string `json:"aggregatedOutput"`
-	ExitCode         *int   `json:"exitCode"`
-	DurationMs       int64  `json:"durationMs"`
-	Server           string `json:"server"`
-	Tool             string `json:"tool"`
-	Query            string `json:"query"`
-	Error            codexWord `json:"error"`
-	Changes          []codexChange `json:"changes"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	Status           string          `json:"status"`
+	Text             string          `json:"text"`
+	Command          any             `json:"command"`
+	AggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode         *int            `json:"exitCode"`
+	DurationMs       int64           `json:"durationMs"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Query            string          `json:"query"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Result           json.RawMessage `json:"result"`
+	Error            codexWord       `json:"error"`
+	Changes          []codexChange   `json:"changes"`
 }
 
 type codexChange struct {
@@ -2780,6 +2761,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 			ToolName:     toolName,
 			Title:        title,
 			InputSummary: summary,
+			InputJSON:    it.input(),
 			TouchedPaths: paths,
 		},
 	})
@@ -2882,7 +2864,8 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 			ToolName:      toolName,
 			Title:         title,
 			InputSummary:  summary,
-			OutputPreview: truncatePreview(it.AggregatedOutput, 500),
+			InputJSON:     it.input(),
+			OutputPreview: strings.TrimSpace(it.output()),
 			TouchedPaths:  paths,
 			ExitCode:      it.ExitCode,
 			DurationMs:    dur,
@@ -3223,6 +3206,52 @@ func (s *codexSession) launchPromptSuggestionSample(nativeThreadID, turnID, runI
 	}()
 }
 
+// output returns what the call printed, or what an MCP tool answered.
+func (it codexItemPayload) output() string {
+	if it.Type != "mcpToolCall" || it.AggregatedOutput != "" {
+		return it.AggregatedOutput
+	}
+	var result struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured json.RawMessage `json:"structuredContent"`
+	}
+	_ = json.Unmarshal(it.Result, &result)
+	var texts []string
+	for _, c := range result.Content {
+		if c.Text != "" {
+			texts = append(texts, c.Text)
+		}
+	}
+	text := strings.Join(texts, "\n")
+	var structured, same any
+	if json.Unmarshal(result.Structured, &structured) != nil || structured == nil {
+		return text
+	}
+	if json.Unmarshal([]byte(text), &same) == nil && reflect.DeepEqual(same, structured) {
+		return text // Many tools give their answer in both forms.
+	}
+	// The data comes first: long texts lose their end.
+	return strings.TrimSpace(string(result.Structured) + "\n" + text)
+}
+
+// input returns the arguments of the call as a JSON object, or "".
+func (it codexItemPayload) input() string {
+	switch it.Type {
+	case "mcpToolCall":
+		if args := bytes.TrimSpace(it.Arguments); bytes.HasPrefix(args, []byte("{")) {
+			return string(args)
+		}
+	case "commandExecution":
+		if cmd := formatCodexCommand(it.Command); cmd != "" {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			return string(raw)
+		}
+	}
+	return ""
+}
+
 func describeCodexItem(it codexItemPayload) (protocol.TurnItemKind, string, string, string, []string) {
 	switch it.Type {
 	case "commandExecution":
@@ -3329,6 +3358,19 @@ func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
 		return ""
 	}
 	return accountpool.CodexLoginKey(raw)
+}
+
+// LoginID implements LoginTeller. An API key names no account, so its file tells it
+// from others. That also holds for a login that Codex renews, which is another then.
+func (a *CodexAdapter) LoginID(env map[string]string) string {
+	if key := a.loginAccountKey(env); key != "" {
+		return key
+	}
+	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(env), "auth.json"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	return loginHash(string(raw))
 }
 
 func (a *CodexAdapter) loginKey() string { return a.loginAccountKey() }

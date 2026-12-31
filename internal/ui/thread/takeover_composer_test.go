@@ -57,6 +57,7 @@ func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
 		}
 		tt.KeyRelease(0, k.key)
 	}
+	readCard(tt)
 	tt.Key(0, ui.KeyEnter)
 	if n := len(st.PendingRequestsFor(tid)); n != 1 {
 		t.Fatalf("the card's Enter confirmed it over the composer: %d pending", n)
@@ -66,6 +67,7 @@ func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
 		t.Fatalf("composer didn't send helloa2: %+v", msgs)
 	}
 	// The card's options are as picked: the typing toggled none.
+	readCard(tt)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Confirm: %v", err)
 	}
@@ -101,6 +103,7 @@ func TestCmdEnterAllowsPermissionOverFocusedComposer(t *testing.T) {
 			t.Fatalf("focus composer: %v", err)
 		}
 		tt.Type(draft)
+		readCard(tt)
 		tt.Key(ui.Cmd, ui.KeyEnter)
 		if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "allow" {
 			t.Fatalf("draft %q: Cmd+Enter didn't allow the card: %+v", draft, mb.resolvedRequests)
@@ -146,6 +149,7 @@ func TestCmdEnterSendsWhenPermissionCardHidden(t *testing.T) {
 			t.Fatalf("%s: focus composer: %v", tc, err)
 		}
 		tt.Type("ship it")
+		readCard(tt)
 		tt.Key(ui.Cmd, ui.KeyEnter)
 		if len(mb.resolvedRequests) != 0 {
 			t.Fatalf("%s: Cmd+Enter resolved a hidden card: %+v", tc, mb.resolvedRequests)
@@ -182,6 +186,7 @@ func TestCmdEnterAllowsSwitchedPermissionCard(t *testing.T) {
 		t.Fatalf("focus composer: %v", err)
 	}
 	tt.Type("draft")
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "req-two" || mb.resolvedRequests[0].Resolution.Decision != "allow" {
 		t.Fatalf("Cmd+Enter after switching cards: resolved %+v, messages %d", mb.resolvedRequests, len(st.ActiveMessages[tid]))
@@ -211,10 +216,12 @@ func TestSendCardIsAllowedByItsButtonOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Type("ship it")
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 0 || len(st.ActiveMessages[tid]) == 0 {
 		t.Fatalf("Cmd+Enter answered the card: %+v", mb.resolvedRequests)
 	}
+	readCard(tt)
 	if err := tt.Click("Allow"); err != nil {
 		t.Fatal(err)
 	}
