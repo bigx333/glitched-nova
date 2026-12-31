@@ -70,6 +70,9 @@ func TestTypedInputIsNotJournaled(t *testing.T) {
 	send("type", "mcp__nova-browser__browser_type", `{"text":"`+typed+`"}`, protocol.TurnPhaseRunning)
 	send("inner", "mcp__nova__tool_call", `{"name":"request_credentials","arguments":{"reason":"`+typed+`"}}`, protocol.TurnPhaseRunning)
 	send("part", "Bash", `{"command":"export X=supersecretval`, protocol.TurnPhaseForming)
+	// A later message of the call without the name of its tool.
+	b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, Raw: json.RawMessage(`{"update":{"toolCallId":"type","rawInput":{"text":"` + typed + `"}}}`),
+		ToolCallUpdate: &provider.ToolCallUpdateEvent{ItemID: "type", ToolCallID: "type", Phase: protocol.TurnPhaseRunning, ToolName: "browser_type"}})
 	for _, id := range []string{"type", "inner", "part"} {
 		item, err := b.st.GetTurnItem(b.ctx, id)
 		if err != nil {

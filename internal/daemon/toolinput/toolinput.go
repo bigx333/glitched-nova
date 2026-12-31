@@ -44,7 +44,7 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	name := bareName(toolName)
 	mcp = mcp || name == "tool_call" || strings.Contains(toolName, "__")
 	raw := strings.HasPrefix(strings.TrimSpace(summary), "{")
-	if typing.MatchString(name) {
+	if Typing(toolName) {
 		return "", ""
 	}
 	v, whole := parse(input)
@@ -68,6 +68,9 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	}
 	return input, summary
 }
+
+// Typing reports whether nothing of a tool's arguments may be kept.
+func Typing(toolName string) bool { return typing.MatchString(bareName(toolName)) }
 
 // Raw hides the arguments that Filter does in a message of an agent.
 func Raw(message json.RawMessage) json.RawMessage {

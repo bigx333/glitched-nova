@@ -56,6 +56,8 @@ func TestOffersFullOutputOnlyIfCut(t *testing.T) {
 		"the end of a long one":    {command, strings.Repeat("x", 4096), "", 9000, true},
 		"printed live":             {command, "a lot...", "a lot of text", 9000, false},
 		"connected late":           {command, "a lot...", "of text", 9000, true},
+		"cut, not journaled":       {command, "a lot...", "", 0, false},
+		"longer than the app has":  {command, "xx...", strings.Repeat("x", state.MaxLiveCommandOutputBytes), 9000, true},
 		"an answer, not journaled": {mcp, "a lot...", "", 0, false},
 	} {
 		st := state.NewAppState(answersHub{})

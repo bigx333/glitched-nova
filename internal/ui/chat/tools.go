@@ -64,14 +64,14 @@ const maxPreview = 4096
 // outputCut reports whether shown isn't all that a call has printed. Only of
 // what is in the hub's journal is there more to load.
 func outputCut(item protocol.TurnItem, shown string) bool {
-	if item.JournalLength == 0 && item.Kind != protocol.TurnItemCommand {
-		return false
-	}
 	if shown == item.OutputPreview {
-		if shown == "" {
+		if item.JournalLength == 0 || shown == "" {
 			return item.JournalLength > 0
 		}
 		return strings.HasSuffix(shown, "...") || len(shown) >= maxPreview
+	}
+	if len(shown) >= state.MaxLiveCommandOutputBytes {
+		return true // The app keeps the end of it.
 	}
 	// It was printed live. If it begins as the output does, nothing is missing.
 	text := strings.TrimSpace(shown)

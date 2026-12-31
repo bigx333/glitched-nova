@@ -4283,6 +4283,9 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 // filterToolInput leaves out arguments of tool calls that nobody may read
 // later, before anything of ev is stored or shown.
 func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if tc := ev.ToolCallUpdate; tc != nil && toolinput.Typing(tc.ToolName) {
+		ev.Raw = nil // Not every agent repeats the name of the tool in it.
+	}
 	if len(ev.Raw) > 0 {
 		ev.Raw = toolinput.Raw(ev.Raw)
 	}

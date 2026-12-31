@@ -27,6 +27,9 @@ func Diff(old, new string) []DiffPart {
 		return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
 	}
 	a, b := split(old), split(new)
+	if old != new && slices.Equal(a, b) { // but for the line break at the end
+		a, b = strings.Split(old, "\n"), strings.Split(new, "\n")
+	}
 	head := 0
 	for head < min(len(a), len(b)) && a[head] == b[head] {
 		head++

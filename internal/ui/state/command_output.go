@@ -21,24 +21,24 @@ type CommandOutput struct {
 // hub's preview shows, and "Load full output" brings all of it back.
 const maxCommandOutputs = 200
 
-// maxLiveCommandOutputBytes caps retained live streaming command output per
+// MaxLiveCommandOutputBytes caps retained live streaming command output per
 // item; "Load full output" reads the complete journal from the hub on demand.
-const maxLiveCommandOutputBytes = 256 << 10
+const MaxLiveCommandOutputBytes = 256 << 10
 
 func appendLiveCommandOutput(cur, chunk string, replace bool) string {
-	if replace || len(chunk) >= maxLiveCommandOutputBytes {
-		if len(chunk) > maxLiveCommandOutputBytes {
-			return strings.Clone(chunk[len(chunk)-maxLiveCommandOutputBytes:])
+	if replace || len(chunk) >= MaxLiveCommandOutputBytes {
+		if len(chunk) > MaxLiveCommandOutputBytes {
+			return strings.Clone(chunk[len(chunk)-MaxLiveCommandOutputBytes:])
 		}
 		return chunk
 	}
 	if len(chunk) == 0 {
-		if len(cur) > maxLiveCommandOutputBytes {
-			return strings.Clone(cur[len(cur)-maxLiveCommandOutputBytes:])
+		if len(cur) > MaxLiveCommandOutputBytes {
+			return strings.Clone(cur[len(cur)-MaxLiveCommandOutputBytes:])
 		}
 		return cur
 	}
-	keep := maxLiveCommandOutputBytes - len(chunk)
+	keep := MaxLiveCommandOutputBytes - len(chunk)
 	if len(cur) > keep {
 		cur = cur[len(cur)-keep:]
 	}

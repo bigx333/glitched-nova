@@ -3000,6 +3000,7 @@ func (it codexItemPayload) output() string {
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
+		Structured json.RawMessage `json:"structuredContent"`
 	}
 	_ = json.Unmarshal(it.Result, &result)
 	var texts []string
@@ -3007,6 +3008,9 @@ func (it codexItemPayload) output() string {
 		if c.Text != "" {
 			texts = append(texts, c.Text)
 		}
+	}
+	if len(texts) == 0 && string(result.Structured) != "null" {
+		return string(result.Structured)
 	}
 	return strings.Join(texts, "\n")
 }
