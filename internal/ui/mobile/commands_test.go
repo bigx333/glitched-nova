@@ -142,6 +142,11 @@ func TestMobileMentions(t *testing.T) {
 	if sh.DraftText != "Look at @cmd/main.go " {
 		t.Errorf("the draft is %q", sh.DraftText)
 	}
+	sh.draftTextSig.Set("Look at @cmd/main.g") // as Backspace over a selection
+	ui.Flush()
+	if sh.DraftText != "Look at " {
+		t.Errorf("a chip is deleted in parts: %q", sh.DraftText)
+	}
 	write("Like in @work")
 	if offers("Mention Work elsewhere") {
 		t.Error("a thread on another machine is offered")
