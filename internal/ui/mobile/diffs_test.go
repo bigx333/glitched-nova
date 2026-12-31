@@ -261,7 +261,7 @@ func TestPhoneDiffsLateAnswer(t *testing.T) {
 func TestPhoneDiffsDraftsAreWritten(t *testing.T) {
 	_, st, sh, _ := diffsPhone(t)
 	d := perHub(sh, newDiffsUI)
-	d.of("th-1").SuggestPRTitle(st, "th-1")
+	d.of("th-1").SuggestPR(st, st.RunAsync, "th-1")
 	if d.of("th-1").PRTitle.Peek() == "" {
 		t.Fatal("no title is suggested")
 	}

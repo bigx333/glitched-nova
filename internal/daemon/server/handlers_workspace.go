@@ -959,7 +959,7 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		if res.PullRequest, err = s.createPRWithArtifacts(ctx, p); err != nil {
 			if res.Pushed != "" && res.Number == 0 {
-				err = fmt.Errorf("pushed %s, but no pull request was created: %w", res.Pushed, err)
+				err = withLead(fmt.Sprintf("pushed %s, but no pull request was created: ", res.Pushed), err)
 			}
 			return nil, err
 		}

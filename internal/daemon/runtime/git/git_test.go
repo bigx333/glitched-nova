@@ -738,7 +738,7 @@ esac
 	if err := client.Review(ctx, protocol.PRReviewParams{RepoPath: repoDir, Number: 12, Event: "APPROVE", Body: "ship it"}); err != nil {
 		t.Fatalf("Review: %v", err)
 	}
-	if err := client.Merge(ctx, protocol.PRMergeParams{RepoPath: repoDir, Number: 12, Method: "squash", DeleteBranch: true}); err != nil {
+	if err := client.Merge(ctx, protocol.PRMergeParams{RepoPath: repoDir, Number: 12, Method: "squash", DeleteBranch: true, HeadSHA: "abc123"}); err != nil {
 		t.Fatalf("Merge: %v", err)
 	}
 	if err := client.Close(ctx, repoDir, 12); err != nil {

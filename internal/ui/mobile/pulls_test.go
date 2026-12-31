@@ -97,6 +97,7 @@ func phonePulls(now time.Time, repo string) []protocol.PullRequest {
 		}
 	}
 	first := pr(41, "Keep the scroll position of the thread list while a Captain's crew is running on many machines", "phone-keep-the-scroll-position-of-the-thread-list", protocol.PullStateOpen)
+	first.HeadSHA = "abc"
 	first.Checks, first.Mergeable, first.ReviewDecision = checks, "MERGEABLE", "REVIEW_REQUIRED"
 	first.Reviewers, first.Labels = []string{"octocat", "release-captain"}, []string{"phone", "performance"}
 	first.Body = "The list is measured **twice** per frame.\n\n- Measure it once\n- Keep the place when a row grows\n\n`go test ./internal/ui/mobile` passes."
@@ -277,9 +278,12 @@ func TestPhonePullActions(t *testing.T) {
 	tapByLabel(t, tt, "Squash & Merge")
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "Squash and merge?")
+	if body := st.Modal.Body; !strings.Contains(body, "become one on main.\n\n1 check failed. 1 check not finished.") {
+		t.Errorf("asks %q", body)
+	}
 	old := st.Modal.OnConfirm
 	press(t, tt, "Merge")
-	last(protocol.PRMergeParams{RepoPath: repo, Number: 41, Method: "squash"})
+	last(protocol.PRMergeParams{RepoPath: repo, Number: 41, Method: "squash", HeadSHA: "abc"})
 	if pr := pulls.Find(st, id); pr.State != protocol.PullStateMerged {
 		t.Fatalf("it is %q", pr.State)
 	}

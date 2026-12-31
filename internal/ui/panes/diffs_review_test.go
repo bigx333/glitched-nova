@@ -36,6 +36,8 @@ type diffReviewMockBackend struct {
 	pushGate  chan struct{}
 	pushStart chan struct{}
 	prErr     error
+	prDraft   protocol.PullDraft
+	status    protocol.GitStatus
 	prResult  protocol.PullRequest
 	diffFiles []protocol.DiffFile
 
@@ -120,9 +122,24 @@ func (b *diffReviewMockBackend) Call(_ context.Context, method string, params an
 		if err != nil {
 			return err
 		}
-		if res, ok := result.(*protocol.PullRequest); ok {
-			*res = pr
+		if res, ok := result.(*protocol.PRCreateResult); ok {
+			res.PullRequest = pr
 		}
+		return nil
+
+	case protocol.MethodPRDraft:
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.prDraft.Branch == "" {
+			return state.ErrBackendUnavailable
+		}
+		*result.(*protocol.PullDraft) = b.prDraft
+		return nil
+
+	case protocol.MethodGitStatus:
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		*result.(*protocol.GitStatus) = b.status
 		return nil
 
 	case protocol.MethodGitDiff:
@@ -724,6 +741,8 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 
 func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	bk := &diffReviewMockBackend{
+		prDraft: protocol.PullDraft{Branch: "feat/diff-review", Base: "main", Title: "Queue comments on a diff", Local: true, Known: true, Commits: 1, Uncommitted: 2},
+		status:  protocol.GitStatus{Unpushed: 1, Modified: []string{"a", "b"}},
 		prResult: protocol.PullRequest{
 			ID:         "org/nova#42",
 			Number:     42,
@@ -777,6 +796,9 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	if tt.HasText("Commit & Push") {
 		t.Fatalf("expected Commit strip closed when Open PR opens; texts=%q", tt.Texts())
 	}
+	waitUntil(t, tt, "what opening it does first", func() bool {
+		return tt.HasText("Pushes feat/diff-review first. 2 files uncommitted, which it won't have.")
+	})
 	if !tt.HasText("Create PR") || !tt.HasText("Draft") || !tt.HasText("PR title") {
 		t.Fatalf("expected Open PR strip controls; texts=%q", tt.Texts())
 	}
@@ -807,7 +829,7 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 
 	prp := bk.snapshotPRs()[0]
 	if prp.RepoPath != "/workspace/nova-wt" ||
-		prp.Title != "Add diff review bar" ||
+		prp.Title != "Queue comments on a diff" || // of the commit, not of the chat
 		prp.Body != "Batch inline comments and quick git bar." ||
 		prp.BaseBranch != "main" ||
 		prp.HeadBranch != "feat/diff-review" ||
@@ -832,16 +854,20 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 		t.Fatalf("expected created PR appended to st.Pulls, got %+v", st.Pulls)
 	}
 
-	// Verify fallback to branch name when thread title is empty + inline error on failure
+	waitUntil(t, tt, "what isn't on GitHub", func() bool { return tt.HasText("1 commit not pushed · 2 files uncommitted") })
+
+	// Verify fallback to branch name when an older hub suggests nothing + inline error on failure
 	st.Threads[0].Title = ""
 	st.Threads[0].Branch = "feat/fallback-branch"
 	bk.mu.Lock()
 	bk.prErr = errors.New("gh: authentication required")
+	bk.prDraft = protocol.PullDraft{}
 	bk.mu.Unlock()
 
 	if err := tt.Click("Open PR"); err != nil {
 		t.Fatalf("click Open PR #2 failed: %v", err)
 	}
+	waitUntil(t, tt, "the branch as a title", func() bool { return tt.HasText("feat/fallback-branch") })
 	if err := tt.Click("Create PR"); err != nil {
 		t.Fatalf("click Create PR #2 failed: %v", err)
 	}

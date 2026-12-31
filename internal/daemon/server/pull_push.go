@@ -10,6 +10,18 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// withLead puts lead before the message of err. Wrapping alone doesn't: of an
+// error with a code, only its own message reaches the app.
+func withLead(lead string, err error) error {
+	var coded *protocol.RPCError
+	if !errors.As(err, &coded) {
+		return fmt.Errorf("%s%w", lead, err)
+	}
+	e := *coded
+	e.Message = lead + e.Message
+	return &e
+}
+
 // pushForPR pushes the branch of a pull request that is to be opened. GitHub
 // only has what was pushed, so without this it would open one without the
 // newest commits, or none. If the push fails, no pull request is opened.
@@ -41,7 +53,7 @@ func (s *Server) pushForPR(ctx context.Context, p *protocol.PRCreateParams) (pus
 		return "", 0, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, why, false)
 	}
 	if err := s.git.PushForPull(git.Asked(ctx), dir, d); err != nil {
-		return "", 0, fmt.Errorf("no pull request was created, as pushing %s failed: %w", d.Branch, s.gitRefused(ctx, err))
+		return "", 0, withLead(fmt.Sprintf("no pull request was created, as pushing %s failed: ", d.Branch), s.gitRefused(ctx, err))
 	}
 	return d.Branch, d.Uncommitted, nil
 }

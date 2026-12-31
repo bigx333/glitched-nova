@@ -1,0 +1,114 @@
+package git
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
+)
+
+// A pull request says what its commits say.
+func TestPullDraftIsFromTheCommits(t *testing.T) {
+	t.Parallel()
+	r := NewRunner()
+	dir := initTestRepo(t, r)
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, dir, "checkout", "-qb", "feat/diff-viewer")
+	draft := func(head, base string) protocol.PullDraft {
+		t.Helper()
+		d, err := r.PullDraft(t.Context(), dir, head, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if d := draft("", "main"); d.Title != "" || !d.Known || d.Commits != 0 || !d.Local || d.Branch != "feat/diff-viewer" {
+		t.Fatalf("without commits: %+v", d)
+	}
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Show diffs side by side", "-m", "They were hard to read.\n\nCloses #4")
+	if d := draft("HEAD", "main"); d.Title != "Show diffs side by side" || d.Body != "They were hard to read.\n\nCloses #4" {
+		t.Fatalf("with one commit: %+v", d)
+	}
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Wrap long lines", "-m", "A detail")
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := draft("feat/diff-viewer", "main"); d.Title != "Diff viewer" || d.Body != "- Show diffs side by side\n- Wrap long lines" || d.Commits != 2 || d.Uncommitted != 1 {
+		t.Fatalf("with two commits: %+v", d)
+	}
+	if d := draft("someone:their-branch", "main"); d.Local || d.Title != "" {
+		t.Fatalf("a branch of a fork: %+v", d)
+	}
+	if _, err := r.PullDraft(t.Context(), dir, "--all", "main"); err == nil {
+		t.Fatal("an option passes for a branch")
+	}
+}
+
+func TestStatusCountsWhatIsNotPushed(t *testing.T) {
+	t.Parallel()
+	r := NewRunner()
+	dir := initTestRepo(t, r)
+	bare := t.TempDir()
+	gitIn(t, bare, "init", "-q", "--bare")
+	gitIn(t, dir, "remote", "set-url", "origin", bare)
+	gitIn(t, dir, "push", "-q", "-u", "origin", "main")
+	unsent := func() string {
+		t.Helper()
+		st, err := r.Status(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Unsent()
+	}
+	if got := unsent(); got != "" {
+		t.Fatalf("all is pushed, but %q", got)
+	}
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "One")
+	if got := unsent(); got != "1 commit not pushed" {
+		t.Fatalf("got %q", got)
+	}
+	gitIn(t, dir, "checkout", "-qb", "new-branch") // without an upstream
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Two")
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := unsent(); got != "2 commits not pushed · 2 files uncommitted" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Only what the user saw is merged, and nothing with conflicts.
+func TestMergeRefusesWhatTheUserDidNotSee(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		seen, now, mergeable string
+		why                  string // "" if it is merged
+	}{
+		"as seen":            {"abc", "abc", "MERGEABLE", ""},
+		"not known yet":      {"abc", "abc", "UNKNOWN", ""},
+		"pushed since":       {"abc", "def", "MERGEABLE", "other commits"},
+		"conflicts":          {"abc", "abc", "CONFLICTING", "conflicts with main"},
+		"an app that is old": {"", "abc", "MERGEABLE", "Update it"},
+	} {
+		dir := t.TempDir()
+		gh, log := filepath.Join(dir, "gh"), filepath.Join(dir, "merged")
+		testscript.Write(t, gh, "#!/bin/sh\ncase \"$2\" in\n view) echo '{\"headRefOid\":\""+c.now+"\",\"mergeable\":\""+c.mergeable+"\",\"baseRefName\":\"main\"}';;\n merge) echo \"$*\" > '"+log+"';;\n *) exit 1;;\nesac\n")
+		err := NewPullsClient(NewRunner(), WithGHBinary(gh)).Merge(t.Context(), protocol.PRMergeParams{RepoPath: dir, Number: 7, Method: "squash", HeadSHA: c.seen})
+		merged, readErr := os.ReadFile(log)
+		if c.why == "" {
+			if err != nil || strings.TrimSpace(string(merged)) != "pr merge 7 --match-head-commit abc --squash" {
+				t.Errorf("%s: %v, ran %q", name, err, merged)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.why) || !errors.Is(readErr, os.ErrNotExist) {
+			t.Errorf("%s: %v, ran %q", name, err, merged)
+		}
+	}
+}

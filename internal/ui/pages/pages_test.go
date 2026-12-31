@@ -1598,6 +1598,14 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Squash & Merge"); err != nil {
 		t.Fatalf("click Squash & Merge: %v", err)
 	}
+	if len(bk.callsFor(protocol.MethodPRMerge)) != 0 || st.Modal == nil || st.Modal.Title != "Squash and merge?" {
+		t.Fatalf("it doesn't ask first: %+v", st.Modal)
+	}
+	tt.Frame()
+	if err := tt.Click("Merge"); err != nil {
+		t.Fatalf("click Merge: %v", err)
+	}
+	tt.Advance(time.Second)
 	mergeCalls := bk.callsFor(protocol.MethodPRMerge)
 	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.merge with RepoPath, got %+v", mergeCalls)
