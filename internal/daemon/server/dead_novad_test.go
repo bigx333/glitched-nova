@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -380,30 +381,43 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 	}
 }
 
-// After a restart the hub doesn't know yet who a sandbox is. Another program that has
-// novad's port, and says that it is ready, must not get the hub's login.
+// Another program that has novad's port, and says that it is ready, must not get the
+// hub's login. After a restart the hub doesn't know yet who the sandbox is, and
+// before, the program can say the same as novad, which tells everybody who it is.
 func TestNoLoginForAnotherProgramOnNovadsPort(t *testing.T) {
+	for _, restarted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the hub restarted: %v", restarted), func(t *testing.T) { noLoginForAnotherProgram(t, restarted) })
+	}
+}
+
+func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 	h := newTokenHub(t)
-	h.disconnect()
-	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
-	if err := h.hub.Shutdown(t.Context()); err != nil {
+	if err := h.reconnect(); err != nil {
 		t.Fatal(err)
 	}
+	id := strings.TrimSpace(h.box.novad.HostID())
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
 	h.box.stop()
 	var logins atomic.Int32
 	other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			logins.Add(1)
 		}
-		_, _ = w.Write([]byte(`{"ready":true,"ticket":"x","activeRuns":1}`))
+		_, _ = fmt.Fprintf(w, `{"ready":true,"ticket":"x","activeRuns":1,"hostId":%q}`, id)
 	})
 	h.box.other.Store(&other)
 	h.box.answers.Store(askPort, "nova-port:other python3\n")
 	before := h.box.bootstraps()
-	dir := filepath.Dir(h.path)
-	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
-	h.hub = startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
-	h.cli = newConnectedClient(t, h.hub, h.hub.Tokens().Full, protocol.ScopeFull)
+	if restarted {
+		if err := h.hub.Shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(h.path)
+		secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+		h.hub = startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
+		h.cli = newConnectedClient(t, h.hub, h.hub.Tokens().Full, protocol.ScopeFull)
+	}
 	for use, do := range map[string]func() error{
 		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
 		"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err },
@@ -415,6 +429,40 @@ func TestNoLoginForAnotherProgramOnNovadsPort(t *testing.T) {
 		if n := logins.Swap(0); n != 0 || h.box.bootstraps() != before || !h.sandboxMeta().NeedsBootstrap {
 			t.Errorf("%s: %d logins, set up %d times, %+v", use, n, h.box.bootstraps()-before, h.sandboxMeta())
 		}
+	}
+}
+
+// Boat gave a machine an older disk, or somebody put another novad there. The hub
+// keeps to the one that it knows until the user stops and starts the machine.
+func TestAnotherNovadIsNotReplaced(t *testing.T) {
+	const want = "Another Nova runs on this machine"
+	h := newTokenHub(t)
+	if err := h.reconnect(); err != nil { // The hub knows it now.
+		t.Fatal(err)
+	}
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	if err := os.WriteFile(filepath.Join(h.box.dir, "host-id"), []byte("11111111-2222-4333-8444-555555555555\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.box.restart()
+	h.box.answers.Store("curl -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
+	before := h.box.bootstraps()
+	for use, do := range map[string]func() error{
+		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
+		"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err },
+		"start":   h.start,
+	} {
+		if err := do(); err == nil || !strings.Contains(err.Error(), want) || h.box.bootstraps() != before || !h.sandboxMeta().NeedsBootstrap {
+			t.Errorf("%s: %v, set up %d times, %+v", use, err, h.box.bootstraps()-before, h.sandboxMeta())
+		}
+	}
+	h.sleep()
+	if err := h.start(); err != nil || h.box.bootstraps() != before+1 {
+		t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
+	}
+	if row := (&deadBox{tokenHub: h}).row(); row.Status != protocol.HostStatusOnline || row.Sandbox.NeedsBootstrap {
+		t.Errorf("after a stop: %s, %+v", row.Status, row.Sandbox)
 	}
 }
 

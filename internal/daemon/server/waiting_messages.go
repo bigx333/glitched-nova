@@ -347,6 +347,8 @@ func whyNotReached(err error) (reason string, temporary bool) {
 	switch {
 	case errors.As(err, &taken):
 		return fmt.Sprintf("Another program on this sandbox (%s) uses the port that Nova needs. Stop that program.", taken.program), true
+	case errors.Is(err, errOtherNovad):
+		return errOtherNovad.Message, true
 	case errors.Is(err, errNovadSlow):
 		return errNovadSlow.Message, true
 	case errors.Is(err, errNotStarted):

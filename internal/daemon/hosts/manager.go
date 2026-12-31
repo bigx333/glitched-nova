@@ -2164,16 +2164,22 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 	return health, latencyMs, nil
 }
 
-// KnowsIdentity reports whether hostID has said who it is since the start. Before
-// that, any program at its address passes for it.
-func (m *Manager) KnowsIdentity(hostID string) bool { return m.getPinnedHostID(hostID) != "" }
-
-// LearnIdentity notes what the novad of a sandbox says of itself inside there. Who
-// is known already stays.
-func (m *Manager) LearnIdentity(hostID, remoteID string) {
-	if !m.KnowsIdentity(hostID) {
-		m.pinHostID(hostID, strings.TrimSpace(remoteID))
+// LearnIdentity notes what the novad of a sandbox says of itself inside there. It
+// returns false if the hub knows that sandbox as another one.
+func (m *Manager) LearnIdentity(hostID, remoteID string) bool {
+	remoteID = strings.TrimSpace(remoteID)
+	if pinned := m.getPinnedHostID(hostID); pinned != "" {
+		return pinned == remoteID
 	}
+	m.pinHostID(hostID, remoteID)
+	return true
+}
+
+// ForgetIdentity is for a sandbox where the hub has just set novad up.
+func (m *Manager) ForgetIdentity(hostID string) {
+	m.mu.Lock()
+	delete(m.pinnedHostIDs, hostID)
+	m.mu.Unlock()
 }
 
 func (m *Manager) pinHostID(hostKey, remoteHostID string) {

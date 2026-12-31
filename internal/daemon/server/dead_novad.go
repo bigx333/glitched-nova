@@ -40,6 +40,7 @@ var errNotStarted = errors.New("novad could not be started")
 var (
 	errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
 	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again.", true)
+	errOtherNovad  = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Another Nova runs on this machine than the one that the hub knows, so the hub changed nothing. To use this one, stop the machine and start it again.", true)
 )
 
 // repairReason is for whom repairNovad looks at a machine.
@@ -208,34 +209,39 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 
 // needsNovad decides whether the hub sets novad up on a machine that already runs:
 // if nothing has its port, or, with look, if the novad there answers and so says that
-// it can't stay. If it can, a mark for a setup goes. An answer from outside counts
-// only if it is from the novad that the hub knows. An error says why everything stays
-// as it is: another program has the port, novad is slow, or nothing is clear. The
-// caller holds the lifecycle lock.
+// it can't stay. If it can, a mark for a setup goes. Before the hub uses its login, it
+// looks inside whether novad has the port: any program there can answer. An error says
+// why everything stays as it is: another program or another novad is there, novad is
+// slow, or nothing is clear. The caller holds the lifecycle lock.
 func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
-	var health protocol.HealthStatus
-	answered := false
-	if look && s.hosts.KnowsIdentity(h.ID) {
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		got, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
-		cancel()
-		health, answered = got, err == nil
+	probe := func() (protocol.HealthStatus, error) {
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return s.hosts.ProbeHostHealth(ctx, h.ID)
 	}
-	if !answered {
-		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
-		switch {
-		case err != nil:
-			return false, err
-		case user.Program != "":
-			return false, &portTakenError{user.Program}
-		case user.Nobody || !look:
-			return user.Nobody, nil
+	if look && !h.Sandbox.NeedsBootstrap && s.hosts.ConnectedPeerClient(h.ID) != nil {
+		if health, err := probe(); err == nil && health.Ready && s.mayStay(h.Sandbox, health) {
+			return false, nil // It took the login when it connected.
 		}
+	}
+	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+	switch {
+	case err != nil:
+		return false, err
+	case user.Program != "":
+		return false, &portTakenError{user.Program}
+	case user.Nobody || !look:
+		return user.Nobody, nil
+	}
+	health, err := probe()
+	if err != nil {
 		// A machine that was woken outside Nova has lost its address, so ask there.
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
 		}
-		s.hosts.LearnIdentity(h.ID, health.HostID)
+		if !s.hosts.LearnIdentity(h.ID, health.HostID) {
+			return false, errOtherNovad
+		}
 		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if err == nil {
 			err = s.hostSecrets.saveEndpoint(h.ID, ep.Headers, ep.TokenHeader)

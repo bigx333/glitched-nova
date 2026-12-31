@@ -1084,6 +1084,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
+				s.hosts.ForgetIdentity(inst.HostID)
 				if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -2123,6 +2124,7 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 		s.noteSetupFailed(ctx, hostID)
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to set up novad: %w", err)
 	}
+	s.hosts.ForgetIdentity(hostID)
 	if err := s.hostSecrets.saveEndpoint(hostID, ep.Headers, ep.TokenHeader); err != nil {
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to save its address: %w", err)
 	}
