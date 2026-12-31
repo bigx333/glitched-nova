@@ -1766,11 +1766,7 @@ func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busy
 			ms.GHBusyKey = ""
 		}
 		if err != nil {
-			if ms.OpenSeq == openSeq {
-				ms.ActionError = err.Error()
-			}
-			ms.touch()
-			st.PushToast(state.ToastError, "Failed to add project", err.Error())
+			ms.failed(st, openSeq, &ms.ActionError, "Failed to add project", err)
 			return
 		}
 		if created.ID == "" {
@@ -1861,11 +1857,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			ms.GHBusyKey = ""
 		}
 		if err != nil {
-			if ms.OpenSeq == openSeq {
-				ms.ActionError = err.Error()
-			}
-			ms.touch()
-			st.PushToast(state.ToastError, "Clone failed", err.Error())
+			ms.failed(st, openSeq, &ms.ActionError, "Clone failed", err)
 			return
 		}
 		if created.ID == "" {
@@ -1959,11 +1951,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			ms.FolderSubmitting = false
 		}
 		if err != nil {
-			if ms.OpenSeq == openSeq {
-				ms.FolderError = err.Error()
-			}
-			ms.touch()
-			st.PushToast(state.ToastError, "Failed to add project", err.Error())
+			ms.failed(st, openSeq, ms.errorOn(st, "folder", &ms.FolderError), "Failed to add project", err)
 			return
 		}
 		if created.ID == "" {
@@ -1980,6 +1968,26 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		st.ToastProjectAdded(created.Name, false, setup)
 		finishAddProjectSelection(st, ms, created)
 	})
+}
+
+// errorOn returns where a problem of tab is said: there, or for the whole dialog
+// if the user has gone to another tab.
+func (ms *addProjectModalState) errorOn(st *state.AppState, tab string, field *string) *string {
+	if activeAddProjectTab(st.IsCloudProviderHost(ms.HostID), ms.TabIdx.Peek()) != tab {
+		return &ms.ActionError
+	}
+	return field
+}
+
+// failed tells once why nothing was added: in the dialog, if it is still the one
+// that asked, or else in a toast.
+func (ms *addProjectModalState) failed(st *state.AppState, openSeq uint64, where *string, title string, err error) {
+	if ms.OpenSeq == openSeq && st.AddProjectModal.Open && st.AddProjectModal.OpenSeq == openSeq {
+		*where = err.Error()
+	} else {
+		st.PushToast(state.ToastError, title, err.Error())
+	}
+	ms.touch()
 }
 
 func changeFolderFromModal(st *state.AppState, ms *addProjectModalState, rootPath string) {
@@ -2044,11 +2052,7 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 			ms.CheckoutBusyPath = ""
 		}
 		if err != nil {
-			if ms.OpenSeq == openSeq {
-				ms.ActionError = err.Error()
-			}
-			ms.touch()
-			st.PushToast(state.ToastError, "Failed to add project", err.Error())
+			ms.failed(st, openSeq, &ms.ActionError, "Failed to add project", err)
 			return
 		}
 		if created.ID == "" {
@@ -2107,11 +2111,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				ms.URLBusy = false
 			}
 			if err != nil {
-				if ms.OpenSeq == openSeq {
-					ms.URLError = err.Error()
-				}
-				ms.touch()
-				st.PushToast(state.ToastError, "Failed to add project", err.Error())
+				ms.failed(st, openSeq, ms.errorOn(st, "url", &ms.URLError), "Failed to add project", err)
 				return
 			}
 			if created.ID == "" {
@@ -2195,11 +2195,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			ms.URLBusy = false
 		}
 		if err != nil {
-			if ms.OpenSeq == openSeq {
-				ms.URLError = err.Error()
-			}
-			ms.touch()
-			st.PushToast(state.ToastError, "Clone failed", err.Error())
+			ms.failed(st, openSeq, ms.errorOn(st, "url", &ms.URLError), "Clone failed", err)
 			return
 		}
 		if created.ID == "" {

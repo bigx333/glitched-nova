@@ -173,12 +173,12 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		arrived      int // messages with the conversation there
 	}{
 		"it arrives":           {there: 1, sends: 1, arrived: 1},
-		"refused":              {onSend: refuse, says: `The new one is now called "Empty: Feature", and you can archive it: forbidden: not today`, there: 1, sends: 1},
-		"fails there":          {onSend: broken, says: "it isn't known whether the conversation arrived (internal: disk is full)", there: 1, sends: 3},
+		"refused":              {onSend: refuse, says: `The new one is now called "Empty: Feature", and you can archive it: not today`, there: 1, sends: 1},
+		"fails there":          {onSend: broken, says: "it isn't known whether the conversation arrived (disk is full)", there: 1, sends: 3},
 		"held back":            {onSend: withhold, says: "hasn't put it in the new thread yet", there: 1, sends: 1},
 		"one answer is lost":   {lost: 1, there: 1, sends: 2, arrived: 1},
 		"empty answer":         {onSend: empty, says: "it isn't known whether the conversation arrived (the answer was empty)", there: 1, sends: 3},
-		"lost, then refused":   {onSend: refuseAgain, lost: 1, says: "it isn't known whether the conversation arrived (forbidden: not today)", there: 1, sends: 2, arrived: 1},
+		"lost, then refused":   {onSend: refuseAgain, lost: 1, says: "it isn't known whether the conversation arrived (not today)", there: 1, sends: 2, arrived: 1},
 		"every answer is lost": {lost: 99, says: "it isn't known whether the conversation arrived", there: 1, sends: 3, arrived: 1},
 	} {
 		t.Run(name, func(t *testing.T) {

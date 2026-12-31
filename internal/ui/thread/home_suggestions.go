@@ -85,7 +85,7 @@ func homeThreadTitle(th protocol.Thread) string {
 }
 
 func homeThreadActivity(th protocol.Thread) time.Time {
-	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+	if th.LastMessageAt != nil {
 		return *th.LastMessageAt
 	}
 	return th.UpdatedAt

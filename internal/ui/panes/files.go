@@ -150,14 +150,14 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 		slices.SortFunc(paths, func(a, b string) int { return CompareEntries(fs.entries[a], fs.entries[b]) })
 	}
 	sortPaths(fs.roots)
-	// All folders open with the first list. After that they stay as the user
-	// left them.
+	// All folders but Nova's own open with the first list. After that they stay as
+	// the user left them.
 	first := !fs.opened && len(fs.entries) > 0
 	fs.opened = fs.opened || first
 	for parent, kids := range fs.children {
 		sortPaths(kids)
 		fs.children[parent] = kids
-		if first && fs.entries[parent].IsDir {
+		if first && fs.entries[parent].IsDir && !slices.Contains(strings.Split(parent, "/"), novaFolder) {
 			fs.expanded.Add(parent)
 		}
 	}

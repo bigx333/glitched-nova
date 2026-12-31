@@ -1623,11 +1623,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				return "Ask anything, / for commands, @ for context"
 			}
 			placeholderColorFn := func() style.Color {
-				p := pFn()
-				if offeredSuggestionFn() != "" {
-					return p.TextSecondary
-				}
-				return p.TextMuted
+				return pFn().TextMuted // Also a suggested prompt: it isn't typed yet.
 			}
 
 			// The draft's editor: prose and code blocks, the blocks drawn as
@@ -3566,7 +3562,10 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 					}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
 					ui.Show(func() bool { return snapFn().files > 0 }, func() {
 						theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-							return fmt.Sprintf("%d files", snapFn().files)
+							if n := snapFn().files; n != 1 {
+								return fmt.Sprintf("%d files", n)
+							}
+							return "1 file"
 						}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
 					})
 				})
