@@ -268,7 +268,7 @@ func TestPhoneRemovesASandboxOfAnotherLogin(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Remove from Nova Too")
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandboxes: []string{"sb"}}}; !reflect.DeepEqual(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandboxes: []string{"sb"}, Agreed: []string{"sandbox-remove:sb"}}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 }
