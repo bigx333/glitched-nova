@@ -2556,14 +2556,13 @@ func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		status protocol.RunStatus
-		cwd    string
+		folder string // That its start has.
 		ends   []string
-		asked  string
 	}{
-		"starts":              {protocol.RunStatusStarting, "", []string{"run_end"}, ""},
-		"works":               {protocol.RunStatusRunning, "", []string{"turn_end", "run_end"}, "/work/tree"},
-		"works in its folder": {protocol.RunStatusRunning, "/of/its/own", []string{"turn_end", "run_end"}, ""},
-		"waits":               {protocol.RunStatusWaiting, "", []string{"run_end"}, ""},
+		"starts":                  {protocol.RunStatusStarting, "", []string{"run_end"}},
+		"works":                   {protocol.RunStatusRunning, "/work/tree", []string{"turn_end", "run_end"}},
+		"works in one of its own": {protocol.RunStatusRunning, "", []string{"turn_end", "run_end"}},
+		"waits":                   {protocol.RunStatusWaiting, "/work/tree", []string{"run_end"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := openTestStore(t)
@@ -2585,9 +2584,19 @@ func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
 				}
 				reply = m.ID
 			}
-			start, _ := json.Marshal(map[string]string{"runId": run.ID, "cwdOverride": tc.cwd})
-			if _, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: th.ID, Effects: []EffectInput{{ThreadID: th.ID, Kind: EffectTurnStart, Payload: start}}}); err != nil {
-				t.Fatal(err)
+			for id, folder := range map[string]string{"another run": "/before", run.ID: tc.folder} {
+				start, _ := json.Marshal(map[string]string{"runId": id})
+				res, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: th.ID, Effects: []EffectInput{{ThreadID: th.ID, Kind: EffectTurnStart, Payload: start}}})
+				if err == nil && folder != "" {
+					err = s.NoteTurnFolder(ctx, res.EffectIDs[0], folder)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := tc.folder
+			if tc.status != protocol.RunStatusRunning {
+				want = ""
 			}
 			asked := ""
 			events, n, err := s.RecoverActiveRuns(ctx, "crash", func(_ protocol.Run, folder string) *EffectInput {
@@ -2605,7 +2614,7 @@ func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
 					t.Errorf("the turn ended on message %q, want %q", d.TurnEnd.MessageID, reply)
 				}
 			}
-			if err != nil || n != 1 || !slices.Equal(ends, tc.ends) || asked != tc.asked {
+			if err != nil || n != 1 || !slices.Equal(ends, tc.ends) || asked != want {
 				t.Errorf("%d runs, ends %v, a checkpoint of %q, %v", n, ends, asked, err)
 			}
 		})

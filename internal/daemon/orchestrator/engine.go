@@ -1244,6 +1244,7 @@ type turnStartEffectPayload struct {
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
 
+	startID int64 // Of the effect.
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
 	hasAnswers bool   // Text or carried has any.
@@ -3329,6 +3330,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
+		payload.startID = ef.ID
 		err := e.runProviderTurnStart(ctx, payload)
 		if err != nil && ctx.Err() == nil { // It isn't tried again.
 			e.failRunImmediately(ctx, protocol.Thread{ID: payload.ThreadID}, payload.RunID, "", err.Error())
@@ -3617,6 +3619,9 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
+	if p.CwdOverride == "" {
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.cwd)
+	}
 	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {

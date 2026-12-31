@@ -175,6 +175,33 @@ func TestKilledTurnEndsWithItsRun(t *testing.T) {
 	}
 }
 
+// A thread can move to another folder while its turn goes on in the one before. The
+// checkpoint is of that one, or a rollback would put the files of the other there.
+func TestKilledTurnOfAThreadThatMoved(t *testing.T) {
+	ctx := context.Background()
+	r := newKilledRig(t, true)
+	other := filepath.Join(filepath.Dir(r.dir), "other")
+	if _, err := git.NewRunner().RunText(ctx, r.dir, git.PriorityInteractive, nil, "worktree", "add", "-q", other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "a.txt"), []byte("of the other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	move := func(dir string) {
+		if _, err := r.st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: r.id, WorktreePath: &dir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(other)
+	r.recover()
+	r.StartEffectWorkers(ctx)
+	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "no checkpoint is made")
+	move(r.dir)
+	if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err != nil || p.CheckpointID == "" || len(p.Files) != 0 {
+		t.Errorf("a rollback to the end of the turn changes %+v, %v", p.Files, err)
+	}
+}
+
 // The turn that a thread goes on with changes no file before the checkpoint of the one
 // that was cut off is made.
 func TestKilledTurnHasItsCheckpointBeforeTheNext(t *testing.T) {

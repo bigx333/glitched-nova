@@ -2014,11 +2014,9 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint
 	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	const reply = `COALESCE((SELECT id FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '')`
-	// Empty for a turn in a folder of its own, of which there are no checkpoints. It is
-	// the thread's folder of now, which is also the one that a rollback changes.
-	const folder = `CASE WHEN EXISTS (SELECT 1 FROM effect_outbox WHERE thread_id = runs.thread_id AND kind = '` + EffectTurnStart + `'
-		AND json_extract(payload_json, '$.runId') = runs.id AND json_extract(payload_json, '$.cwdOverride') <> '') THEN ''
-		ELSE COALESCE((SELECT COALESCE(NULLIF(TRIM(t.worktree_path), ''), TRIM(p.root_path)) FROM threads t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = runs.thread_id), '') END`
+	// See NoteTurnFolder. A turn that the provider began has no start of its own.
+	const folder = `COALESCE((SELECT json_extract(payload_json, '$.folder') FROM effect_outbox WHERE thread_id = runs.thread_id AND kind = '` + EffectTurnStart + `'
+		ORDER BY json_extract(payload_json, '$.runId') = runs.id DESC, id DESC LIMIT 1), '')`
 	var res CommitResult
 	var aborted int64
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
@@ -2069,6 +2067,16 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint
 		return err
 	})
 	return res.Events, aborted, err
+}
+
+// NoteTurnFolder adds the folder that a turn works in to its start, for a restart:
+// the thread can move to another one meanwhile. A turn in a folder of its own has none
+// there, as it gets no checkpoint.
+func (s *Store) NoteTurnFolder(ctx context.Context, startID int64, folder string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE effect_outbox SET payload_json = json_set(payload_json, '$.folder', ?) WHERE id = ?`, Args: []any{folder, startID},
+	}})
+	return err
 }
 
 // cutTurn ends the turn of a run that a restart cut off, before the run's own end.
