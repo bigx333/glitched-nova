@@ -2144,6 +2144,8 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if !tt.HasText("API_MODE") || !tt.HasText("feat/hardening") {
 		t.Fatalf("expected daemon env var and worktree rendered; texts=%q", tt.Texts())
 	}
+	tt.Resize(1440, 1400) // the worktrees are far down the page
+	tt.Frame()
 	if err := tt.Click("Archive"); err != nil {
 		t.Fatalf("click Worktree Archive: %v", err)
 	}

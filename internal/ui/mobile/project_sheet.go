@@ -37,17 +37,7 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectGHError = ""
 	s.ProjectGHRepos = nil
 
-	s.ProjectBrowseRequestSeq++
-	s.ProjectBrowseHostID = ""
-	s.ProjectBrowseLoaded = false
-	s.ProjectBrowseLoading = false
-	s.ProjectBrowsePath = ""
-	s.ProjectBrowseParentPath = ""
-	s.ProjectBrowseHomePath = ""
-	s.ProjectBrowseQuickRoots = nil
-	s.ProjectBrowseEntries = nil
-	s.ProjectBrowseError = ""
-	s.ProjectBrowseShowAll = false
+	s.resetProjectBrowser()
 
 	s.ProjectCheckoutsRequestSeq++
 	s.ProjectCheckoutsHostID = ""
@@ -62,6 +52,21 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectInspectPath = ""
 	s.ProjectInspectLoading = false
 	s.ProjectInspectResult = nil
+}
+
+// resetProjectBrowser forgets the folders shown, which are of one machine.
+func (s *Shell) resetProjectBrowser() {
+	s.ProjectBrowseRequestSeq++
+	s.ProjectBrowseHostID = ""
+	s.ProjectBrowseLoaded = false
+	s.ProjectBrowseLoading = false
+	s.ProjectBrowsePath = ""
+	s.ProjectBrowseParentPath = ""
+	s.ProjectBrowseHomePath = ""
+	s.ProjectBrowseQuickRoots = nil
+	s.ProjectBrowseEntries = nil
+	s.ProjectBrowseError = ""
+	s.ProjectBrowseShowAll = false
 }
 
 func renderProjectHostSheet(st *state.AppState, s *Shell) {
@@ -80,6 +85,9 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.NoShrink(true)).Children(func() {
 			LabelBind(SheetTitle, func() string {
 				_ = s.track()
+				if s.folderOf.ID != "" {
+					return "Change folder"
+				}
 				if s.addingProject {
 					return "Add project"
 				}
@@ -160,6 +168,23 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 
 	configOf := func() (string, string, *protocol.Thread) { return s.projectSheetConfig(st) }
 
+	notice := func() {
+		sheetNotice(0, func() (theme.Tone, string) {
+			_ = s.track()
+			if s.ProjectActionIsErr {
+				return theme.ToneDanger, s.ProjectActionStatus
+			}
+			return theme.ToneSuccess, s.ProjectActionStatus
+		})
+	}
+	if s.folderOf.ID != "" {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
+			notice()
+			renderProjectBrowseTab(st, s, nil, s.folderOf.HostID)
+		})
+		return
+	}
+
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 		sheetInset().Children(func() {
 			SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
@@ -195,13 +220,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			})
 		})
 
-		sheetNotice(0, func() (theme.Tone, string) {
-			_ = s.track()
-			if s.ProjectActionIsErr {
-				return theme.ToneDanger, s.ProjectActionStatus
-			}
-			return theme.ToneSuccess, s.ProjectActionStatus
-		})
+		notice()
 
 		type projectTabKey struct {
 			mode      int
@@ -641,10 +660,12 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 
 	rpcHostID := projectRPCHostID(st, curHostID)
-	inspectTypedPath(st, s, rpcHostID)
+	if s.folderOf.ID == "" { // The sheet outlives its closing for a moment, when the path to add is back.
+		inspectTypedPath(st, s, rpcHostID)
+	}
 	ui.Watch(func() bool {
 		_ = s.track()
-		return s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
+		return s.folderOf.ID == "" && s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
 	}, func(shouldLoad, _ bool) {
 		if shouldLoad {
 			loadDiscoveredCheckouts(st, s, rpcHostID)
@@ -753,7 +774,11 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 						}
 
 						if s.ProjectBrowsePath != "" {
-							Button("mobile-browse-use", ButtonSpec{Variant: ButtonPrimary, Label: "Use this folder"}).
+							variant := ButtonPrimary
+							if s.folderOf.ID != "" { // The one below makes the change.
+								variant = ButtonTonal
+							}
+							Button("mobile-browse-use", ButtonSpec{Variant: variant, Label: "Use this folder"}).
 								Style(mygostyle.Width(mygostyle.Fill)).
 								OnClick(func() {
 									mygo.Haptics.Selection()
@@ -771,7 +796,11 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 
 			// 2. Manual path, inspection preview, git init toggle and attach.
 			sheetInset().Key("mobile-browse-path-sec").Children(func() {
-				SectionLabel(theme.SectionLabelSpec{Title: "Path & options"})
+				title := "Path & options"
+				if s.folderOf.ID != "" {
+					title = "New folder"
+				}
+				SectionLabel(theme.SectionLabelSpec{Title: title})
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).Children(func() {
 					Field("mobile-remote-path-in", s.remotePathSig, FieldSpec{Mono: true}).
 						Placeholder("/srv/repos/my-app").
@@ -782,7 +811,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					ui.Dynamic(func() {
 						_ = s.track()
 						curPath := s.remotePathSig.Get()
-						if insp := s.inspection(rpcHostID, curPath); insp != nil {
+						if insp := s.inspection(rpcHostID, curPath); insp != nil && s.folderOf.ID == "" {
 							ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
 								if insp.IsGitRepo {
 									lbl := "Git repo"
@@ -800,6 +829,23 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 							renderSuggestedSetup(s, insp)
 						}
 					})
+					if s.folderOf.ID != "" {
+						ui.Dynamic(func() {
+							_ = s.track()
+							label := "Change folder"
+							if s.ProjectActionBusy {
+								label = "Changing…"
+							}
+							Button("mobile-change-folder", ButtonSpec{
+								Variant: ButtonPrimary, Label: label, AccessLabel: "Change to this folder", Loading: s.ProjectActionBusy,
+								Disabled: s.ProjectActionBusy || strings.TrimSpace(s.remotePathSig.Get()) == "",
+							}).Style(mygostyle.Width(mygostyle.Fill)).OnClick(func() {
+								mygo.Haptics.Selection()
+								setProjectFolder(st, s)
+							})
+						})
+						return
+					}
 
 					Field("mobile-remote-name-in", s.remoteProjNameSig, FieldSpec{}).
 						Placeholder(func() string {
@@ -862,6 +908,9 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 			// 3. Unlinked Git repositories found on the host, capped to five
 			// with Show all / Show less.
 			ui.Dynamic(func() {
+				if s.folderOf.ID != "" {
+					return
+				}
 				_ = st.Track(state.DomainData)
 				_ = s.track()
 				curP := theme.Current()
@@ -1250,12 +1299,16 @@ func (s *Shell) startProjectAction(st *state.AppState, what string) (session int
 // the user has left the tab or the machine it was for, a toast says it, and what
 // they do there now stays as it is.
 func (s *Shell) endProjectAction(st *state.AppState, session int, err error) bool {
+	return s.endSheetAction(st, session, err, "Project not added")
+}
+
+func (s *Shell) endSheetAction(st *state.AppState, session int, err error, failed string) bool {
 	s.ProjectActionBusy = false
 	if session == s.projectSheetSession && s.projectAddingAt != s.projectPlace(st) {
 		s.projectSheetSession++ // It isn't for this sheet any more, as if that had been closed.
 	}
 	if err != nil && session != s.projectSheetSession {
-		st.PushToast(state.ToastError, "Project not added", s.projectAdding+": "+err.Error())
+		st.PushToast(state.ToastError, failed, s.projectAdding+": "+err.Error())
 	} else if err != nil {
 		s.ProjectActionStatus, s.ProjectActionIsErr = err.Error(), true
 	}
@@ -1466,7 +1519,8 @@ func inspectTypedPath(st *state.AppState, s *Shell, rpcHostID string) {
 }
 
 func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
-	if s == nil || strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
+	if s == nil || s.folderOf.ID != "" || // It is about adding one, and what is known stays for that.
+		strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
 		return
 	}
 	s.ProjectInspectRequestSeq++

@@ -65,7 +65,8 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 			mygo.Haptics.Selection()
 			s.openPage(projectsPage, id)
 		},
-		AddProject: func() { s.addProject() },
+		AddProject:   func() { s.addProject() },
+		ChangeFolder: s.changeFolder,
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},
