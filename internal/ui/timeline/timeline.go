@@ -475,7 +475,8 @@ func ErrorDetail(m protocol.Message) string {
 type ClusterStats struct {
 	Total, Running, Failed int
 	Ms                     int64
-	What                   string // "Ran 2 commands, read 3 files"
+	What                   string // "Read 3 files, ran 2 commands"
+	Short                  string // What for a narrow line
 }
 
 // Stats sums up items.
@@ -485,7 +486,8 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		s.Ms += it.DurationMs
 	}
 	items = toolview.MergeTodos(items)
-	s.Total, s.What = len(items), whatWasDone(items)
+	counts := countDeeds(items)
+	s.Total, s.What, s.Short = len(items), sentence(counts, len(mainDeeds)), sentence(counts, 3)
 	for _, it := range items {
 		switch it.Phase {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
@@ -513,13 +515,22 @@ var (
 	updatedTodos = deed{"updated to-dos", "updated to-dos"}
 )
 
-// maxDeeds is how many kinds of calls a cluster's line names.
-const maxDeeds = 3
+// mainDeeds are named first where not all are.
+var mainDeeds = []deed{
+	deeds[protocol.TurnItemFileEdit], deeds[protocol.TurnItemCommand], deeds[protocol.TurnItemFileRead], deeds[protocol.TurnItemSearch],
+}
 
-// whatWasDone counts calls by kind, in the order they first came.
-func whatWasDone(items []protocol.TurnItem) string {
-	var order []deed
-	count, files := map[deed]int{}, map[deed]map[string]bool{}
+// deedCount is how many calls did something.
+type deedCount struct {
+	deed deed
+	n    int
+}
+
+// countDeeds counts calls by kind, in the order they first came. Files count
+// once.
+func countDeeds(items []protocol.TurnItem) []deedCount {
+	var counts []deedCount
+	files := map[deed]map[string]bool{}
 	for _, it := range items {
 		d, ok := deeds[it.Kind]
 		if !ok {
@@ -528,37 +539,62 @@ func whatWasDone(items []protocol.TurnItem) string {
 		if toolview.IsTodos(it) {
 			d = updatedTodos
 		}
-		if !slices.Contains(order, d) {
-			order = append(order, d)
+		i := slices.IndexFunc(counts, func(c deedCount) bool { return c.deed == d })
+		if i < 0 {
+			i = len(counts)
+			counts = append(counts, deedCount{deed: d})
 			files[d] = map[string]bool{}
 		}
 		if isFile := it.Kind == protocol.TurnItemFileRead || it.Kind == protocol.TurnItemFileEdit; !isFile || len(it.TouchedPaths) == 0 {
-			count[d]++
+			counts[i].n++
 			continue
 		}
 		for _, path := range it.TouchedPaths {
 			if !files[d][path] {
 				files[d][path] = true
-				count[d]++
+				counts[i].n++
 			}
 		}
 	}
+	return counts
+}
+
+// sentence names at most limit kinds of calls, and how many others there were.
+func sentence(counts []deedCount, limit int) string {
 	others := 0
-	if len(order) > maxDeeds {
-		for _, d := range order[maxDeeds-1:] {
-			others += count[d]
+	if len(counts) > limit {
+		rank := func(c deedCount) int {
+			if i := slices.Index(mainDeeds, c.deed); i >= 0 {
+				return i
+			}
+			return len(mainDeeds)
 		}
-		order = order[:maxDeeds-1]
+		named := slices.Clone(counts)
+		slices.SortStableFunc(named, func(a, b deedCount) int { return cmp.Compare(rank(a), rank(b)) })
+		named = named[:limit]
+		counts = slices.DeleteFunc(slices.Clone(counts), func(c deedCount) bool {
+			if slices.Contains(named, c) {
+				return false
+			}
+			others += c.n
+			return true
+		})
+		if limit < len(mainDeeds) {
+			counts = named // The line may be cut at its end.
+		}
 	}
 	var parts []string
-	for _, d := range order {
-		if n := count[d]; n == 1 {
-			parts = append(parts, d.one)
+	for _, c := range counts {
+		if c.n == 1 {
+			parts = append(parts, c.deed.one)
 		} else {
-			parts = append(parts, strings.Replace(d.more, "%", strconv.Itoa(n), 1))
+			parts = append(parts, strings.Replace(c.deed.more, "%", strconv.Itoa(c.n), 1))
 		}
 	}
-	if others > 0 {
+	switch {
+	case others == 1:
+		parts = append(parts, "1 other action")
+	case others > 1:
 		parts = append(parts, fmt.Sprintf("%d other actions", others))
 	}
 	what := strings.Join(parts, ", ")
@@ -585,7 +621,7 @@ func (s ClusterStats) How() string {
 	if s.Running > 0 {
 		parts = append(parts, fmt.Sprintf("%d running", s.Running))
 	}
-	if s.Ms > 0 {
+	if TookLong(s.Ms) {
 		parts = append(parts, FormatDuration(s.Ms))
 	}
 	return strings.Join(parts, " · ")
@@ -601,6 +637,10 @@ func ToolFailure(it protocol.TurnItem) string {
 	}
 	return ""
 }
+
+// TookLong reports whether a time is worth a place in a line of the chat. An
+// opened call tells every one.
+func TookLong(ms int64) bool { return ms >= 1000 }
 
 // FormatDuration writes ms as a chat shows how long a step took.
 func FormatDuration(ms int64) string {

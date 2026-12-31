@@ -98,7 +98,7 @@ func messageKinds() []messageKind {
 		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},
 		{"failed crew report", addItem(crewReport("failed", "Crew failed: Build")), []string{"Crew failed: Build", "Failed", "What the crew says"}},
 		{"crew needs you", addItem(crewReport("needs_you", "Agent update: Build")), []string{"Agent update: Build", "Needs you", "What the crew says"}},
-		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"1 tool action"}},
+		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"Used a tool"}},
 		{"visual error", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", Phase: protocol.TurnPhaseFailed, Error: "The page is too big"}), []string{"The page is too big"}},
 		{"html visual", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", OutputPreview: `{"kind":"html_visual","title":"Build size","fileUrl":"file:///tmp/none.html"}`}), []string{"Build size"}},
 		{"running subagent", addItem(protocol.TurnItem{Kind: protocol.TurnItemSubagent, Title: "Looking around", Phase: protocol.TurnPhaseRunning}), []string{"Looking around"}},

@@ -1,0 +1,141 @@
+package thread_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+// inputHub gives the arguments of calls.
+type inputHub struct {
+	mockBackend
+	input string
+	asked int
+}
+
+func (h *inputHub) Call(ctx context.Context, method string, params, result any) error {
+	if method == protocol.MethodThreadReadToolInput {
+		h.asked++
+		*result.(*protocol.ThreadReadToolInputResult) = protocol.ThreadReadToolInputResult{Input: h.input}
+		return nil
+	}
+	return h.mockBackend.Call(ctx, method, params, result)
+}
+
+func toolRowChat(t *testing.T, hub state.Backend, width float32, items ...protocol.TurnItem) (*state.AppState, *ui.Tester) {
+	t.Helper()
+	const tid = "thr-rows"
+	st := state.NewAppState(hub)
+	now := time.Now()
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "go", CreatedAt: now},
+		{ID: "a", ThreadID: tid, RunID: "r", Role: protocol.RoleAssistant, Status: "complete", Text: "Done", CreatedAt: now},
+	}
+	for i := range items {
+		items[i].ThreadID, items[i].RunID, items[i].MessageID, items[i].Ordinal, items[i].CreatedAt = tid, "r", "a", i, now
+	}
+	st.ActiveTurnItems[tid] = items
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
+	}, width, 1000)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	return st, tt
+}
+
+func clickText(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+// The text of a call gives way to how it failed and to its time, whatever the
+// width of the window.
+func TestToolRowKeepsItsTime(t *testing.T) {
+	exit := 1
+	folder := strings.Repeat("folder/", 40)
+	for _, width := range []float32{420, 640, 920, 1600} {
+		_, tt := toolRowChat(t, &mockBackend{}, width, protocol.TurnItem{
+			ID: "e", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseFailed, ToolName: "Edit", Title: "Edit",
+			InputSummary: folder + "timeline.go", ExitCode: &exit, DurationMs: 129400,
+		})
+		clickText(t, tt, "Edited a file · 1 failed · 129.4s")
+		var end float32 // of the part before
+		for _, part := range []string{"/timeline.go", "exit 1", "129.4s"} {
+			r, ok := tt.Find(part)
+			if !ok || r.W < 20 || r.X+0.5 < end || r.X+r.W > width {
+				t.Errorf("%v: %q is at %+v (found %v), after what ends at %v", width, part, r, ok, end)
+			}
+			end = r.X + r.W
+		}
+	}
+}
+
+// An opened call asks the hub for its arguments, and shows them without JSON
+// until "Raw" is pressed.
+func TestOpenedToolCall(t *testing.T) {
+	hub := &inputHub{input: `{"teamId":"[TOKEN]","note":"All of the text that the list has only a part of"}`}
+	_, tt := toolRowChat(t, hub, 920, protocol.TurnItem{
+		ID: "m", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__linear__list_team_members", Title: "mcp__linear__list_team_members",
+		InputSummary: `{"teamId":"[TOKEN]","note":"All of…"}`, OutputPreview: `{"members":[{"name":"Ada"}]}`, DurationMs: 40,
+	})
+	clickText(t, tt, "Used a tool")
+	if hub.asked != 0 {
+		t.Error("the arguments of a closed call are loaded")
+	}
+	const title = "List team members · linear"
+	if tt.HasText("mcp__") || tt.HasText("40ms") {
+		t.Errorf("the row shows a raw name or a time that says nothing: %q", tt.Texts())
+	}
+	clickText(t, tt, title)
+	tt.Frame()
+	for _, want := range []string{"Team", "[TOKEN]", "Note", "All of the text that the list has only a part of", "Result", "Members", "• Name: Ada", "Took 40ms"} {
+		if !tt.HasExactText(want) {
+			t.Errorf("no %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText(`{"`) || tt.HasText("mcp__") || tt.HasText("Load full output") {
+		t.Errorf("the readable form shows raw data: %q", tt.Texts())
+	}
+	clickText(t, tt, "Raw: "+title)
+	for _, want := range []string{"mcp__linear__list_team_members", hub.input, `{"members":[{"name":"Ada"}]}`} {
+		if !tt.HasExactText(want) {
+			t.Errorf("raw: no %q; texts=%q", want, tt.Texts())
+		}
+	}
+	clickText(t, tt, "Readable: "+title)
+	clickText(t, tt, title)
+	clickText(t, tt, title)
+	if hub.asked != 1 {
+		t.Errorf("asked %d times", hub.asked)
+	}
+}
+
+func TestToDoUpdatesAreOneRow(t *testing.T) {
+	todo := func(id string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: "TodoWrite", Title: "TodoWrite", OutputPreview: "Todos have been modified successfully."}
+	}
+	hub := &inputHub{input: `{"todos":[{"content":"Find it","status":"completed"},{"content":"Fix it","status":"pending"}]}`}
+	_, tt := toolRowChat(t, hub, 920, todo("1"), todo("2"), todo("3"))
+	n := 0
+	clickText(t, tt, "Updated to-dos") // the group
+	for _, s := range tt.Texts() {
+		if s == "Updated to-dos" {
+			n++
+		}
+	}
+	if n != 2 { // the group and one row
+		t.Errorf("%d lines: %q", n, tt.Texts())
+	}
+}

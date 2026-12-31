@@ -507,7 +507,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 					StatusGlyph(StatusSettled)
 				}
 				// What failed stays to be seen where the line is too long.
-				Label(MetaStrong, stats.What, ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Label(MetaStrong, stats.Short, ink).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 				if how := stats.How(); how != "" {
 					theme.Tabular(Label(MetaStrong, how, ink)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
@@ -523,19 +523,29 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
+// titleParts is a title that can be cut in the middle (chat.CutTitle).
+type titleParts struct{ head, tail string }
+
+func (t titleParts) render(label func(string) ui.Element) {
+	chat.CutTitle(toolview.View{Head: t.head, Tail: t.tail}, label)
+}
+
 // toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
 	id, title, detail, err string
+	view                   titleParts
 	failure, took          string
+	long                   bool // took is worth telling in the row
 	phase                  protocol.TurnItemPhase
 	last                   bool // in its group
 	more                   bool // a tap shows it
 }
 
 func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
-	call := toolCall{id: it.ID, title: toolview.Of(it, "", names).Title, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	v := toolview.Of(it, "", names)
+	call := toolCall{id: it.ID, title: v.Title, view: titleParts{v.Head, v.Tail}, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
 	if it.DurationMs > 0 {
-		call.took = timeline.FormatDuration(it.DurationMs)
+		call.took, call.long = timeline.FormatDuration(it.DurationMs), timeline.TookLong(it.DurationMs)
 	}
 	call.more = it.ID != "" && (it.Kind == protocol.TurnItemCommand || it.InputSummary != "" || it.Error != "" ||
 		it.OutputPreview != "" || it.JournalLength > 0 || len(it.TouchedPaths) > 0)
@@ -575,11 +585,13 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 			}
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
-					Label(MetaStrong, call.title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						call.view.render(func(s string) ui.Element { return Label(MetaStrong, s, theme.Roles.Text) })
+					})
 					if call.failure != "" {
 						Label(MetaStrong, call.failure, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 					}
-					if call.took != "" {
+					if call.took != "" && call.long {
 						theme.Tabular(Label(Meta, call.took, theme.Roles.TextMuted)).Style(mygostyle.NoShrink(true))
 					}
 				})

@@ -160,5 +160,5 @@ func Result(output string, names Names) (fields []Field, text string) {
 			return nil, readable(v, 0)
 		}
 	}
-	return nil, s
+	return nil, output // with the space that it begins with
 }

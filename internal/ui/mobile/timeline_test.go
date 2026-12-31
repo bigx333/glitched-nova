@@ -82,7 +82,7 @@ func TestToolCallsCollapseWhereTheyHappened(t *testing.T) {
 				ID: "err", ThreadID: toolsThread, Role: protocol.RoleAssistant, Status: "error", Text: "The provider stopped.", CreatedAt: now.Add(time.Second),
 			})
 		})
-		const line = "6 tool actions · 1 failed"
+		const line = "Ran 6 commands · 1 failed"
 		y := func(text string) float32 {
 			r, ok := tt.Find(text)
 			if !ok {
@@ -134,11 +134,11 @@ func TestOpenToolGroupStaysOpenAsTheAgentWorks(t *testing.T) {
 	}
 	add(0, protocol.TurnPhaseFailed)
 	add(1, protocol.TurnPhaseRunning)
-	tapByLabel(t, tt, "2 tool actions · 1 failed · 1 running")
+	tapByLabel(t, tt, "Ran 2 commands · 1 failed · 1 running")
 	tt.Frame()
 	open("opened", "Step live-0", "Step live-1")
 	add(2, protocol.TurnPhaseRunning)
-	open("another step", "Step live-2", "3 tool actions · 1 failed · 2 running")
+	open("another step", "Step live-2", "Ran 3 commands · 1 failed · 2 running")
 	changeChat(st, tt, func() {
 		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], protocol.Message{ID: "a", ThreadID: toolsThread, RunID: "run-live", Role: protocol.RoleAssistant, Status: "streaming", Text: "Nearly there", CreatedAt: time.Now()})
 	})
@@ -154,7 +154,7 @@ func TestOpenToolGroupStaysOpenAsTheAgentWorks(t *testing.T) {
 		th, _ := st.FindThread(toolsThread)
 		th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, ""
 	})
-	open("done", "Step live-2", "3 tool actions · 1 failed")
+	open("done", "Step live-2", "Ran 3 commands · 1 failed")
 }
 
 // What the user reads stays where it is while an open group above it grows.
@@ -172,8 +172,8 @@ func TestGrowingToolGroupDoesNotMoveWhatIsRead(t *testing.T) {
 	sh.ChatScroll.ScrollTo(0, 0) // to the group: the chat opens at its end
 	tt.Frame()
 	tt.Frame()
-	inChat(t, tt, "at the top", "4 tool actions")
-	tapByLabel(t, tt, "4 tool actions")
+	inChat(t, tt, "at the top", "Ran 4 commands")
+	tapByLabel(t, tt, "Ran 4 commands")
 	tt.Frame()
 	if !tt.HasText("Step live-3") {
 		t.Fatalf("the group did not open; texts=%q", tt.Texts())
@@ -231,18 +231,18 @@ func TestOpenToolGroupOutlivesItsFirstCall(t *testing.T) {
 		page.Kind, page.ToolName = protocol.TurnItemMCPTool, "html_render"
 		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{page}
 	})
-	tapByLabel(t, tt, "1 tool action · 1 running")
+	tapByLabel(t, tt, "Used a tool · 1 running")
 	changeChat(st, tt, func() { // both in one go, as events come in batches
 		st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem("test", "run-live", time.Now(), protocol.TurnPhaseRunning))
 		page := &st.ActiveTurnItems[toolsThread][0]
 		page.Phase, page.OutputPreview = protocol.TurnPhaseDone, `{"id":"v","version":1,"kind":"html_visual","visualKind":"html","title":"Build sizes"}`
 	})
-	for _, want := range []string{"Build sizes", "1 tool action · 1 running", "Step test"} {
+	for _, want := range []string{"Build sizes", "Ran a command · 1 running", "Step test"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q does not show; texts=%q", want, tt.Texts())
 		}
 	}
-	tapByLabel(t, tt, "1 tool action · 1 running")
+	tapByLabel(t, tt, "Ran a command · 1 running")
 	changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][1].InputSummary = "go vet" })
 	if tt.HasText("Step test") {
 		t.Errorf("the closed group opens again; texts=%q", tt.Texts())
@@ -258,7 +258,7 @@ func TestFailingCallDoesNotMoveTheOneBeingRead(t *testing.T) {
 			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem(fmt.Sprintf("live-%d", i), "run-live", time.Now(), protocol.TurnPhaseRunning))
 		}
 	})
-	tapByLabel(t, tt, "40 tool actions · 40 running")
+	tapByLabel(t, tt, "Ran 40 commands · 40 running")
 	tt.Frame()
 	sh.ChatScroll.ScrollTo(0, 1000)
 	tt.Frame()
@@ -505,7 +505,7 @@ func TestOpeningAGroupDoesNotMoveIt(t *testing.T) {
 			InputSummary: `{"fromThreadId":"x","status":"failed","summary":"` + strings.Repeat(`Line\n\n`, 30) + `"}`,
 		})
 	})
-	for _, name := range []string{"40 tool actions", "Crew failed: Docs"} {
+	for _, name := range []string{"Ran 40 commands", "Crew failed: Docs"} {
 		before := inChat(t, tt, "at the end", name)
 		for _, when := range []string{"opened", "closed"} {
 			tapByLabel(t, tt, name)
@@ -607,7 +607,7 @@ func TestPhoneChatOpenedAfterManyMessages(t *testing.T) {
 		t.Errorf("want only the latest page: %q", tt.Texts())
 	}
 	for _, text := range tt.Texts() {
-		if strings.Contains(text, "tool action") {
+		if strings.HasPrefix(text, "Ran ") {
 			t.Errorf("calls of messages that aren't here: %q", text)
 		}
 	}
@@ -617,7 +617,7 @@ func TestPhoneChatOpenedAfterManyMessages(t *testing.T) {
 	done.MessageID, running.MessageID = "next", "next"
 	b.items = append(b.items, done, running)
 	load()
-	line, ok := tt.Find("2 tool actions · 1 running")
+	line, ok := tt.Find("Ran 2 commands · 1 running")
 	if reply, _ := tt.Find("Reply late-11"); !ok || line.Y <= reply.Y {
 		t.Errorf("the turn that goes on isn't at the end: %q", tt.Texts())
 	}

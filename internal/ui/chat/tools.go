@@ -39,8 +39,11 @@ func ToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) str
 }
 
 // HasToolOutput reports whether there is anything to show of what a tool call
-// gave.
+// gave: not if it only says that it went well.
 func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {
+	if toolview.SaysNothing(item, ToolOutput(st, threadID, item)) {
+		return false
+	}
 	return ToolOutput(st, threadID, item) != "" || item.Error != "" || item.JournalLength > 0
 }
 
@@ -202,4 +205,13 @@ func TodoSign(s toolview.TodoState, p theme.Palette) (sign string, tint, ink sty
 // TodoLabel is a to-do for a screen reader.
 func TodoLabel(t toolview.Todo) string {
 	return t.Text + ", " + [...]string{"to do", "in progress", "done", "canceled"}[t.State]
+}
+
+// CutTitle writes the title of a call on one line. Where there is no room for a
+// path, its folders are cut and the name of the file stays.
+func CutTitle(v toolview.View, label func(string) ui.Element) {
+	label(v.Head).Style(style.SingleLine(true), style.MinWidth(0))
+	if v.Tail != "" {
+		label(v.Tail).Style(style.SingleLine(true), style.MaxWidth(style.Fill), style.NoShrink(true))
+	}
 }

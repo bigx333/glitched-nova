@@ -1434,12 +1434,12 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-tools-open", setup: func(g *mobileGallery) {
 			openChat(galWorking)(g)
 			g.settle()
-			g.tap("6 tool actions · 1 failed · 1 running")
+			g.tap("Read a file, searched once, ran 2 commands, edited a file, 1 other action · 1 failed · 1 running")
 		}},
 		{name: "chat-tool-call", setup: func(g *mobileGallery) {
 			openChat(galWorking)(g)
 			g.settle()
-			g.tap("6 tool actions · 1 failed · 1 running")
+			g.tap("Read a file, searched once, ran 2 commands, edited a file, 1 other action · 1 failed · 1 running")
 			g.settle()
 			items := g.st.ActiveTurnItems[galWorking]
 			i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == "gt-3" })

@@ -2143,7 +2143,19 @@ func renderActivityCluster(
 								)
 						}
 						items := toolview.MergeTodos(items)
-						ui.DynamicOn(pFn, func(theme.Palette) { // Light and Dark switch live.
+						type look struct {
+							p      theme.Palette
+							titles string // with the names of threads, which change
+						}
+						names := panes.ToolNames(st, threadID)
+						ui.DynamicOn(func() look {
+							st.Track(state.DomainThreads)
+							var titles strings.Builder
+							for _, item := range items {
+								titles.WriteString(toolview.Of(item, "", names).Title + "\n")
+							}
+							return look{pFn(), titles.String()}
+						}, func(look) {
 							for i, item := range items {
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)
 							}
@@ -2167,7 +2179,6 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	}
 	p := ui.Untrack(pFn)
 
-	st.Track(state.DomainThreads)
 	names := panes.ToolNames(st, threadID)
 	view := toolview.Of(item, "", names)
 	var openSig, rawSig, allSig *ui.Signal[bool]
@@ -2232,11 +2243,13 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					OnClick(flip(openSig))
 				head.Children(func() {
 					// The text gives way; the time and how it failed keep their place.
-					theme.Label(theme.Body, view.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						chat.CutTitle(view, func(s string) ui.Element { return theme.Label(theme.Body, s, p.Text) })
+					})
 					if failure := timeline.ToolFailure(item); failure != "" {
 						ui.Row().Style(mygostyle.NoShrink(true)).Children(func() { theme.TonalChip(theme.ToneDanger, failure) })
 					}
-					if item.DurationMs > 0 {
+					if timeline.TookLong(item.DurationMs) {
 						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
 							Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 					}
@@ -2358,9 +2371,6 @@ func renderToolAsked(st *state.AppState, threadID string, item protocol.TurnItem
 
 // renderToolResult shows what an opened call gave.
 func renderToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names, showAll func() bool, flipAll func(), pFn func() theme.Palette) {
-	if toolview.IsTodos(item) && item.Error == "" {
-		return // The list says it.
-	}
 	ui.Dynamic(func() {
 		p := pFn()
 		st.Track(state.DomainData)
@@ -2417,7 +2427,12 @@ func renderToolRaw(st *state.AppState, threadID string, item protocol.TurnItem, 
 
 // renderToolActions is the last line of an opened call.
 func renderToolActions(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, title string, raw func() bool, flipRaw func()) {
-	ui.Row().Key("trow-actions-"+item.ID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(theme.Space4)).Children(func() {
+	ui.Row().Key("trow-actions-"+item.ID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(func() {
+		ui.Row().Style(mygostyle.Grow(1)).Children(func() {
+			if item.DurationMs > 0 && !timeline.TookLong(item.DurationMs) {
+				theme.Label(theme.Small, "Took "+timeline.FormatDuration(item.DurationMs), ui.Untrack(theme.Current).TextMuted)
+			}
+		})
 		ui.Dynamic(func() {
 			st.Track(state.DomainData)
 			st.TrackThreadMessages(threadID)

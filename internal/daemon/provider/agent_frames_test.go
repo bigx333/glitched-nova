@@ -55,6 +55,21 @@ func TestCodexItemsInBothForms(t *testing.T) {
 	}
 }
 
+func TestCodexTellsArguments(t *testing.T) {
+	for item, want := range map[string]string{
+		`{"id":"1","type":"mcpToolCall","server":"s","tool":"t","arguments":{"b":1,"a":"x"}}`: `{"b":1,"a":"x"}`,
+		`{"id":"2","type":"mcpToolCall","server":"s","tool":"t","arguments":null}`:            "",
+		`{"id":"3","type":"commandExecution","command":"ls -la"}`:                             `{"command":"ls -la"}`,
+	} {
+		s := newFrameCodexSession()
+		s.handleMessage([]byte(`{"method":"item/started","params":{"threadId":"own","item":` + item + `}}`))
+		evs := drainEvents(s.events)
+		if len(evs) != 1 || evs[0].ToolCallUpdate == nil || evs[0].ToolCallUpdate.InputJSON != want {
+			t.Errorf("%s: %+v", item, evs)
+		}
+	}
+}
+
 func TestCodexSubagentsAreNotTheThread(t *testing.T) {
 	s := newFrameCodexSession()
 	for _, frame := range []string{

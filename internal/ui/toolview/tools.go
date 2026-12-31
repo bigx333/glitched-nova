@@ -26,15 +26,16 @@ func t(icon, with, none string, a arg, keys ...string) tool {
 }
 
 var (
-	shell    = t("terminal", "Ran %", "Ran a command", command, "command", "cmd")
-	readFile = t("doc.text", "Read %", "Read a file", file, "file_path", "path", "notebook_path")
-	editFile = t("square.and.pencil", "Edited %", "Edited files", file, "file_path", "path", "notebook_path")
-	find     = t("magnifyingglass", "Searched for %", "Searched the files", quoted, "pattern", "query")
-	web      = t("globe", "Searched the web for %", "Searched the web", quoted, "query")
-	fetch    = t("globe", "Read %", "Read a web page", address, "url")
-	helper   = t("sparkles", "Asked a helper: %", "Asked a helper", plain, "description", "prompt")
-	todos    = t("checkmark.circle", "Updated to-dos", "Updated to-dos", plain)
-	message  = t("text.bubble", "Sent a message to %", "Sent a message", thread, "to", "thread_id", "threadId")
+	shell     = t("terminal", "Ran %", "Ran a command", command, "command", "cmd")
+	readFile  = t("doc.text", "Read %", "Read a file", file, "file_path", "path", "notebook_path")
+	editFile  = t("square.and.pencil", "Edited %", "Edited files", file, "file_path", "path", "notebook_path")
+	writeFile = t("square.and.pencil", "Wrote %", "Wrote a file", file, "file_path", "path")
+	find      = t("magnifyingglass", "Searched for %", "Searched the files", quoted, "pattern", "query")
+	web       = t("globe", "Searched the web for %", "Searched the web", quoted, "query")
+	fetch     = t("globe", "Read %", "Read a web page", address, "url")
+	helper    = t("sparkles", "Asked a helper: %", "Asked a helper", plain, "description", "prompt")
+	todos     = t("checkmark.circle", "Updated to-dos", "Updated to-dos", plain)
+	message   = t("text.bubble", "Sent a message to %", "Sent a message", thread, "to", "thread_id", "threadId")
 )
 
 // agentTools are the tools that the agents bring along, by their name in lower
@@ -44,9 +45,10 @@ var agentTools = map[string]tool{
 	"bashoutput": t("terminal", "Checked on a command", "Checked on a command", plain),
 	"killshell":  t("stop", "Stopped a command", "Stopped a command", plain),
 	"read":       readFile, "view": readFile, "read_file": readFile, "file_read": readFile,
-	"edit": editFile, "multiedit": editFile, "notebookedit": editFile, "file_edit": editFile, "str_replace_editor": editFile, "apply_patch": editFile, "filechange": editFile,
-	"write": t("square.and.pencil", "Wrote %", "Wrote a file", file, "file_path", "path"),
-	"grep":  find, "search": find,
+	"edit": editFile, "multiedit": editFile, "notebookedit": editFile, "file_edit": editFile, "str_replace_editor": editFile, "edit_file": editFile, "apply_patch": editFile, "filechange": editFile,
+	"write":      writeFile,
+	"write_file": writeFile,
+	"grep":       find, "search": find,
 	"glob":  t("magnifyingglass", "Looked for files %", "Looked for files", quoted, "pattern"),
 	"find":  t("magnifyingglass", "Looked for files %", "Looked for files", quoted, "pattern"),
 	"ls":    t("folder", "Listed %", "Listed a folder", file, "path"),

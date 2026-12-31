@@ -8,6 +8,7 @@ package toolview
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"regexp"
@@ -43,11 +44,15 @@ const (
 type View struct {
 	Icon    string
 	Title   string // "Read internal/ui/thread/timeline.go"
+	Head    string // Title in two parts, where Head can be cut: "Read internal/ui/thread"
+	Tail    string // "/timeline.go", or ""
 	Command string // of a shell call, all of it
 	Old     string // text that an edit replaced
 	New     string // and by what
 	Todos   []Todo // the list as the call left it
 	Fields  []Field
+
+	path string // that Title ends with, as it stands there
 }
 
 // Names tells what the app knows of the things that calls are about.
@@ -73,6 +78,17 @@ func (n Names) path(file string) string {
 // Of puts a call into words. input is all of its arguments if the hub has them,
 // or "".
 func Of(it protocol.TurnItem, input string, names Names) View {
+	v := of(it, input, names)
+	v.Head = v.Title
+	if v.path != "" {
+		if i := strings.LastIndex(v.Title[:strings.Index(v.Title, v.path)+len(v.path)], "/"); i > 0 {
+			v.Head, v.Tail = v.Title[:i], v.Title[i:]
+		}
+	}
+	return v
+}
+
+func of(it protocol.TurnItem, input string, names Names) View {
 	name, server := splitName(cmp.Or(it.ToolName, it.Title, string(it.Kind)))
 	args, whole := parseObject(cmp.Or(input, it.InputSummary))
 	if server == "nova" && name == "tool_call" {
@@ -83,7 +99,11 @@ func Of(it protocol.TurnItem, input string, names Names) View {
 	}
 	spec, known := lookup(name, server)
 	summary := strings.TrimSpace(it.InputSummary)
-	if !whole && len(args) == 0 && summary != "" && !strings.HasPrefix(summary, "{") && summary != it.ToolName && len(spec.keys) > 0 {
+	if !known && server == "" && it.Kind == protocol.TurnItemCommand && it.Title == it.ToolName && strings.Contains(name, " ") {
+		// Some agents give the command as the name of its tool.
+		spec, known, summary = shell, true, cmp.Or(summary, name)
+	}
+	if !whole && len(args) == 0 && summary != "" && !strings.HasPrefix(summary, "{") && (summary != it.ToolName || strings.Contains(summary, " ")) && len(spec.keys) > 0 {
 		args = object{{spec.keys[0], summary}} // the hub picked the main argument
 	}
 	v := View{Icon: spec.icon}
@@ -105,10 +125,17 @@ func Of(it protocol.TurnItem, input string, names Names) View {
 			v.Title += " · " + server
 		}
 		// Agents that name their calls themselves do it better than that.
-		if own := oneLine(it.Title); server == "" && own != "" && own != it.ToolName {
+		if own := oneLine(it.Title); server == "" && own != "" && (own != it.ToolName || strings.Contains(own, " ")) {
 			v.Title = own
 		}
 		v.Fields = args.fields(names)
+		if len(args) == 0 && summary != "" && !strings.HasPrefix(summary, "{") && summary != it.ToolName && summary != it.Title {
+			if it.Kind == protocol.TurnItemCommand {
+				v.Command = summary
+			} else {
+				v.Fields = []Field{{"Input", summary}}
+			}
+		}
 		return v
 	}
 	key, object := "", ""
@@ -121,9 +148,22 @@ func Of(it protocol.TurnItem, input string, names Names) View {
 	if object == "" && spec.arg == file && len(it.TouchedPaths) > 0 {
 		object = it.TouchedPaths[0]
 	}
+	if spec.arg == file && object != "" {
+		if object = names.path(object); strings.HasPrefix(object, "/") {
+			object = path.Base(object) // The opened call says where.
+		}
+		v.path = oneLine(object)
+	}
 	v.Title = spec.sentence(object, names)
+	if own := oneLine(it.Title); object == "" && spec.arg == command && own != "" && own != it.ToolName && own != "Run command" {
+		v.Title = own
+	}
 	if spec.arg == file && len(it.TouchedPaths) > 1 {
 		v.Title += fmt.Sprintf(" and %d more", len(it.TouchedPaths)-1)
+	}
+	if spec.arg == command {
+		// Only shells tell their limit without its unit, in milliseconds.
+		args = args.withLimit()
 	}
 	rest := slices.DeleteFunc(slices.Clone(args), func(m member) bool {
 		file, _ := m.value.(string)
@@ -158,12 +198,6 @@ func lookup(name, server string) (tool, bool) {
 
 func (t tool) sentence(object string, names Names) string {
 	switch t.arg {
-	case file:
-		if object != "" {
-			if object = names.path(object); strings.HasPrefix(object, "/") {
-				object = path.Base(object) // The opened call says where.
-			}
-		}
 	case quoted:
 		if object != "" {
 			object = `"` + oneLine(object) + `"`
@@ -276,6 +310,50 @@ func (o object) withoutIDs() object {
 		id, _ := m.value.(string)
 		return named && opaque.MatchString(id) && strings.HasSuffix(strings.ToLower(m.key), "id")
 	})
+}
+
+// withLimit writes how long a command may take as people do.
+func (o object) withLimit() object {
+	o = slices.Clone(o)
+	for i, m := range o {
+		if ms, ok := m.value.(float64); ok && (m.key == "timeout" || m.key == "timeout_ms") {
+			o[i] = member{"timeout", span(ms)}
+		}
+	}
+	return o
+}
+
+func span(ms float64) string {
+	unit, name := 1.0, "ms"
+	for _, u := range []struct {
+		ms   float64
+		name string
+	}{{3600e3, "h"}, {60e3, "min"}, {1e3, "s"}} {
+		if ms >= u.ms {
+			unit, name = u.ms, u.name
+			break
+		}
+	}
+	return strconv.FormatFloat(math.Round(ms/unit*10)/10, 'f', -1, 64) + " " + name
+}
+
+// empty matches results that only say that a call went well.
+var empty = regexp.MustCompile(`(?i)^(?:done|ok|success|null|the file .{0,400}has been (?:updated|created|written|edited)(?: successfully)?|(?:file|todos?) .{0,400}successfully.{0,200})\.?$`)
+
+// SaysNothing reports whether the result of a call tells no more than its sign
+// does.
+func SaysNothing(it protocol.TurnItem, output string) bool {
+	if it.Phase != protocol.TurnPhaseDone || it.Error != "" || strings.TrimSpace(output) == "" {
+		return false
+	}
+	if IsTodos(it) {
+		return true // The list says it.
+	}
+	if it.Kind == protocol.TurnItemCommand {
+		return false // It is what the command printed.
+	}
+	fields, text := Result(output, Names{})
+	return len(fields) == 0 && empty.MatchString(strings.TrimSpace(text))
 }
 
 func (o object) fields(names Names) []Field {
@@ -420,7 +498,7 @@ const PreviewLines = 12
 func Preview(s string, tail bool) (shown string, left int) {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if left = len(lines) - PreviewLines; left <= 1 {
-		return strings.Join(lines, "\n"), 0
+		return s, 0
 	}
 	if tail {
 		return strings.Join(lines[left:], "\n"), left

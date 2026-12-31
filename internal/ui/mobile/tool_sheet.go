@@ -81,8 +81,11 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 		_ = st.Track(state.DomainData)
 		_ = st.TrackThreadMessages(pg.key.ThreadID) // other threads' output may push this one out
 	}
-	ui.DynamicOn(func() string { return toolview.Of(item(), "", names).Title }, func(title string) {
-		messageHeader(title, func() {
+	ui.DynamicOn(func() titleParts { return newToolCall(item(), names).view }, func(title titleParts) {
+		ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Role(ui.RoleHeading).Level(1).Label(title.head+title.tail).Children(func() {
+				title.render(func(s string) ui.Element { return Label(SheetTitle, s, style.Color{}) })
+			})
 			Button("mobile-tool-done", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Done"}).OnClick(func() { sh.open.Set(false) })
 		})
 	})
@@ -116,9 +119,6 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 				ui.Show(func() bool {
 					track()
 					it := item()
-					if toolview.IsTodos(it) && it.Error == "" {
-						return false // The list says it.
-					}
 					return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, pg.key.ThreadID, it)
 				}, func() { renderToolOutput(st, pg, item, names, track) })
 			})
