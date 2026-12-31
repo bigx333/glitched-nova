@@ -8,15 +8,24 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // databaseName is the file that a daemon has open from its start to its end, see
 // store.Open.
 const databaseName = "nova.sqlite"
 
+// procDir is where Linux describes each process.
+var procDir = "/proc"
+
 // DataDirUsers returns the other processes that use dataDir as its daemon: who
 // has its lock, and on Linux also the daemons whose lock isn't seen, whatever
 // port they have, also while they end. One that only waits for the lock is none.
+// It is an error if a daemon of this user can't be looked at.
+//
+// A daemon whose lock isn't seen is found by its database, or by the lock that it
+// was started for this directory with. That does for a sandbox, where files get
+// replaced: the hub always starts novad there with the same absolute path.
 func DataDirUsers(dataDir string) ([]int, error) {
 	held, holder, err := IsLockHeld(dataDir)
 	if err != nil {
@@ -38,52 +47,96 @@ func DataDirUsers(dataDir string) ([]int, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	procs, _ := filepath.Glob("/proc/[0-9]*") // none but on Linux
+	procs, _ := filepath.Glob(procDir + "/[0-9]*") // none but on Linux
+	parents := map[int]int{}
 	for _, proc := range procs {
 		pid, _ := strconv.Atoi(filepath.Base(proc))
-		if pid == os.Getpid() || slices.Contains(pids, pid) || !slices.Contains([]string{"novad", "nova"}, ProgramName(pid)) {
+		if pid == os.Getpid() || slices.Contains(pids, pid) || !mayBeDaemon(proc) {
 			continue
 		}
-		fds, err := os.ReadDir(proc + "/fd")
-		if errors.Is(err, os.ErrNotExist) {
+		uses, err := usesDataDir(proc, dir, database, lock)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			continue // It has ended.
 		} else if err != nil {
-			return nil, fmt.Errorf("it isn't clear what process %d uses: %w", pid, err)
+			return nil, fmt.Errorf("process %d may be a Nova daemon that uses %s, and it can't be looked at: %w", pid, dir, err)
 		}
-		if slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
-			name := filepath.Join(proc, "fd", fd.Name())
-			file, err := os.Stat(name)
-			if err != nil {
-				return false
-			}
-			if database != nil && os.SameFile(file, database) {
-				return true
-			}
-			// It gives up its lock last, after its database.
-			target, _ := os.Readlink(name)
-			target = strings.TrimSuffix(target, " (deleted)")
-			return filepath.Base(target) == LockFileName && filepath.Base(filepath.Dir(target)) == filepath.Base(dir) &&
-				(lock == nil || !os.SameFile(file, lock)) && startedFor(proc, dir)
-		}) {
-			pids = append(pids, pid)
+		if uses {
+			pids, parents[pid] = append(pids, pid), statusNumber(proc, "PPid:")
 		}
 	}
-	return pids, nil
+	// A program that a daemon starts is a copy of it for a moment.
+	all := slices.Clone(pids)
+	return slices.DeleteFunc(pids, func(pid int) bool { return slices.Contains(all, parents[pid]) }), nil
+}
+
+// mayBeDaemon reports whether a process of this user is called like a daemon.
+// Everybody can read that much.
+func mayBeDaemon(proc string) bool {
+	name, _ := os.ReadFile(proc + "/comm")
+	return slices.Contains([]string{"novad", "nova"}, strings.TrimSpace(string(name))) && statusNumber(proc, "Uid:") == os.Getuid()
+}
+
+// statusNumber reads the first number of a line in a process's status, or -1.
+func statusNumber(proc, line string) int {
+	status, _ := os.ReadFile(proc + "/status")
+	for l := range strings.Lines(string(status)) {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == line {
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				return n
+			}
+		}
+	}
+	return -1
+}
+
+func usesDataDir(proc, dir string, database, lock os.FileInfo) (bool, error) {
+	exe, err := os.Readlink(proc + "/exe")
+	if err != nil {
+		return false, err
+	}
+	args, err := os.ReadFile(proc + "/cmdline")
+	if err != nil {
+		return false, err
+	}
+	if argv := strings.Split(string(args), "\x00"); !slices.Contains([]string{"novad", "nova"}, programName(exe)) ||
+		len(argv) < 2 || argv[1] != "daemon" && !strings.HasPrefix(argv[1], "-") { // novad needs no "daemon"
+		return false, nil
+	}
+	fds, err := os.ReadDir(proc + "/fd")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
+		name := filepath.Join(proc, "fd", fd.Name())
+		file, err := os.Stat(name)
+		if err != nil {
+			return false
+		}
+		if database != nil && os.SameFile(file, database) {
+			return true
+		}
+		// It gives up its lock last, after its database.
+		target, _ := os.Readlink(name)
+		target = strings.TrimSuffix(target, " (deleted)")
+		return filepath.Base(target) == LockFileName && filepath.Base(filepath.Dir(target)) == filepath.Base(dir) &&
+			(lock == nil || !os.SameFile(file, lock)) && startedFor(string(args), dir)
+	}), nil
 }
 
 // ProgramName is the name of the file that pid runs, also after an update
 // deleted that. It is empty if that isn't known.
 func ProgramName(pid int) string {
-	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	exe, err := os.Readlink(fmt.Sprintf("%s/%d/exe", procDir, pid))
 	if err != nil {
 		return ""
 	}
-	return filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+	return programName(exe)
 }
 
-func startedFor(proc, dir string) bool {
-	args, _ := os.ReadFile(proc + "/cmdline")
-	return slices.ContainsFunc(strings.Split(string(args), "\x00"), func(arg string) bool {
+func programName(exe string) string { return filepath.Base(strings.TrimSuffix(exe, " (deleted)")) }
+
+func startedFor(args, dir string) bool {
+	return slices.ContainsFunc(strings.Split(args, "\x00"), func(arg string) bool {
 		_, value, ok := strings.Cut(arg, "=")
 		return filepath.Clean(arg) == dir || ok && filepath.Clean(value) == dir
 	})

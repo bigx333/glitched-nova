@@ -69,8 +69,18 @@ func AcquireLockWithRetry(dataDir string, attempts int, interval time.Duration) 
 	for i := 0; i < attempts; i++ {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			acquired = true
-			break
+			// Another file can have taken its place while this one waited. Then
+			// others look at that one.
+			if isFileAt(f, lockPath) {
+				acquired = true
+				break
+			}
+			_ = f.Close()
+			if f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+				return nil, fmt.Errorf("open lock file %s: %w", lockPath, err)
+			}
+			i--
+			continue
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
 			_ = f.Close()
@@ -144,6 +154,15 @@ func (l *InstanceLock) Unlock() error {
 		return fmt.Errorf("close lock file %s: %w", l.path, closeErr)
 	}
 	return nil
+}
+
+func isFileAt(f *os.File, path string) bool {
+	mine, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	there, err := os.Stat(path)
+	return err == nil && os.SameFile(mine, there)
 }
 
 // IsLockHeld performs a non-blocking flock probe on {dataDir}/daemon.lock.
