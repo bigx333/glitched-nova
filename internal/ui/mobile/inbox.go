@@ -533,11 +533,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	}
 	threadRow(st, p, th, title, needsYou, actions, rowParts{}).OnClick(func() {
 		mygo.Haptics.Selection()
-		if s.listBeside() {
-			s.openBeside(st, th.ID)
-		} else {
-			s.openThread(st, th.ID)
-		}
+		s.openFromList(st, th.ID)
 	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) }).
 		AccessSelected(onScreen).
 		Style(style.Dynamic(func() style.Attr {

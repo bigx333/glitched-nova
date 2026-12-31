@@ -421,7 +421,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 	}
 	if !s.Busy.Peek() {
 		if len(s.commit.left) > 0 && len(s.commit.files) == 0 {
-			s.ActionErr.Set("The files you left out aren't loaded yet. Try again in a moment.")
+			s.ActionErr.Set("The files to commit aren't known. Refresh the changes, then choose them again.")
 			return
 		}
 		if s.NothingToCommit() {

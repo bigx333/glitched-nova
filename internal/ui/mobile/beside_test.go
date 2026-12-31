@@ -75,6 +75,14 @@ func TestInboxStaysBesideTheChatOnATablet(t *testing.T) {
 			t.Errorf("at %v: back led to tab %d, chat %q", size, sh.ActiveTab, sh.ActiveThreadID)
 		}
 
+		sh.openFromList(st, "n1")
+		advanceFrames(tt, 300*time.Millisecond)
+		sh.openFromList(st, "n2") // as a subagent's row does
+		back(tt)
+		if sh.ActiveThreadID != "" {
+			t.Errorf("at %v: back led to chat %q", size, sh.ActiveThreadID)
+		}
+
 		// On the Chat tab the list changes the tab's chat.
 		sh.LastThreadID = "n1"
 		sh.openTab(TabChat)
@@ -132,6 +140,13 @@ func TestPhoneShowsUsageOnTheInbox(t *testing.T) {
 			t.Errorf("at %v: button %+v, title %+v", w, btn, title.Bounds)
 		}
 		shot(t, tt, "inbox-usage")
+	}
+	// Beside a chat too.
+	tt.Resize(820, 1180)
+	sh.openThread(st, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	if btn, ok := tt.Find("Usage limits"); !ok || btn.X+btn.W > besideWidth {
+		t.Errorf("beside a chat the button is at %+v", btn)
 	}
 	tapUsage(t, tt)
 	wantUsage(t, tt, "on the Inbox", "Claude Code usage", "42%")

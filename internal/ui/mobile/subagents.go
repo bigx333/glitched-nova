@@ -111,7 +111,7 @@ func renderSubagentRow(st *state.AppState, s *Shell, sub protocol.Thread, depth 
 		Role(ui.RoleButton).Label(title + ", " + says + ", " + place.Description()).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.openThread(st, sub.ID)
+			s.openFromList(st, sub.ID)
 		})
 	PressFill(row, p).Children(func() {
 		StatusGlyph(status)

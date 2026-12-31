@@ -222,7 +222,7 @@ func TestCommitOfChosenFiles(t *testing.T) {
 						paths = append(paths, filepath.Join(gitIn(t, dir, "rev-parse", "--show-toplevel"), p))
 					}
 				}
-				if _, err := r.CommitWith(Asked(t.Context()), dir, "some", CommitOptions{Paths: paths}); err != nil {
+				if _, err := r.CommitWith(Asked(t.Context()), dir, "some", CommitOptions{Paths: paths, Files: true}); err != nil {
 					t.Fatal(err)
 				}
 				lines := func(s string) string { return strings.Join(strings.Split(strings.ReplaceAll(s, "\t", " "), "\n"), ",") }
@@ -234,5 +234,59 @@ func TestCommitOfChosenFiles(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Git takes a folder with all that is in it, also where a chosen file was.
+func TestCommitOfAFileThatBecameAFolder(t *testing.T) {
+	dir := t.TempDir()
+	gittest.NoIdentity(t)
+	r := NewRunner()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, dir, "init", "-b", "main")
+	gitIn(t, dir, "config", "user.name", "Ada")
+	gitIn(t, dir, "config", "user.email", "ada@example.com")
+	write("config", "x")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-m", "first")
+	if err := os.Remove(filepath.Join(dir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write("config/local.env", "KEY=x")
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	_, err := r.CommitWith(Asked(t.Context()), dir, "some", CommitOptions{Files: true, Paths: []string{"config"}})
+	if err == nil || !strings.Contains(err.Error(), "config/local.env") || gitIn(t, dir, "rev-parse", "HEAD") != head {
+		t.Fatalf("committed %q, %v", gitIn(t, dir, "show", "--name-status", "--format="), err)
+	}
+	if staged := gitIn(t, dir, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("staged %q", staged)
+	}
+	if _, err := r.CommitWith(Asked(t.Context()), dir, "both", CommitOptions{Files: true, Paths: []string{"config", "config/local.env"}}); err != nil {
+		t.Fatal(err)
+	}
+	if left := gitIn(t, dir, "status", "--porcelain"); left != "" {
+		t.Errorf("left %q", left)
+	}
+}
+
+// A commit of all takes new links too, so the changes list them.
+func TestNewLinkIsAChange(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRunner()
+	gitIn(t, dir, "init", "-b", "main")
+	if err := os.Symlink("nowhere", filepath.Join(dir, "link")); err != nil {
+		t.Skip(err)
+	}
+	diff, err := r.DiffUncommitted(t.Context(), dir, "")
+	if err != nil || len(diff.Files) != 1 || diff.Files[0].Path != "link" || !strings.Contains(diff.Files[0].Patch, "new file mode 120000") || !strings.Contains(diff.Files[0].Patch, "+nowhere") {
+		t.Errorf("%+v, %v", diff.Files, err)
 	}
 }

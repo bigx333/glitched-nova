@@ -29,18 +29,24 @@ func (s *Shell) mainWidth() func() float32 {
 func renderInboxBeside(st *state.AppState, s *Shell) {
 	ui.Row().Key("mobile-beside").Style(style.Width(besideWidth), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-			navBar("mobile-beside-header", func() float32 { return besideWidth }, func() string { return "Inbox" }, func() {}, func(func() float32) {})
+			navBar("mobile-beside-header", func() float32 { return besideWidth }, func() string { return "Inbox" }, func() {
+				ui.Show(func() bool { return usageReported(st) }, func() {
+					renderUsageButton(st, s, func() float32 { return besideWidth - 2*(navPad+navGap) - navTextWidth(NavTitle, "Inbox") })
+				})
+			}, func(func() float32) {})
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() { renderInboxTab(st, s) })
 		})
 		theme.VerticalDivider()
 	})
 }
 
-// openBeside shows a chat of the list beside the one on the screen, in its place:
-// back doesn't lead through all chats that were looked at.
-func (s *Shell) openBeside(st *state.AppState, id string) {
+// openFromList opens a chat of the Inbox. With the list beside a chat it takes that
+// one's place: back doesn't lead through all chats that were looked at.
+func (s *Shell) openFromList(st *state.AppState, id string) {
 	s.followPlace(st)
 	switch {
+	case !s.listBeside():
+		s.openThread(st, id)
 	case s.currentChatThreadID(st) == id:
 		return
 	case s.at.thread != "":

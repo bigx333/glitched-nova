@@ -654,7 +654,7 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	ds.LoadCommitFiles(st, m.runCall(c, st), threadID)
 	canCommit := ui.NewMemo(func() bool {
-		return !ds.Busy.Get() && strings.TrimSpace(ds.CommitMsg.Get()) != "" && !ds.NothingToCommit()
+		return ds.CanCommit()
 	})
 
 	commitOnly := func() {

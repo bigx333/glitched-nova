@@ -1,8 +1,10 @@
 package panes_test
 
 import (
+	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -100,5 +102,53 @@ func TestCommitTakesTheChosenFiles(t *testing.T) {
 	})
 	if n := len(bk.snapshotCommits()); n != 2 || !tt.HasText("1 of 3 files") {
 		t.Errorf("%d commits; texts=%q", n, tt.Texts())
+	}
+}
+
+// What was left out stays so when the changes are read again, and a new file at the
+// old name of a renamed one is a choice of its own.
+func TestFilesLeftOutOfACommitStayOut(t *testing.T) {
+	bk := &diffReviewMockBackend{commitSHA: "a1b2c3d4e5f6", diffTop: "/srv/repo"}
+	st := state.NewAppState(bk)
+	st.Projects = []protocol.Project{{ID: "p", HostID: "h", RootPath: "/srv/repo"}}
+	st.Threads = []protocol.Thread{{ID: "t", ProjectID: "p", HostID: "h", WorktreePath: "/srv/repo"}}
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(t.Context())) }
+	var ch *panes.Changes
+	tt := ui.NewTester(func() {
+		if ch == nil {
+			ch = panes.NewChanges()
+		}
+	}, 100, 100)
+	t.Cleanup(tt.Close)
+	secret := protocol.DiffFile{Path: "secret.env", Status: "modified"}
+	moved := protocol.DiffFile{Path: "new.go", OldPath: "old.go", Status: "renamed"}
+	ch.CommitMsg.Set("some")
+	if ch.CanCommit() {
+		t.Error("a commit is offered before the files are known")
+	}
+	load := func(files ...protocol.DiffFile) {
+		bk.diffFiles = files
+		ch.Load(st, run, "t")
+	}
+	load(moved, secret, protocol.DiffFile{Path: "old.go", Status: "added"})
+	if !ch.CanCommit() {
+		t.Error("no commit is offered")
+	}
+	ch.SetCommits("secret.env", false)
+	ch.SetCommits("old.go", false)
+	load(moved)
+	ch.Commit(st, run, "t", false, func() {})
+	if p := bk.snapshotCommits(); len(p) != 1 || bk.commitBy[0] != protocol.MethodGitCommitFiles || !slices.Equal(p[0].Paths, []string{"/srv/repo/new.go", "/srv/repo/old.go"}) {
+		t.Fatalf("with the others gone the hub was asked for %+v", p)
+	}
+	load(moved, secret, protocol.DiffFile{Path: "old.go", Status: "added"})
+	ch.CommitMsg.Set("some")
+	ch.SetCommits("secret.env", false)
+	ch.SetCommits("old.go", false)
+	load(moved)
+	load(moved, secret, protocol.DiffFile{Path: "old.go", Status: "added"})
+	ch.Commit(st, run, "t", false, func() {})
+	if p := bk.snapshotCommits(); len(p) != 2 || !slices.Equal(p[1].Paths, []string{"/srv/repo/new.go"}) {
+		t.Fatalf("the hub was asked for %+v", p)
 	}
 }

@@ -529,7 +529,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		sha, err := s.git.CommitWith(git.Asked(ctx), dir, p.Message, git.CommitOptions{
-			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
+			Paths: p.Paths, Files: req.Method == protocol.MethodGitCommitFiles, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
 		})
 		if err != nil {
 			return nil, s.gitRefused(ctx, err)

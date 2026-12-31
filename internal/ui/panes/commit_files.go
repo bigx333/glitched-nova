@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -21,6 +22,7 @@ type commitChoice struct {
 	top    string // the path of the repository, from which they are named
 	left   map[string]bool
 	asked  int
+	ready  bool // files were read
 	Rev    *ui.Signal[uint64]
 	Failed *ui.Signal[bool] // The files couldn't be read.
 }
@@ -30,13 +32,8 @@ func newCommitChoice() *commitChoice {
 }
 
 func (c *commitChoice) show(files []protocol.DiffFile, top string) {
-	c.asked++ // An answer on its way is older.
-	c.files, c.top = files, top
-	for name := range c.left {
-		if !slices.ContainsFunc(files, func(f protocol.DiffFile) bool { return f.Path == name }) {
-			delete(c.left, name)
-		}
-	}
+	c.asked++                                  // An answer on its way is older.
+	c.files, c.top, c.ready = files, top, true // What was left out stays so, also if it comes back later.
 	c.Failed.Set(false)
 	c.Rev.Set(c.Rev.Peek() + 1)
 }
@@ -44,7 +41,7 @@ func (c *commitChoice) show(files []protocol.DiffFile, top string) {
 // LoadCommitFiles reads the uncommitted files for a form that commits, where the
 // changes on screen are others.
 func (s *Changes) LoadCommitFiles(st *state.AppState, run state.RunCall, threadID string) {
-	if s.Scope == protocol.DiffScopeUncommitted && s.Loaded.Peek() && s.Err.Peek() == "" {
+	if s.commit.ready && s.Scope == protocol.DiffScopeUncommitted && s.Loaded.Peek() && s.Err.Peek() == "" {
 		return // Load shows them.
 	}
 	c, target, epoch := s.commit, diffGitTargetFor(st, threadID), st.HubEpoch()
@@ -59,6 +56,7 @@ func (s *Changes) LoadCommitFiles(st *state.AppState, run state.RunCall, threadI
 		case asked != c.asked || epoch != st.HubEpoch():
 		case err != nil:
 			c.Failed.Set(true)
+			c.Rev.Set(c.Rev.Peek() + 1)
 		default:
 			c.show(diff.Files, diff.Top)
 		}
@@ -80,6 +78,9 @@ func (s *Changes) Commits(name string) bool {
 // SetCommits has the next commit take the file at name or leave it out, or with ""
 // all files.
 func (s *Changes) SetCommits(name string, on bool) {
+	if name == "" && on {
+		clear(s.commit.left)
+	}
 	for _, f := range s.commit.files {
 		switch {
 		case name != "" && f.Path != name:
@@ -106,6 +107,13 @@ func (s *Changes) CommitCount() string {
 	return fmt.Sprintf("%d of %s", n, protocol.CountOf(len(files), "file"))
 }
 
+// CanCommit reports whether there is a message, and files that the user saw or, if
+// they can't be read, all of them.
+func (s *Changes) CanCommit() bool {
+	msg, nothing, failed := strings.TrimSpace(s.CommitMsg.Get()), s.NothingToCommit(), s.commit.Failed.Get()
+	return !s.Busy.Get() && msg != "" && !nothing && (s.commit.ready || failed)
+}
+
 // NothingToCommit reports whether the user left out every file.
 func (s *Changes) NothingToCommit() bool {
 	files := s.CommitFiles()
@@ -114,19 +122,18 @@ func (s *Changes) NothingToCommit() bool {
 
 // commitPaths are the files that the user chose, or none if they left out nothing.
 func (s *Changes) commitPaths() (paths []string) {
-	some := false
+	if len(s.commit.left) == 0 {
+		return nil
+	}
 	for _, f := range s.commit.files {
 		if s.commit.left[f.Path] {
-			some = true
 			continue
 		}
 		paths = append(paths, path.Join(s.commit.top, f.Path))
-		if f.Status == "renamed" && f.OldPath != "" {
+		// A new file at the old name is a choice of its own.
+		if f.Status == "renamed" && f.OldPath != "" && !slices.ContainsFunc(s.commit.files, func(o protocol.DiffFile) bool { return o.Path == f.OldPath }) {
 			paths = append(paths, path.Join(s.commit.top, f.OldPath))
 		}
-	}
-	if !some {
-		return nil
 	}
 	return paths
 }

@@ -640,21 +640,33 @@ func folderIn(top, dir string) string {
 func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTotalBytes int) (protocol.DiffFile, bool) {
 	absPath := filepath.Join(topLevel, filepath.FromSlash(relPath))
 	fi, err := os.Lstat(absPath)
-	if err != nil || !fi.Mode().IsRegular() {
+	link := err == nil && fi.Mode()&os.ModeSymlink != 0
+	if err != nil || !fi.Mode().IsRegular() && !link {
 		return protocol.DiffFile{}, false
 	}
 
-	f, err := os.Open(absPath)
-	if err != nil {
-		return protocol.DiffFile{}, false
+	var src io.Reader
+	mode := "100644"
+	if link { // Git keeps where it leads, not what is there.
+		target, err := os.Readlink(absPath)
+		if err != nil {
+			return protocol.DiffFile{}, false
+		}
+		src, mode = strings.NewReader(target), "120000"
+	} else {
+		f, err := os.Open(absPath)
+		if err != nil {
+			return protocol.DiffFile{}, false
+		}
+		defer f.Close()
+		src = f
 	}
-	defer f.Close()
 
 	readCap := int64(maxFileBytes)
 	if readCap <= 0 {
 		readCap = MaxDiffFileBytes
 	}
-	data, err := io.ReadAll(io.LimitReader(f, readCap+1))
+	data, err := io.ReadAll(io.LimitReader(src, readCap+1))
 	if err != nil {
 		return protocol.DiffFile{}, false
 	}
@@ -674,11 +686,11 @@ func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTot
 	if bytes.IndexByte(data, 0) >= 0 {
 		df.Binary = true
 		rawPatch = fmt.Sprintf(
-			"diff --git a/%s b/%s\nnew file mode 100644\nBinary files /dev/null and b/%s differ\n",
-			relPath, relPath, relPath,
+			"diff --git a/%s b/%s\nnew file mode %s\nBinary files /dev/null and b/%s differ\n",
+			relPath, relPath, mode, relPath,
 		)
 	} else if len(data) == 0 {
-		rawPatch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n", relPath, relPath)
+		rawPatch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode %s\n", relPath, relPath, mode)
 	} else {
 		text := string(data)
 		hasTrailingNewline := strings.HasSuffix(text, "\n")
@@ -687,8 +699,8 @@ func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTot
 		df.Additions = len(lines)
 
 		var b strings.Builder
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
-			relPath, relPath, relPath, len(lines))
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode %s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
+			relPath, relPath, mode, relPath, len(lines))
 		for _, line := range lines {
 			b.WriteByte('+')
 			b.WriteString(line)

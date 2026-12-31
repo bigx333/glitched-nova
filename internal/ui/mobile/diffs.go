@@ -374,7 +374,7 @@ func diffsSheetHead(title string, buttons func()) {
 func renderDiffsCommitSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
 	Sheet(s, open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
 		diffsSheetHead("Commit", func() {
-			off := asleep() || ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == "" || ch.NothingToCommit()
+			off := asleep() || !ch.CanCommit()
 			button := func(key, title, access string, v ButtonVariant, push bool) {
 				Button("mobile-diffs-commit-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, AccessLabel: access, Disabled: off}).OnClick(func() {
 					mygo.Haptics.Light()

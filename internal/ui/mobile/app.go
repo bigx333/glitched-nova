@@ -31,7 +31,6 @@ import (
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/threads"
-	"glitched-nova/internal/ui/usage"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -996,8 +995,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		case TabAgents:
 			return true
 		case TabInbox:
-			_ = st.Track(state.DomainData, state.DomainConnection)
-			return len(usage.Reporting(st)) > 0
+			return usageReported(st)
 		}
 		return false
 	}
