@@ -96,6 +96,11 @@ func (s *AppState) StartPullsSync(projectID string) (finish func(now time.Time, 
 			s.ReplaceRepoPulls(projectID, res.Pulls)
 		}
 		s.Touch(DomainData)
+		waiting := s.afterPulls[ps]
+		delete(s.afterPulls, ps)
+		for _, do := range waiting {
+			do()
+		}
 		return true
 	}
 }
