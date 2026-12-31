@@ -212,7 +212,7 @@ func TestLongPlanInALowWindow(t *testing.T) {
 		tt.Frame()
 		if inChat { // to the top and back to the end
 			for _, dy := range []float32{-100000, 100000} {
-				tt.Scroll(ui.Point{X: 450, Y: 150}, 0, dy)
+				tt.Scroll(ui.Point{X: 450, Y: 220}, 0, dy)
 				for range 3 {
 					tt.Frame()
 				}
