@@ -12,10 +12,14 @@ const AnswersNote = "Your note"
 
 // AnswersTitle is the title of the card of answered questions.
 func AnswersTitle(c protocol.AskedCall) string {
-	if len(c.Asked) == 1 {
-		return "Your answer"
+	title := "Your answer"
+	if c.Dismissed {
+		title = "Question"
 	}
-	return "Your answers"
+	if len(c.Asked) > 1 {
+		title += "s"
+	}
+	return title
 }
 
 // AnswersStatus says in a word that the questions were dismissed, or "".
