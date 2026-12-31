@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
@@ -228,7 +229,7 @@ func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
 			_, err = s.hosts.NoWakePeerClient(ctx, h.ID)
 		}
 		if err != nil {
-			slog.Warn("look at a sandbox after the start", "host", h.ID, "err", withoutURLSecrets(err.Error()))
+			slog.Warn("look at a sandbox after the start", "host", h.ID, "err", client.WithoutURLSecrets(err.Error()))
 			return // The next pass tries again.
 		}
 		s.metSandboxes.Store(h.ID, true)

@@ -482,7 +482,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if starting && err != nil { // Also if the launch ended since, and so no longer answers.
 			return nil, notRunning(t.ID)
 		}
-		return res, s.withoutAddress(ctx, t.HostID, err)
+		return res, s.asUnreached(t.HostID, err)
 	}
 	pass := func(threadID string, params any) (any, error) {
 		t, err := mayReach(threadID)

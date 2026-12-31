@@ -8,7 +8,7 @@ Native macOS desktop workspace and distributed daemon (`novad`) for orchestratin
 flowchart LR
   App["Glitched Nova.app\n(MyGo native macOS UI)"]
   Local["Local novad Hub\n(127.0.0.1:27480)"]
-  Remote["Remote VPS / Peer novad\n(Tailscale / SSH / HTTPS)"]
+  Remote["Remote VPS / Peer novad\n(Tailscale / HTTPS)"]
   Sandboxes["Cloud & Container Sandboxes\n(boat.dev · Docker)"]
   Drivers["Agent Drivers\n(Claude Code · Codex · Antigravity ACP)"]
   MCP["Built-in MCP Servers\n(nova: 52 tools · nova-browser: 9 tools)"]

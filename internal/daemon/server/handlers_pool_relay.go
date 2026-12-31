@@ -53,7 +53,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 			}
 		} else if err != nil && !logged {
 			logged = true
-			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %s\n", host.ID, withoutURLSecrets(err.Error()))
+			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %s\n", host.ID, client.WithoutURLSecrets(err.Error()))
 		}
 		select {
 		case <-ctx.Done():

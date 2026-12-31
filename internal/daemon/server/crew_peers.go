@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
@@ -273,31 +272,18 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
-// withoutAddress is err for an agent, or to store. A failed connection says how the
-// hub reaches the machine, which only the hub's log may show. What the machine
-// itself answers stays: it doesn't know that.
-func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) error {
+// asUnreached is err for an agent, or to store: a failed call to another machine
+// counts as unavailable, and may work later.
+func (s *Server) asUnreached(hostID string, err error) error {
 	var answer *protocol.RPCError
-	if err == nil || errors.As(err, &answer) || !s.isRemoteHost(hostID) {
+	if err == nil || errors.As(err, &answer) || !s.isRemoteHost(hostID) || errors.Is(err, hosts.ErrHostIdentityMismatch) {
 		return err
 	}
 	switch mapRPCError(err).Code {
 	case protocol.ErrCodeNotFound, protocol.ErrCodeInvalidRequest, protocol.ErrCodeAlreadyExists, protocol.ErrCodeConflict:
 		return err // Not about the connection.
 	}
-	log.Printf("call to %s: %s", hostID, withoutURLSecrets(err.Error()))
-	if errors.Is(err, hosts.ErrHostIdentityMismatch) {
-		return refuse(protocol.ErrCodeForbidden, "%s answers as another machine than the one that was added, so the hub refuses to connect. If that is right, remove it and add it again.", s.machineName(ctx, hostID))
-	}
-	text := s.machineName(ctx, hostID) + " can't be reached from the hub"
-	if why := client.WhyUnreached(err); why != "" {
-		text += ": " + why
-	}
-	text += "."
-	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
-		text += " " + protocol.MayHaveArrived
-	}
-	return protocol.NewRPCError(protocol.ErrCodeUnavailable, text, true)
+	return protocol.NewRPCError(protocol.ErrCodeUnavailable, err.Error(), true)
 }
 
 func (s *Server) crewCaptain(ctx context.Context, captain protocol.Thread, parentID string) store.CrewCaptain {

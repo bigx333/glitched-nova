@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"syscall"
 )
@@ -159,4 +160,17 @@ func HubRequestError(err error) error {
 		clean.Err = errors.New("it redirects to an invalid address")
 	}
 	return &clean
+}
+
+// A login or query may have quotes in it, so only what closes the text around an
+// address stays.
+var (
+	urlLogin = regexp.MustCompile(`(\w://)[^\s/?#]*@`)
+	urlQuery = regexp.MustCompile(`(\w://[^\s?#]*)[?#]\S*?(["'<>()\[\],.:;]*(?:\s|$))`)
+)
+
+// WithoutURLSecrets takes logins, queries and fragments, which can hold tokens,
+// out of the URLs in text.
+func WithoutURLSecrets(text string) string {
+	return urlQuery.ReplaceAllString(urlLogin.ReplaceAllString(text, "$1"), "$1$2")
 }

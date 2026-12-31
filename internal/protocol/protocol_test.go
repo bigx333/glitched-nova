@@ -119,6 +119,10 @@ func TestMethodScopes(t *testing.T) {
 			t.Fatalf("%s scope = %q, want %q", m, got, ScopeFull)
 		}
 	}
+	// Agents work in folders that the user chose.
+	if got := RequiredScope(MethodProjectSetFolder); got != ScopeFull {
+		t.Fatalf("project.setFolder scope = %q, want %q", got, ScopeFull)
+	}
 	// Turning it on publishes what is private, so only the user may.
 	for _, m := range []string{MethodProjectGitHubSyncOffer, MethodProjectGitHubSyncStart, MethodProjectGitHubSyncStop} {
 		if got := RequiredScope(m); got != ScopeFull {
