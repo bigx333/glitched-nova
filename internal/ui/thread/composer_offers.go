@@ -19,7 +19,7 @@ type composerOffer struct {
 	key, label string
 	typed      bool // The draft has all of it already, so Enter sends.
 	pick       func()
-	row        func(p theme.Palette)
+	row        func()
 }
 
 // composerOfferQuery is what the end of a draft asks the list for.
@@ -141,14 +141,13 @@ func renderComposerOffers(st *state.AppState, cs *composerState, opts composerOp
 			if len(list) == 0 {
 				return
 			}
-			p := ui.Untrack(theme.Current)
 			head := theme.SectionLabelSpec{Title: "Slash commands"}
 			if k.q.kind == "@" {
 				head = theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
-					theme.Label(theme.Mono, "@"+k.q.query, p.AccentInk).Style(style.SingleLine(true))
+					theme.Label(theme.Mono, "@"+k.q.query, theme.Roles.AccentInk).Style(style.SingleLine(true))
 				}}
 			}
-			theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-offers"), p).
+			theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-offers"), theme.Palette{}).
 				Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
 				Children(func() {
 					theme.SectionLabel(head)
@@ -165,7 +164,7 @@ func renderComposerOffers(st *state.AppState, cs *composerState, opts composerOp
 									}
 									return style.Transparent
 								}))
-								row.Children(func() { o.row(p) })
+								row.Children(o.row)
 								ui.Watch(marked, func(on, _ bool) {
 									if on {
 										row.ScrollIntoView(ui.ScrollIntoViewOptions{})
@@ -193,9 +192,9 @@ func mentionOffers(st *state.AppState, cs *composerState, opts composerOptions, 
 				return
 			}
 			cs.focusDraftEnd()
-		}, row: func(p theme.Palette) {
-			theme.Icon(m.Icon, theme.IconControl, p.TextMuted)
-			theme.Label(theme.Body, m.Label, p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		}, row: func() {
+			theme.Icon(m.Icon, theme.IconControl, theme.Roles.TextMuted)
+			theme.Label(theme.Body, m.Label, theme.Roles.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			theme.NeutralChip(m.Kind)
 		}})
 	}
@@ -217,10 +216,10 @@ func slashOffers(st *state.AppState, cs *composerState, opts composerOptions, pr
 			if !PlanWaits(st, opts.ThreadID, sc.Command) && runBuiltinSlashCommand(sc.Command, st, cs, opts) {
 				cs.resetDraft("")
 			}
-		}, row: func(p theme.Palette) {
-			theme.Icon(sc.Icon, theme.IconControl, p.TextMuted)
-			theme.Label(theme.Mono, sc.Command, p.Text).Style(style.SingleLine(true), style.NoShrink(true))
-			theme.Label(theme.Small, sc.Description, p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		}, row: func() {
+			theme.Icon(sc.Icon, theme.IconControl, theme.Roles.TextMuted)
+			theme.Label(theme.Mono, sc.Command, theme.Roles.Text).Style(style.SingleLine(true), style.NoShrink(true))
+			theme.Label(theme.Small, sc.Description, theme.Roles.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			if sc.IsSkill {
 				theme.TonalChip(theme.ToneAccent, "skill")
 			}
