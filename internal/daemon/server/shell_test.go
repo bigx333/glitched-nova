@@ -51,7 +51,15 @@ func TestShellFloodSizeAndExitCode(t *testing.T) {
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
-	conn := openShell(t, cli, "sleep 0.2; yes 0123456789012345678901234567890123456789 | head -c 3000000; echo END; exit 3")
+	// A terminal attach opens a stream before the viewer is subscribed.
+	// Let the shell flood it only after we have read from that stream.
+	conn := openShell(t, cli, "printf READY; read x; yes 0123456789012345678901234567890123456789 | head -c 3000000; echo END; exit 3")
+	if ready := readAll(t, io.LimitReader(conn, 5)); string(ready) != "READY" {
+		t.Fatalf("the shell sent %q before the flood", ready)
+	}
+	if _, err := conn.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
 	out := readAll(t, conn)
 	if !bytes.Contains(out[max(0, len(out)-100):], []byte("END")) {
 		t.Fatalf("the flood stops after %d bytes", len(out))

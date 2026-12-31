@@ -11,16 +11,39 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// RequestsShownIn returns the open requests that threadID's chat shows: its
-// own and, for a Captain, then those of its crew and of the threads that work
-// for them, oldest first. ThreadID in each is the thread that asks, which is
-// the one to answer.
+// RequestsShownIn lists a chat's own requests first, then its subagents'
+// (a Captain's whole crew), oldest first. Each keeps the asking thread's ID.
 func (s *AppState) RequestsShownIn(threadID string) []protocol.RuntimeRequest {
 	own := s.PendingRequestsFor(threadID)
 	for i := range own {
 		own[i].ThreadID = threadID
 	}
-	return append(own, s.crewRequests(threadID)...)
+	th, ok := s.KnownThread(threadID)
+	if !ok || th.Archived {
+		return own
+	}
+	if s.IsCaptain(*th) {
+		return append(own, s.crewRequests(threadID)...)
+	}
+	others := s.requestsFrom(func(id string) bool { return s.subagentOf(id, threadID) })
+	return append(own, others...)
+}
+
+// A side chat has a parent too. Follow only subagent links, as in SubagentTree.
+func (s *AppState) subagentOf(id, parentID string) bool {
+	seen := map[string]bool{parentID: true}
+	for !seen[id] {
+		seen[id] = true
+		sub, ok := s.KnownThread(id)
+		if !ok || !nestedSubagent(*sub) {
+			return false
+		}
+		id = sub.ParentThreadID
+		if id == parentID {
+			return true
+		}
+	}
+	return false
 }
 
 // ShowCards has CardOnScreen ask card while the chat that is made now is there.
@@ -70,18 +93,26 @@ func (s *AppState) CardOnScreen() string {
 	return (*s.cards)()
 }
 
-// crewRequests returns the open requests that captainID shows for its crew.
+// Only a Captain stands for other threads in Needs you. Showing a subagent's
+// card in every parent chat doesn't add those parents to the list.
 func (s *AppState) crewRequests(captainID string) []protocol.RuntimeRequest {
 	if _, ok := s.openCaptain(captainID); !ok {
 		return nil
 	}
+	return s.requestsFrom(func(id string) bool { return s.requestCaptain(id) == captainID })
+}
+
+func (s *AppState) requestsFrom(include func(string) bool) []protocol.RuntimeRequest {
 	var out []protocol.RuntimeRequest
-	for tid := range s.ActiveRequests {
-		pending := s.PendingRequestsFor(tid)
-		if len(pending) == 0 || s.requestCaptain(tid) != captainID {
-			continue
-		}
-		for _, req := range pending {
+	for tid, reqs := range s.ActiveRequests {
+		for i := range reqs {
+			if reqs[i].Status != protocol.RequestStatusPending {
+				continue
+			}
+			if !include(tid) {
+				break
+			}
+			req := reqs[i]
 			req.ThreadID = tid
 			out = append(out, req)
 		}
@@ -151,6 +182,14 @@ func (s *AppState) openCaptain(id string) (*protocol.Thread, bool) {
 	return th, true
 }
 
+// RequestOriginLabel introduces the link to the thread that asks.
+func (s *AppState) RequestOriginLabel(viewedID string) string {
+	if _, ok := s.openCaptain(viewedID); ok {
+		return "Crew thread"
+	}
+	return "Subagent"
+}
+
 // RequestOrigin says which thread asks req and where that thread runs, for a
 // card shown in the chat of viewedID. It reports false in the thread's own
 // chat. All of it is from Nova's records, and nothing from the request's text.
@@ -158,7 +197,7 @@ func (s *AppState) RequestOrigin(viewedID string, req protocol.RuntimeRequest) (
 	if req.ThreadID == "" || req.ThreadID == viewedID {
 		return "", HostPlace{}, false
 	}
-	th, ok := s.CrewThread(req.ThreadID)
+	th, ok := s.KnownThread(req.ThreadID)
 	if !ok {
 		return req.ThreadID, unknownPlace("Unknown machine"), true
 	}
