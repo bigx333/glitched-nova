@@ -223,3 +223,24 @@ func TestRollbackWaitsForCheckpoint(t *testing.T) {
 		t.Errorf("after rollback: %+v, %v", cps, err)
 	}
 }
+
+// The session drops its active run before attempting the last write. Input
+// arriving then can't steer into that turn, even on the very first attempt.
+func TestInputWaitsForFirstEndWrite(t *testing.T) {
+	r := newLastTextRig(t)
+	as := sessionFor(t, r.eng, r.th.ID)
+	free := sync.OnceFunc(failWrites(t, r.st, finalTexts))
+	defer free()
+	holdTextWrite(t, r.eng, as, r.end, func() {
+		sent, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "next"})
+		if err != nil || sent.Queued == nil {
+			t.Errorf("input didn't wait for the first write: %+v, %v", sent, err)
+		}
+	})
+	waitUntil(t, 5*time.Second, func() bool { return r.eng.endUnstored(r.th.ID) }, "the database didn't refuse the write")
+	free()
+	waitUntil(t, 5*time.Second, func() bool {
+		runs, err := r.st.ListRuns(t.Context(), r.th.ID)
+		return err == nil && len(runs) == 2
+	}, "the next turn didn't start after recovery")
+}
