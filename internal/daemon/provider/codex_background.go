@@ -20,16 +20,30 @@ func (s *codexSession) refreshTerminals() {
 // complete list across errors. The read loop must stay free to answer call.
 func (s *codexSession) watchTerminals() {
 	var next <-chan time.Time
+	retries := 0
 	for {
 		select {
 		case <-s.done:
 			return
 		case <-s.checkTerminals:
+			retries = 0
 		case <-next:
 		}
 		ctx, cancel := context.WithTimeout(s.ctrl.Context(), 5*time.Second)
 		tasks, err := s.listTerminals(ctx)
 		cancel()
+		if rpc, ok := errors.AsType[*codexRPCError](err); ok && rpc.Code == -32601 {
+			return // This app-server doesn't implement background terminals.
+		}
+		if err != nil && retries < 3 {
+			// Even the first list after a turn can fail transiently.
+			next = time.After((250 * time.Millisecond) << retries)
+			retries++
+			continue
+		}
+		if err == nil {
+			retries = 0
+		}
 		s.stateMu.Lock()
 		changed := err == nil && !maps.Equal(s.terminals, tasks)
 		if changed {
@@ -69,7 +83,7 @@ func (s *codexSession) listTerminals(ctx context.Context) (map[string]Background
 			return nil, errors.New("invalid Codex terminal list")
 		}
 		for _, t := range page.Data {
-			if t.ProcessID == "" {
+			if t.ProcessID == "" || t.ItemID == "" {
 				continue
 			}
 			w, known := before[t.ProcessID]
@@ -94,6 +108,18 @@ func (s *codexSession) StopBackground(ctx context.Context, stopID string) error 
 	if processID == "" {
 		return nil
 	}
+	// A process ID may have been reused between polls. listTerminals
+	// preserves the handle only when both processId and itemId match.
+	current, err := s.listTerminals(ctx)
+	if err != nil {
+		return err
+	}
+	if current[processID].StopID != stopID {
+		s.refreshTerminals()
+		return nil
+	}
+	// Codex accepts only the processId, so the final check and termination
+	// cannot be atomic.
 	raw, err := s.call(ctx, "thread/backgroundTerminals/terminate", map[string]string{
 		"threadId": s.ProviderSessionID(), "processId": processID,
 	})

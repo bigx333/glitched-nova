@@ -688,6 +688,7 @@ func runHelperCodex(args []string) {
 
 	threadID := "thr_codex_99"
 	var terminals []map[string]string
+	var failList, reuseID bool
 	turnSeq := 0
 	var usageIn, usageCached, usageOut int64 // thread-cumulative, like Codex's tokenUsage.total
 
@@ -768,6 +769,11 @@ func runHelperCodex(args []string) {
 				},
 			})
 		case "thread/backgroundTerminals/list":
+			if failList {
+				failList = false
+				writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000, "message": "try later"}})
+				continue
+			}
 			if terminals == nil {
 				writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
 				continue
@@ -781,6 +787,10 @@ func runHelperCodex(args []string) {
 				}
 			}
 			writeFrame(map[string]any{"id": req.ID, "result": page})
+			if reuseID && req.Params["cursor"] == "more" {
+				terminals[1] = map[string]string{"processId": "42", "itemId": "another", "command": "npm run dev"}
+				reuseID = false
+			}
 		case "thread/backgroundTerminals/terminate":
 			ok := req.Params["threadId"] == threadID && req.Params["processId"] == "42" && len(terminals) == 2
 			if ok {
@@ -791,8 +801,10 @@ func runHelperCodex(args []string) {
 			turnSeq++
 			turnID := fmt.Sprintf("turn_codex_%d", turnSeq)
 			prompt := extractCodexPrompt(req.Params)
-			if prompt == "background" {
-				terminals = []map[string]string{{"processId": "41", "command": "make test"}, {"processId": "42", "command": "npm run dev"}}
+			if prompt == "background" || prompt == "reuse terminal" {
+				reuseID = prompt == "reuse terminal"
+				failList = reuseID
+				terminals = []map[string]string{{"processId": "41", "itemId": "test", "command": "make test"}, {"processId": "42", "itemId": "server", "command": "npm run dev"}}
 			}
 			usageScript := ""
 			if rest, ok := strings.CutPrefix(prompt, "usage_script:"); ok {
@@ -3875,5 +3887,31 @@ func TestCodexStopsOneBackgroundTerminal(t *testing.T) {
 	}
 	if err := stop(ctx, work[0].StopID); err == nil {
 		t.Fatal("the agent refused to stop the tests")
+	}
+}
+
+func TestCodexRetriesAndRechecksBackgroundTerminal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	s, err := helperCodexAdapter(t, "codex").StartSession(ctx, SessionRequest{ThreadID: "local"}, NewTurnControl(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SendTurn(ctx, TurnInput{Text: "reuse terminal"}); err != nil {
+		t.Fatal(err)
+	}
+	// The first list failed before any terminals were known. The agent
+	// reuses process 42 with a new item ID just after answering the retry.
+	first := waitEvent(t, s.Events(), EventBackgroundWork, 5*time.Second).BackgroundWork
+	if len(first) != 2 || first[1].StopID == "" {
+		t.Fatalf("after retry: %+v", first)
+	}
+	if err := s.(BackgroundStopper).StopBackground(ctx, first[1].StopID); err != nil {
+		t.Fatal(err)
+	}
+	next := waitEvent(t, s.Events(), EventBackgroundWork, 5*time.Second).BackgroundWork
+	if len(next) != 2 || next[0] != first[0] || next[1].StopID == first[1].StopID || next[1].Name != first[1].Name {
+		t.Fatalf("old stop affected the replacement: %+v -> %+v", first, next)
 	}
 }
