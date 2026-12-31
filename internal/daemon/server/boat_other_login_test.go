@@ -696,6 +696,9 @@ func TestSecondDeleteDoesNotBringASandboxBack(t *testing.T) {
 	h := newLoginHub(t)
 	h.preview()
 	_ = h.peer.Shutdown(h.ctx) // So that the copy asks whether it still exists.
+	if _, err := h.boat.mockSandboxAdapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
 	agreed := h.preview().AgreeID()
 	remove := func() error {
 		_, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: agreed})
@@ -1148,6 +1151,14 @@ func TestDeleteTakesTheHostThatWasNamed(t *testing.T) {
 	if !preview.WorkingUnknown {
 		t.Fatalf("the disabled host can't report its work: %+v", preview)
 	}
+	// The live connection of the first host cannot stand in for the second.
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}); err == nil || !strings.Contains(err.Error(), "cannot close") {
+		t.Fatalf("deleted through a disabled alias: %v", err)
+	}
+	if _, err := h.boat.mockSandboxAdapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	preview = h.preview()
 	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, SandboxID: h.sbID, ProviderID: protocol.SandboxProviderBoat, Agreed: preview.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}

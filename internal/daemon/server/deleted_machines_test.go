@@ -1196,7 +1196,15 @@ func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No novad can be reached in the next ones.
+	// No novad can be reached in the next ones. Stop the machine at
+	// the provider before retrying a deletion without a close.
+	stopAndRetry := func(id string) {
+		t.Helper()
+		if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: made.Sandbox.ProviderID, SandboxID: id}); err != nil {
+			t.Fatal(err)
+		}
+		wantListed(t, cli, f.adapter.mockSandboxAdapter, id)
+	}
 	f.adapter.mu.Lock()
 	f.adapter.targetServer = nil
 	f.adapter.mu.Unlock()
@@ -1205,13 +1213,13 @@ func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {
 	if _, err := cli.SandboxFork(ctx, protocol.SandboxForkParams{ProviderID: made.Sandbox.ProviderID, SandboxID: made.Sandbox.ID}); err == nil {
 		t.Fatal("the fork did not fail")
 	}
-	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-3")
+	stopAndRetry("sbx-3")
 
 	f.adapter.failDelete.Store(true)
 	if _, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "eph", Ephemeral: true}); err == nil {
 		t.Fatal("the setup did not fail")
 	}
-	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-4")
+	stopAndRetry("sbx-4")
 }
 
 // A sandbox made for a launch goes when its first Captain can't start, but not

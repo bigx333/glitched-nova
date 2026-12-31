@@ -1698,7 +1698,7 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 		t.Fatalf("expected non-ephemeral host to remain after thread delete, err=%v", err)
 	}
 
-	// 3. Offline/dead ephemeral sandbox: ThreadDelete still succeeds and tears down the dead sandbox.
+	// 3. An unreachable daemon can still have a running machine. Only a confirmed stop permits teardown.
 	deadSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderBoat,
 		Name:       "eph-dead-box",
@@ -1727,8 +1727,15 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	if err == nil || len(protocol.SandboxDeletesToConfirm(err)) != 0 || !strings.Contains(err.Error(), "Update the app") {
 		t.Fatalf("an older app should stop asking: %v", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err != nil {
-		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err == nil || !strings.Contains(err.Error(), "cannot close") || adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("deleted an unreachable running sandbox: %v", err)
+	}
+	if _, err := adapter.Stop(ctx, nil, deadSB.Sandbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.ThreadDelete(ctx, t4.ID)
+	if _, err := cli.ThreadDeleteWith(ctx, agreedThreadDelete(t, t4.ID, err)); err != nil {
+		t.Fatalf("deleting the last thread after a confirmed stop: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 2 {
 		t.Fatalf("expected dead ephemeral sandbox to be torn down, got deleteCalls=%d", adapter.deleteCalls.Load())
