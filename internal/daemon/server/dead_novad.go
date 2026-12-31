@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
@@ -38,7 +39,8 @@ var errNotStarted = errors.New("novad could not be started")
 
 var (
 	errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
-	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later.", true)
+	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again.", true)
+	errOtherNovad  = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Another Nova runs on this machine than the one that the hub knows, so the hub changed nothing. To use this one, stop the machine and start it again.", true)
 )
 
 // repairReason is for whom repairNovad looks at a machine.
@@ -166,27 +168,16 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 	}
 	defer unlock()
 	err = s.whileBoatRuns(ctx, hostID, func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error {
-		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+		needed, err := s.needsNovad(ctx, h, exec, why == repairForUse && h.Sandbox.NeedsBootstrap)
+		if _, taken := errors.AsType[*portTakenError](err); taken {
+			disconnect()
+			s.hosts.NoteFailure(ctx, h, err)
+		}
 		if err != nil {
 			return err
-		}
-		if user.Program != "" {
-			disconnect()
-			err = &portTakenError{user.Program}
-			s.hosts.NoteFailure(ctx, h, err)
-			return err
-		}
-		if user.Novad {
-			replace := false
-			if why == repairForUse && h.Sandbox.NeedsBootstrap {
-				replace, err = s.mustReplaceNovad(ctx, h, exec)
-			}
-			if err != nil {
-				return err
-			} else if !replace {
-				result = repairNotNeeded
-				return nil
-			}
+		} else if !needed {
+			result = repairNotNeeded
+			return nil
 		}
 		disconnect()
 		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil {
@@ -216,11 +207,22 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 	return result, err
 }
 
-// mustReplaceNovad looks at the novad that runs on a machine that is marked for a
-// setup. It is only replaced if it answers, and so says that it doesn't work. If it
-// can stay, the mark goes. An error says that it is slow or that nothing is clear,
-// and then it stays as it is.
-func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec sandboxExec) (bool, error) {
+// needsNovad decides whether the hub sets novad up on a machine that already runs:
+// if nothing has its port, or, with look, if the novad there answers and so says that
+// it can't stay. If it can, a mark for a setup goes. Before the hub uses its login, it
+// looks inside whether novad has the port: any program there can answer. An error says
+// why everything stays as it is: another program or another novad is there, novad is
+// slow, or nothing is clear. The caller holds the lifecycle lock.
+func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
+	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+	switch {
+	case err != nil:
+		return false, err
+	case user.Program != "":
+		return false, &portTakenError{user.Program}
+	case user.Nobody || !look:
+		return user.Nobody, nil
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 	cancel()
@@ -228,6 +230,9 @@ func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec san
 		// A machine that was woken outside Nova has lost its address, so ask there.
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
+		}
+		if s.hosts.CheckIdentity(h, health.HostID) != nil {
+			return false, errOtherNovad
 		}
 		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if err == nil {
@@ -240,11 +245,17 @@ func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec san
 			return false, err
 		}
 	}
-	switch {
-	case !health.Ready:
+	if !health.Ready {
 		return false, errNovadSlow
-	case !s.mayStay(h.Sandbox, health) || s.lockedOut(ctx, h.ID):
+	} else if !s.mayStay(h.Sandbox, health) {
 		return true, nil
+	}
+	locked, err := s.lockedOut(ctx, h.ID)
+	if err != nil && !errors.Is(err, hosts.ErrHostIdentityMismatch) {
+		err = fmt.Errorf("%w (%w)", errNovadSlow, err)
+	}
+	if err != nil || locked {
+		return locked, err
 	}
 	return false, s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
 }
@@ -259,10 +270,13 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 	if err != nil {
 		return err
 	}
-	_, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
+	saved, err := s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
 		applySandboxEndpointToHost(h, ep)
 		h.HasToken = true
 		return nil, nil
 	})
+	if err == nil {
+		s.hosts.ReplaceIdentity(saved, ep.NovadID)
+	}
 	return err
 }

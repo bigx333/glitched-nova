@@ -127,7 +127,7 @@ func renderThreadDropOverlay(key string, cs *composerState, pFn func() theme.Pal
 					style.Radius(theme.PillRadius),
 					theme.Enter(theme.EnterPop),
 				).Children(func() {
-					theme.Icon("link", 12, ui.Untrack(pFn).AccentInk)
+					theme.Icon("link", 12, theme.Roles.AccentInk)
 					theme.SmallStrong.Apply(ui.Text("Drop to link thread")).
 						Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
 				})
@@ -183,7 +183,7 @@ func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() the
 			).
 			Tooltip(title).
 			Children(func() {
-				theme.Icon(LinkedThreadIcon(ref), 12, ui.Untrack(pFn).AccentInk)
+				theme.Icon(LinkedThreadIcon(ref), 12, theme.Roles.AccentInk)
 				theme.SmallStrong.Apply(ui.Text(title)).
 					Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.MaxWidth(220))
 				rm := ui.ButtonBase().Key(keyPrefix+"-rmlink-"+ref.ThreadID).
@@ -205,7 +205,7 @@ func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() the
 					})
 				})
 				rm.Children(func() {
-					theme.Icon("xmark", 9, ui.Untrack(pFn).TextMuted)
+					theme.Icon("xmark", 9, theme.Roles.TextMuted)
 				})
 			})
 	})
