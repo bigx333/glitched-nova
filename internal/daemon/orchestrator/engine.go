@@ -891,11 +891,22 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err := e.store.ClearLeftAttention(ctx); err != nil {
 		return report, fmt.Errorf("clear left attention: %w", err)
 	}
+	shown, err := e.store.ShowCutOff(ctx)
+	if err != nil {
+		return report, fmt.Errorf("show the runs that were cut off: %w", err)
+	}
+	for _, id := range shown {
+		if !slices.Contains(cut, id) {
+			cut = append(cut, id)
+		}
+	}
+	// An app that has the chat learns by it that its end is new. It comes before the
+	// runs are settled: a start that ends in between leaves them for the next to tell of.
+	for _, id := range cut {
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
+	}
 	if err := e.store.SortCutOff(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
-	}
-	for _, id := range cut { // An app that has the chat learns by it that its end is new.
-		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -1802,9 +1813,10 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// A thread without a title gets one from its first message, at once so that no
+	// A thread without a title gets one from its first message, which Nova's own to go
+	// on after a restart isn't, at once so that no
 	// client shows it without. The effect then has a model write a better one.
-	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+	if title := PromptTitle(p.Text); title != "" && p.Text != protocol.ContinuePrompt && untitled(thread) {
 		projections = append(projections, sqlite.Statement{
 			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
 			Args: []any{title, thread.ID, thread.Title},
@@ -3006,7 +3018,7 @@ func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol
 	}
 	var seed string
 	for _, m := range list.Messages {
-		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" {
+		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" && m.Text != protocol.ContinuePrompt {
 			seed = m.Text
 			break
 		}

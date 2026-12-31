@@ -52,7 +52,9 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 			})
 			ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
 				if id != "" {
-					renderPlanAnswer(st, ui.Untrack(card.Get).Request)
+					guard := chat.NewCardGuard()
+					guard.Show(id)
+					renderPlanAnswer(st, guard, ui.Untrack(card.Get).Request)
 				}
 			})
 		})
@@ -60,7 +62,7 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 
 // renderPlanAnswer renders the field for changes and the button that sends them
 // or has the plan carried out.
-func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
+func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.RuntimeRequest) {
 	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
 		area := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint)
@@ -81,8 +83,8 @@ func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
 			ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
-				theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}).
-					OnClick(func() { st.AnswerPlan(req, changes.Peek()) })
+				guard.Button(theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}),
+					func() { st.AnswerPlan(req, changes.Peek()) })
 			})
 		})
 	})
@@ -99,6 +101,6 @@ func renderPlanTakeover(st *state.AppState, ts *takeoverUIState, threadID string
 					Key("plan-md-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill))
 			})
 		})
-		renderPlanAnswer(st, req)
+		renderPlanAnswer(st, ts.Guard, req)
 	})
 }

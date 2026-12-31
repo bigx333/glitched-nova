@@ -82,6 +82,7 @@ func TestPlanIsReadInTheChatAndCarriedOut(t *testing.T) {
 	if st.OpenPlanKey("t") == "" || len(st.CardsAboveComposer("t")) != 0 {
 		t.Error("the plan isn't the chat's own")
 	}
+	readCard(tt)
 	if err := tt.Click(chat.PlanCarryOut); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestPlanIsReadInTheChatAndCarriedOut(t *testing.T) {
 func TestPlanChangesAreWrittenInItsCard(t *testing.T) {
 	be, st, tt := planChat(t, nil)
 	chat.PlanChanges(st, planRequest("t")).Set("Scroll instead")
-	tt.Frame()
+	readCard(tt)
 	wantTexts(t, tt, false, chat.PlanCarryOut) // It would lose the text.
 	if err := tt.Click(chat.PlanAskChanges); err != nil {
 		t.Fatal(err)
@@ -228,11 +229,35 @@ func TestLongPlanInALowWindow(t *testing.T) {
 			t.Errorf("%s: the button is at %+v, %v, the composer at %+v", name, r, ok, composer)
 			continue
 		}
+		readCard(tt)
 		if err := tt.Click(chat.PlanCarryOut); err != nil {
 			t.Fatal(err)
 		}
 		if got := waitAnswer(t, be, tt); got.Decision != "allow" {
 			t.Errorf("%s: answer = %+v", name, got)
 		}
+	}
+}
+
+// A click that was on its way as the plan came doesn't carry it out unread.
+func TestPlanTakesNoClickRightAway(t *testing.T) {
+	for name, change := range map[string]func(*state.AppState){"in the chat": nil, "above the composer": func(st *state.AppState) { delete(st.ActiveTurnItems, "t") }} {
+		t.Run(name, func(t *testing.T) {
+			be, _, tt := planChat(t, change)
+			if err := tt.Click(chat.PlanCarryOut); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(200 * time.Millisecond)
+			if got := answersOf(be); len(got) != 0 {
+				t.Fatalf("answers = %+v", got)
+			}
+			readCard(tt)
+			if err := tt.Click(chat.PlanCarryOut); err != nil {
+				t.Fatal(err)
+			}
+			if got := waitAnswer(t, be, tt); got.Decision != "allow" {
+				t.Errorf("answer = %+v", got)
+			}
+		})
 	}
 }

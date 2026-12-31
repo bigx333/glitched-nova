@@ -8,13 +8,13 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -739,9 +739,9 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 	})
 }
 
-// stopGuard is how long a new Stop, or a new request card, takes no tap. It may
-// be meant for the Send or the card that was in its place.
-const stopGuard = 700 * time.Millisecond
+// stopGuard is how long a new Stop takes no tap, as a new request card takes none.
+// It may be meant for the Send that was in its place.
+const stopGuard = chat.CardGuardTime
 
 // renderActionButton is the composer's one round button: Stop while the agent
 // works and nothing is drafted, else Send, faint while there is nothing to
