@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -57,8 +58,9 @@ func TestSandboxDeleteHoldsStreamingWrite(t *testing.T) {
 	a := &fakeCLIAdapter{id: provider.MockDriverID, available: true, holdTurnCh: finish}
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, false, a)
 	th := h.thread("Streaming", 0, func(p *protocol.ThreadCreateParams) { p.ProviderID = a.id; p.ModelID = a.id + "-default" })
-	if _, err := h.cli.MessageSend(h.ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "first"}); err != nil {
-		t.Fatal(err)
+	sent, err := h.cli.MessageSend(h.ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "first"})
+	if err != nil || sent.Run == nil {
+		t.Fatalf("start: %+v, %v", sent, err)
 	}
 	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
 	if err != nil || ask.WorkingThreads != 1 {
@@ -84,13 +86,19 @@ func TestSandboxDeleteHoldsStreamingWrite(t *testing.T) {
 		if written() {
 			t.Error("stream resumed on disconnect while the provider could still delete the sandbox")
 		}
+		if run, err := h.peer.Store().GetRun(h.ctx, sent.Run.ID); err != nil || run.CompletedAt != nil {
+			t.Errorf("the reservation ended the run: %+v, %v", run, err)
+		}
 	}
 	h.adapter.onDelete.Store(&check)
 	h.adapter.failDelete.Store(true)
 	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err == nil {
 		t.Fatal("expected provider failure")
 	}
-	eventually(t, 12*time.Second, written, "reply did not resume after reconnect and confirmed provider failure")
+	eventually(t, 12*time.Second, func() bool {
+		run, err := h.peer.Store().GetRun(h.ctx, sent.Run.ID)
+		return err == nil && run.CompletedAt != nil && run.Status == protocol.RunStatusCompleted && written()
+	}, "the original session did not finish its reply after reconnect and confirmed provider failure")
 }
 
 func TestSandboxDeleteUnknownOutcomeAcrossHubRestart(t *testing.T) {
@@ -340,5 +348,50 @@ func TestDeletionReservationMachineCycle(t *testing.T) {
 		if err := hub.Engine().StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id}); err != nil {
 			t.Fatalf("still reserved %s: %v", id, err)
 		}
+	}
+}
+
+// A failed removal leaves the stopped run for its original owner to end.
+func TestReservedDeleteFailureLeavesTheRunToItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	mock := provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	s := startTestServer(t, mock)
+	cli := newConnectedClient(t, s, s.Tokens().Full, protocol.ScopeFull)
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Stay", WorktreeMode: "scratch", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "wait"})
+	if err != nil || sent.Run == nil {
+		t.Fatalf("start: %+v, %v", sent, err)
+	}
+	eventually(t, 8*time.Second, func() bool {
+		sessions := mock.Sessions()
+		return len(sessions) > 0 && len(sessions[0].SentTurns()) > 0
+	}, "the provider did not receive the turn")
+	if _, err := s.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TEMP TRIGGER keep_thread BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'keep this thread'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.ThreadDelete(ctx, th.ID); err == nil || !strings.Contains(err.Error(), "keep this thread") {
+		t.Fatalf("expected the record deletion to fail: %v", err)
+	}
+	eventually(t, 8*time.Second, func() bool {
+		run, err := s.Store().GetRun(ctx, sent.Run.ID)
+		return err == nil && run.CompletedAt != nil && run.Status == protocol.RunStatusInterrupted
+	}, "the retained run did not end")
+	events, _, err := s.Store().EventSink().ListEventsAfter(ctx, th.ID, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []string
+	for _, event := range events {
+		ev, _ := orchestrator.StoredEventToRealtime(event)
+		if ev.Delta != nil && (ev.Delta.TurnEnd != nil || ev.Delta.RunEnd != nil) {
+			ends = append(ends, string(ev.Delta.Kind))
+		}
+	}
+	if got := strings.Join(ends, ", "); got != "turn_end, run_end" {
+		t.Fatalf("stored ends for the retained run: %s", got)
 	}
 }

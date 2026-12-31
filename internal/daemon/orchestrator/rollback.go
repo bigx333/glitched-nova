@@ -265,10 +265,6 @@ func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, before
 	if err := e.stopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID, Teardown: true}, true); err != nil {
 		return err
 	}
-	defer e.threadLocks.Lock(threadID)()
-	if err := e.store.DeleteThread(ctx, threadID); err != nil {
-		return err
-	}
 	if e.snapshots != nil {
 		_ = e.snapshots.GCThread(threadID)
 	}

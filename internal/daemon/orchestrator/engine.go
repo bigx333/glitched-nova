@@ -2042,7 +2042,7 @@ func (e *Engine) stopThread(ctx context.Context, commandID string, p protocol.Th
 		if finish != nil {
 			finish(ctx)
 		}
-		if err == nil && p.Teardown && !removing {
+		if err == nil && p.Teardown {
 			err = e.awaitStoppedRuns(ctx, p.ThreadID)
 		}
 	}()
@@ -2144,6 +2144,12 @@ func (e *Engine) stopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	if err != nil {
 		return err
+	}
+	if removing {
+		// Remove the runs while still holding the lock, before the normal
+		// teardown wait. If this fails, the original owners resume when
+		// the reservation is released and end the marked runs themselves.
+		return e.store.DeleteThread(ctx, p.ThreadID)
 	}
 	return backgroundErr
 }

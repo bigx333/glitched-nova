@@ -627,6 +627,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	// Start Hub A with a mock sandbox adapter backed by Peer C and isolated SecretStore.
 	hubDir := t.TempDir()
 	mockAdapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peerC)
+	// The fork must have its own daemon. Deleting it successfully keeps
+	// that daemon reserved and must leave the original available.
+	mockAdapter.targetServers = []*server.Server{peerC, startTestServer(t)}
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         hubDir,
 		DisableKeychain: true,
