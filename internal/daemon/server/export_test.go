@@ -60,7 +60,7 @@ func (s *Server) RestartDeadNovadsForTest(ctx context.Context, clock func() time
 }
 
 // AtStepForTest has f run when a message has got its machine "repaired",
-// "prepared" or "connected".
+// "prepared" or "connected", or found it "unreached".
 func (s *Server) AtStepForTest(f func(step string)) { s.atStepForTest = f }
 
 // HoldRepairForTest keeps the hub from starting any dead novad until release.
@@ -268,6 +268,11 @@ func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 
 func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
 	return s.noCaptainOn(ctx, hostID, captainID)
+}
+
+// TryLockDelivery holds off the next delivery pass if none is running.
+func (s *Server) TryLockDelivery(hostID string) (unlock func(), ok bool) {
+	return s.subagentPeerLocks.TryLock("deliver:" + hostID)
 }
 
 // DeliverWaiting has what waits for a machine tried now.
