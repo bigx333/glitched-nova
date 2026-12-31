@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -299,8 +300,17 @@ func TestUnmanagedDockerReadsDoNotStartIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := h.adapter.startCalls.Load()
-	if _, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{HostID: saved.HostID}); err != nil {
+	if _, err := h.hub.Store().ChangeHost(h.ctx, saved.HostID, func(host *protocol.Host) (func() error, error) {
+		host.Sandbox.CachedThreads = []protocol.Thread{{ID: "captain", Kind: protocol.ThreadKindCaptain, Title: "Kirk"}}
+		return nil, nil
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if list, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{HostID: saved.HostID}); err != nil || len(list.Threads) != 1 || list.Threads[0].ID != "captain" {
+		t.Fatalf("cached threads: %+v, %v", list, err)
+	}
+	if list, err := h.cli.CaptainList(h.ctx); err != nil || !slices.Contains(list.Unrecorded, "captain") {
+		t.Fatalf("unrecorded Captain: %+v, %v", list, err)
 	}
 	if _, err := h.hub.Hosts().ProxyRPC(h.ctx, saved.HostID, protocol.MethodThreadList, protocol.ThreadListParams{}); err == nil {
 		t.Error("a direct passive read should find the sandbox asleep")

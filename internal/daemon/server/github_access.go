@@ -261,13 +261,18 @@ func (s *Server) wireGitHubAccess() {
 	s.engine.SetExtraRedactions(s.githubTokens.values)
 }
 
-// managesSandbox also verifies the provider record before trusting a peer. A
+// sandboxOnRecord checks that the machine matches a provider record. A
 // machine that was paired, or added as a sandbox by hand, has no such record.
-func (s *Server) managesSandbox(ctx context.Context, hostID string) bool {
+func (s *Server) sandboxOnRecord(ctx context.Context, hostID string) (protocol.Host, bool) {
 	host, err := s.store.GetHost(ctx, hostID)
-	if err != nil || !managedSandbox(host) || host.Sandbox.SandboxID == "" {
-		return false
+	if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || host.Sandbox.SandboxID == "" {
+		return host, false
 	}
 	sb, err := s.store.GetSandbox(ctx, host.Sandbox.SandboxID)
-	return err == nil && sb.HostID == hostID && sb.ProviderID == host.Sandbox.ProviderID
+	return host, err == nil && sb.HostID == hostID && sb.ProviderID == host.Sandbox.ProviderID
+}
+
+func (s *Server) managesSandbox(ctx context.Context, hostID string) bool {
+	host, ok := s.sandboxOnRecord(ctx, hostID)
+	return ok && managedSandbox(host)
 }
