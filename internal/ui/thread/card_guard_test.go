@@ -168,24 +168,26 @@ func TestCardTakesNoKeyThatBeginsTooSoon(t *testing.T) {
 			t.Errorf("a press of its own gave %q", got)
 		}
 	})
-	t.Run("Enter in the field", func(t *testing.T) {
-		mb, _, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Name it"})
-		if err := tt.Click("Type a custom answer..."); err != nil {
-			t.Fatal(err)
-		}
-		tt.Type("Nova")
-		tt.KeyPress(0, ui.KeyEnter)
-		readCard(tt)
-		tt.KeyRepeat(0, ui.KeyEnter)
-		tt.KeyRelease(0, ui.KeyEnter)
-		if got := answered(mb); len(got) != 0 {
-			t.Fatalf("answered %q", got)
-		}
-		tt.Key(0, ui.KeyEnter)
-		if got := answered(mb); len(got) != 1 {
-			t.Errorf("a press of its own gave %q", got)
-		}
-	})
+	for name, mods := range map[string]ui.Modifiers{"Enter": 0, "Shift+Enter": ui.Shift} {
+		t.Run(name+" in the field", func(t *testing.T) {
+			mb, _, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Name it"})
+			if err := tt.Click("Type a custom answer..."); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("Nova")
+			tt.KeyPress(mods, ui.KeyEnter)
+			readCard(tt)
+			tt.KeyRepeat(mods, ui.KeyEnter)
+			tt.KeyRelease(mods, ui.KeyEnter)
+			if got := answered(mb); len(got) != 0 {
+				t.Fatalf("answered %q", got)
+			}
+			tt.Key(mods, ui.KeyEnter)
+			if got := answered(mb); len(got) != 1 {
+				t.Errorf("a press of its own gave %q", got)
+			}
+		})
+	}
 }
 
 // A card that the user has read takes the answer also as another request joins it.
@@ -240,5 +242,49 @@ func TestCardKeyDoesNotGoOnToTheComposer(t *testing.T) {
 				t.Errorf("a press of its own sent %d messages; texts=%q", sent(), tt.Texts())
 			}
 		})
+	}
+}
+
+// Nor with a keyboard whose keys take longer to repeat than a card guards.
+func TestHeldCardKeySendsNoDraft(t *testing.T) {
+	mb, st, tt := cardGuardChat(t, permissionRequest("First"))
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("half a thought")
+	readCard(tt)
+	tt.KeyPress(ui.Cmd, ui.KeyEnter)
+	if got := answered(mb); len(got) != 1 {
+		t.Fatalf("answered %q", got)
+	}
+	tt.Advance(2 * time.Second)
+	tt.KeyRepeat(ui.Cmd, ui.KeyEnter)
+	tt.KeyRepeat(0, ui.KeyEnter) // Command let go of first.
+	tt.KeyRelease(0, ui.KeyEnter)
+	sent := func() int { return len(st.ActiveMessages["th"]) + len(st.QueuedMessages["th"]) }
+	if sent() != 0 {
+		t.Fatalf("it sent %+v %+v", st.ActiveMessages["th"], st.QueuedMessages["th"])
+	}
+	tt.Key(0, ui.KeyEnter)
+	if sent() != 1 {
+		t.Errorf("a press of its own sent %d messages", sent())
+	}
+}
+
+// Holding Shift+Enter still adds one line after the other.
+func TestHeldShiftEnterAddsLines(t *testing.T) {
+	_, st, tt := cardGuardChat(t)
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("one")
+	tt.KeyPress(ui.Shift, ui.KeyEnter)
+	tt.KeyRepeat(ui.Shift, ui.KeyEnter)
+	tt.KeyRepeat(ui.Shift, ui.KeyEnter)
+	tt.KeyRelease(ui.Shift, ui.KeyEnter)
+	tt.Type("two")
+	tt.Key(0, ui.KeyEnter)
+	if sent := st.ActiveMessages["th"]; len(sent) != 1 || sent[0].Text != "one\n\n\ntwo" {
+		t.Errorf("sent %+v", sent)
 	}
 }

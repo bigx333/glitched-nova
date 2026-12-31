@@ -55,10 +55,11 @@ func (g *CardGuard) Button(btn ui.Element, answer func()) ui.Element {
 	})
 }
 
-// Keys keeps from an element with the focus the presses of its keys that are too soon.
+// Keys keeps from an element with the focus the presses of its keys that are too soon,
+// with Shift too: a text field submits on Shift+Enter as on Enter.
 func (g *CardGuard) Keys(el ui.Element, keys ...ui.Key) ui.Element {
 	return el.OnKey(func(k ui.KeyEvent) bool {
-		if k.Mods != 0 || !k.Repeat && g.ready() {
+		if k.Mods&^ui.Shift != 0 || !k.Repeat && g.ready() {
 			return false
 		}
 		for _, key := range keys {

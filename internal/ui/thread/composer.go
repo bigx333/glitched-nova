@@ -124,6 +124,8 @@ type composerState struct {
 	takeovers *takeoverUIState
 	// cardKeyAt is when a card there last took its key.
 	cardKeyAt time.Time
+	// keyRepeats says that the editor's key is one held down, which sends nothing.
+	keyRepeats bool
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -1682,13 +1684,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if now := c.Now(); conflictsWithPermission {
 					cs.cardKeyAt = now
 				} else if allows && now.Sub(cs.cardKeyAt) < chat.CardGuardTime {
-					cs.cardKeyAt = now // Pressed twice, or held: it was for the card that it answered.
+					cs.cardKeyAt = now // Pressed twice: it was for the card that it answered.
 					return true
 				}
 				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
 					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
 					switch {
-					case doc.Composing():
+					case doc.Composing() || cs.keyRepeats:
 					case other != "":
 						submitAs(doc.Markdown(), other)
 					default: // There is one way only.
@@ -1703,7 +1705,11 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
-				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
+				action := resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission)
+				if cs.keyRepeats && (action == composerEnterSubmit || action == composerEnterSubmitAndAdvance) {
+					return true
+				}
+				switch action {
 				case composerEnterConsume:
 					return true
 				case composerEnterSubmit:
@@ -1797,6 +1803,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						},
 					}).Key(opts.KeyPrefix+"-editor").Ref(&cs.Editor).FocusBind(editorFocus, true)
 					ed.Label(placeholderFn)
+					ed.OnKey(func(k ui.KeyEvent) bool { // Before the editor's own.
+						cs.keyRepeats = k.Repeat
+						return false
+					})
 					// The editor, a scroll container, clips the lines it
 					// scrolls out of view, and the cards it draws behind them.
 					ed.Style(style.Width(style.Fill))
