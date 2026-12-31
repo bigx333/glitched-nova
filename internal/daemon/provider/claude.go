@@ -1167,13 +1167,38 @@ type claudeOpenTool struct {
 	OutlivesTurn bool // The turn is over, but the subagent works on in the background.
 }
 
+type claudeSuggestion struct {
+	Type, Behavior string
+	Rules          []struct{ ToolName, RuleContent string }
+}
+
+// Always allow approves this tool for this session. Rebuild its rules from
+// the fields we support. Suggestions may also change mode, grant other
+// tools or write settings that would survive the session.
+func (p *claudePendingRequest) toolRules(tool string) []map[string]any {
+	rule := func(r map[string]any) map[string]any {
+		return map[string]any{"type": "addRules", "rules": []map[string]any{r}, "behavior": "allow", "destination": "session"}
+	}
+	updates := []map[string]any{rule(map[string]any{"toolName": tool})}
+	for _, suggestion := range p.PermissionSuggestions {
+		if suggestion.Type == "addRules" && suggestion.Behavior == "allow" {
+			for _, r := range suggestion.Rules {
+				if r.ToolName == tool && r.RuleContent != "" {
+					updates = append(updates, rule(map[string]any{"toolName": tool, "ruleContent": r.RuleContent}))
+				}
+			}
+		}
+	}
+	return updates
+}
+
 type claudePendingRequest struct {
 	opened                uint64
 	RequestID             string
 	Subtype               string
 	ToolName              string
 	Input                 map[string]any
-	PermissionSuggestions []any
+	PermissionSuggestions []claudeSuggestion
 	Request               protocol.RuntimeRequest
 }
 
@@ -1222,7 +1247,6 @@ type claudeSession struct {
 	canStopTask       bool                      // set by the read loop from system/init
 	crons             int
 	wakesUntil        time.Time
-	granted           bool   // The user allowed something that only the CLI knows.
 	grantedMode       string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
 	blockSeq          int
@@ -1245,7 +1269,7 @@ type claudeSession struct {
 	// that doesn't, as older ones, has all its results taken as the turn's.
 	turnsReported bool
 	// controlWaiters receive the matching reply to a session control_request.
-	controlWaiters    map[string]chan claudeControlReply
+	controlWaiters    map[string]claudeControlWaiter
 	lastUsage         protocol.TokenUsage // of the turn in progress
 	usageDone         bool                // lastUsage is of a turn that has ended
 	cost              costMeter
@@ -1644,7 +1668,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	}
 	s.stateMu.Lock()
 	pending, ok := s.pendingRequests[reqID]
-	canGrant := ok && s.cards.canGrant(pending.opened, pending.Request)
+	canGrant := ok && s.cards.canGrant(s.req.Access, pending.opened, pending.Request)
 	if ok {
 		delete(s.pendingRequests, reqID)
 	}
@@ -1655,7 +1679,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 
 	decision := strings.ToLower(strings.TrimSpace(asString(resolution["decision"])))
 	respBody := map[string]any{}
-	picked := false // Its plan goes on with an access that the user picked for it.
+	switchMode := false // The answer must follow a confirmed mode change.
 
 	switch pending.Request.Kind {
 	case protocol.RequestKindClarify:
@@ -1714,7 +1738,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			if plan {
 				mode := claudePermissionMode(after)
 				full := after == protocol.PermissionFullAccess
-				picked = asString(resolution["access"]) != ""
+				picked := asString(resolution["access"]) != ""
 				if full && !s.req.MayHaveFull() && !picked {
 					// Access was raised while it planned. It asks until it is
 					// started again, for the next turn.
@@ -1724,9 +1748,10 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				s.wantsFull = full
 				s.grantedMode = "" // The mode is the thread's own, not one more right.
 				s.stateMu.Unlock()
-				if picked {
+				switchMode = picked || after.AllowsLess(s.req.Access.State().Upper)
+				if switchMode {
 					// While the plan still waits, so that it can't begin with another access.
-					if err := s.setMode(ctx, mode); err != nil {
+					if err := s.setMode(ctx, after); err != nil {
 						return err
 					}
 				}
@@ -1738,30 +1763,14 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 					},
 				}
 			} else if decision == "always" && canGrant {
-				updates := slices.Clone(pending.PermissionSuggestions)
 				if tool := strings.TrimSpace(pending.ToolName); tool != "" {
 					s.stateMu.Lock()
 					s.allowedTools[tool] = true
 					s.stateMu.Unlock()
-					// The suggestions can be for less than the whole tool.
-					updates = append(updates, map[string]any{
-						"type":        "addRules",
-						"rules":       []map[string]any{{"toolName": tool}},
-						"behavior":    "allow",
-						"destination": "session",
-					})
-				}
-				if len(updates) > 0 {
-					respBody["updatedPermissions"] = updates
+					respBody["updatedPermissions"] = pending.toolRules(tool)
 				}
 			}
 		}
-	}
-
-	if updates, ok := respBody["updatedPermissions"]; ok && !strings.EqualFold(pending.ToolName, protocol.ToolExitPlan) {
-		s.stateMu.Lock()
-		s.noteRightsLocked(updates)
-		s.stateMu.Unlock()
 	}
 
 	frame := map[string]any{
@@ -1772,8 +1781,13 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			"response":   respBody,
 		},
 	}
-	if err := s.writeJSON(frame); err != nil {
-		if picked {
+	if switchMode {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeJSON(frame) }); err != nil {
+		if switchMode {
 			return ErrPlanAccess // Its mode has changed already.
 		}
 		return fmt.Errorf("claude respond request: %w", err)
@@ -2303,7 +2317,13 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 	}
 }
 
+type claudeControlWaiter struct {
+	ch    chan claudeControlReply
+	check func(claudeControlReply) error
+}
+
 type claudeControlReply struct {
+	err       error
 	Subtype   string          `json:"subtype"`
 	RequestID string          `json:"request_id"`
 	Response  json.RawMessage `json:"response"`
@@ -2338,11 +2358,14 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 	}
 	if parsed && envelope.Response.RequestID != "" {
 		s.stateMu.Lock()
-		ch, ok := s.controlWaiters[envelope.Response.RequestID]
+		waiter, ok := s.controlWaiters[envelope.Response.RequestID]
 		delete(s.controlWaiters, envelope.Response.RequestID)
 		s.stateMu.Unlock()
 		if ok {
-			ch <- envelope.Response
+			if waiter.check != nil {
+				envelope.Response.err = waiter.check(envelope.Response)
+			}
+			waiter.ch <- envelope.Response
 			return
 		}
 	}
@@ -2403,6 +2426,25 @@ func (s *claudeSession) noticeFullAccess(raw []byte) (told bool) {
 		s.emit(AgentEvent{Kind: EventNotice, Notice: FullAccessOff})
 	}
 	return true
+}
+
+// A status may refer to a temporary plan and cannot confirm a reduction.
+// A wider mode, however, means the process is no longer within its limit.
+func (s *claudeSession) checkReportedMode(id string) {
+	mode := protocol.PermissionFullAccess
+	switch id {
+	case "plan":
+		return
+	case "default", "manual":
+		mode = protocol.PermissionSupervised
+	case "acceptEdits":
+		mode = protocol.PermissionAutoEdit
+	}
+	state := s.req.Access.State()
+	if !state.Stopping && state.Limit.AllowsLess(mode) && s.req.Access.Report(mode).Stopping {
+		s.ctrl.Cancel()
+		s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
+	}
 }
 
 // PlanAccessProblem implements PlanAccessSession.
@@ -2489,11 +2531,15 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		var frame struct {
 			ParentToolUseID string `json:"parent_tool_use_id"`
 			Status          string `json:"status"`
+			Mode            string `json:"permissionMode"`
 			Result          string `json:"compact_result"`
 			Error           string `json:"compact_error"`
 		}
 		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 			return
+		}
+		if frame.Mode != "" && s.req.Access != nil {
+			s.checkReportedMode(frame.Mode)
 		}
 		s.stateMu.Lock()
 		wantsFull := s.wantsFull
@@ -3076,17 +3122,17 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		reqID = "req_" + uuid.NewString()
 	}
 	var cr struct {
-		Subtype               string            `json:"subtype"`
-		ToolName              string            `json:"tool_name"`
-		DisplayName           string            `json:"display_name"`
-		ToolUseID             string            `json:"tool_use_id"`
-		Input                 map[string]any    `json:"input"`
-		Description           string            `json:"description"`
-		Title                 string            `json:"title"`
-		PermissionSuggestions []any             `json:"permission_suggestions"`
-		Questions             []json.RawMessage `json:"questions"`
-		DecisionReason        string            `json:"decision_reason"`
-		DecisionReasonType    string            `json:"decision_reason_type"`
+		Subtype               string             `json:"subtype"`
+		ToolName              string             `json:"tool_name"`
+		DisplayName           string             `json:"display_name"`
+		ToolUseID             string             `json:"tool_use_id"`
+		Input                 map[string]any     `json:"input"`
+		Description           string             `json:"description"`
+		Title                 string             `json:"title"`
+		PermissionSuggestions []claudeSuggestion `json:"permission_suggestions"`
+		Questions             []json.RawMessage  `json:"questions"`
+		DecisionReason        string             `json:"decision_reason"`
+		DecisionReasonType    string             `json:"decision_reason_type"`
 		// Set for a check that also asks in bypassPermissions mode.
 		SuppressAlwaysAllow bool `json:"suppress_always_allow_rule"`
 	}
@@ -4158,7 +4204,7 @@ func (a *ClaudeAdapter) usesLoginToken(sessionEnv map[string]string) bool {
 // waits for the matching control_response.
 func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	id := "usage_" + uuid.NewString()
-	reply, err := s.controlRequest(ctx, id, claudeUsageRequest(id))
+	reply, err := s.controlRequest(ctx, id, claudeUsageRequest(id), nil)
 	if err != nil {
 		return RateLimitUpdate{}, err
 	}
@@ -4173,39 +4219,53 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 func (s *claudeSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
 	s.cards.wire.Lock()
 	defer s.cards.wire.Unlock()
-	if err := s.setMode(ctx, claudePermissionMode(mode)); err != nil {
+	if err := s.setMode(ctx, mode); err != nil {
 		return ErrUnsupported
 	}
-	s.stateMu.Lock()
-	s.grantedMode, s.wantsFull = "", false
-	s.stateMu.Unlock()
 	return nil
 }
 
-// setMode runs with cards.wire held, also when answering a plan. Only the
-// mode that the answer names counts, with manual another name for default.
-func (s *claudeSession) setMode(ctx context.Context, mode string) error {
+// setMode runs with cards.wire held, also when answering a plan. Check the
+// matching reply on the reader before another status or tool request arrives.
+func (s *claudeSession) setMode(ctx context.Context, access protocol.PermissionMode) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	id := "mode_" + uuid.NewString()
-	reply, err := s.controlRequest(ctx, id, map[string]any{
+	mode := claudePermissionMode(access)
+	_, err := s.controlRequest(ctx, id, map[string]any{
 		"type": "control_request", "request_id": id,
 		"request": map[string]any{"subtype": "set_permission_mode", "mode": mode},
+	}, func(reply claudeControlReply) error {
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
+		s.cards.revision++
+		if ctx.Err() != nil {
+			return ErrPlanAccess
+		}
+		if reply.Subtype == "error" {
+			return ErrUnsupported // A clear refusal.
+		}
+		// The switch can't revoke already granted session rules.
+		if len(s.allowedTools) > 0 && mode != claudeFullAccess {
+			return ErrPlanAccess
+		}
+		var got struct{ Mode string }
+		if reply.Subtype != "success" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
+			return ErrPlanAccess
+		}
+		if s.req.Access != nil && s.req.Access.Report(access).Stopping {
+			return ErrPlanAccess
+		}
+		s.grantedMode, s.wantsFull = "", false
+		return nil
 	})
-	// An older card can still approve one call. A change of mode
-	// cannot revoke session rules that have already been granted.
-	s.stateMu.Lock()
-	s.cards.revision++
-	grants := s.granted || len(s.allowedTools) > 0
-	s.stateMu.Unlock()
-	if grants && mode != claudeFullAccess {
+	if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrPlanAccess) {
+		s.stateMu.Lock()
+		s.cards.revision++ // Also close older grants if there was no reply.
+		s.stateMu.Unlock()
 		return ErrPlanAccess
 	}
-	var got struct{ Mode string }
-	if err != nil || reply.Subtype != "success" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
-		return ErrPlanAccess
-	}
-	return nil
+	return err
 }
 
 func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error {
@@ -4219,7 +4279,7 @@ func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error
 	reply, err := s.controlRequest(ctx, id, map[string]any{
 		"type": "control_request", "request_id": id,
 		"request": map[string]string{"subtype": "stop_task", "task_id": task},
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -4234,7 +4294,7 @@ func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error
 	return nil
 }
 
-func (s *claudeSession) controlRequest(ctx context.Context, id string, request any) (claudeControlReply, error) {
+func (s *claudeSession) controlRequest(ctx context.Context, id string, request any, check func(claudeControlReply) error) (claudeControlReply, error) {
 	if err := ctx.Err(); err != nil {
 		return claudeControlReply{}, err
 	}
@@ -4245,16 +4305,16 @@ func (s *claudeSession) controlRequest(ctx context.Context, id string, request a
 		return claudeControlReply{}, ErrSessionClosed
 	}
 	if s.controlWaiters == nil {
-		s.controlWaiters = make(map[string]chan claudeControlReply)
+		s.controlWaiters = make(map[string]claudeControlWaiter)
 	}
-	s.controlWaiters[id] = ch
+	s.controlWaiters[id] = claudeControlWaiter{ch: ch, check: check}
 	s.stateMu.Unlock()
 	defer func() {
 		s.stateMu.Lock()
 		delete(s.controlWaiters, id)
 		s.stateMu.Unlock()
 	}()
-	if err := s.writeJSON(request); err != nil {
+	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeJSON(request) }); err != nil {
 		return claudeControlReply{}, err
 	}
 	select {
@@ -4262,7 +4322,7 @@ func (s *claudeSession) controlRequest(ctx context.Context, id string, request a
 		if !ok {
 			return claudeControlReply{}, ErrSessionClosed
 		}
-		return reply, nil
+		return reply, reply.err
 	case <-ctx.Done():
 		return claudeControlReply{}, ctx.Err()
 	case <-s.done:
@@ -4323,8 +4383,8 @@ func (s *claudeSession) failControlWaiters() {
 	waiters := s.controlWaiters
 	s.controlWaiters = nil
 	s.stateMu.Unlock()
-	for _, ch := range waiters {
-		close(ch)
+	for _, waiter := range waiters {
+		close(waiter.ch)
 	}
 }
 

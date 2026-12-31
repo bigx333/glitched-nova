@@ -1066,7 +1066,7 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 		events:         make(chan AgentEvent, 256),
 		stderrBuf:      newTailBuffer(8192),
 		done:           make(chan struct{}),
-		pendingRPC:     make(map[int64]chan acpRPCResponse),
+		pendingRPC:     make(map[int64]func(acpRPCResponse)),
 		serverRequests: make(map[string]*acpPendingRequest),
 		openItems:      make(map[string]*acpOpenItem),
 		commandsCh:     make(chan struct{}),
@@ -1143,7 +1143,7 @@ type acpSession struct {
 	cards   permissionCards
 
 	rpcMu      sync.Mutex
-	pendingRPC map[int64]chan acpRPCResponse
+	pendingRPC map[int64]func(acpRPCResponse)
 
 	stateMu           sync.Mutex
 	providerSessionID string
@@ -1153,10 +1153,9 @@ type acpSession struct {
 	modesState        *acpModesState
 	currentModel      string
 	currentModeID     string
-	confirmedMode     protocol.PermissionMode
 	switchingMode     bool
 	modeDuringSwitch  string
-	accessLost        bool
+	autoApprovalOff   bool
 	currentEffort     protocol.ReasoningEffort
 	cost     costMeter
 	turnCost float64 // of the turn in progress
@@ -1250,11 +1249,22 @@ func (s *acpSession) writeFrame(v any) error {
 }
 
 func (s *acpSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return s.callChecked(ctx, method, params, nil)
+}
+
+// Apply a mode reply on the reader before it can process a subsequent
+// notification or tool request. The waiter may not have resumed yet.
+func (s *acpSession) callChecked(ctx context.Context, method string, params any, check func(json.RawMessage) error) (json.RawMessage, error) {
 	id := s.nextID.Add(1)
 	ch := make(chan acpRPCResponse, 1)
 
 	s.rpcMu.Lock()
-	s.pendingRPC[id] = ch
+	s.pendingRPC[id] = func(reply acpRPCResponse) {
+		if reply.Err == nil && check != nil && ctx.Err() == nil {
+			reply.Err = check(reply.Result)
+		}
+		ch <- reply
+	}
 	s.rpcMu.Unlock()
 
 	frame := map[string]any{
@@ -1265,7 +1275,7 @@ func (s *acpSession) call(ctx context.Context, method string, params any) (json.
 	if params != nil {
 		frame["params"] = params
 	}
-	if err := s.writeFrame(frame); err != nil {
+	if err := writeWithContext(ctx, s.stdin, func() error { return s.writeFrame(frame) }); err != nil {
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
@@ -1556,7 +1566,7 @@ func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.Permissi
 	// Stop granting requests here before writing. A tool request can follow
 	// the reply on the reader goroutine before the caller even wakes up.
 	s.stateMu.Lock()
-	s.req.PermissionMode = mode
+	s.autoApprovalOff = true
 	s.stateMu.Unlock()
 	return s.applyPermissionMode(ctx, mode, true)
 }
@@ -1583,63 +1593,70 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 	want := exactACPModeValue(vals, acpModeCandidateTokens(mode))
 	defer func() {
 		s.stateMu.Lock()
-		defer s.stateMu.Unlock()
+		if s.switchingMode && live {
+			s.cards.revision++ // The switch wasn't confirmed.
+		}
 		s.switchingMode = false
+		s.stateMu.Unlock()
+	}()
+	confirm := func() error {
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
+		if !s.switchingMode || s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
+			return ErrUnsupported
+		}
+		s.switchingMode, s.currentModeID = false, want
 		if live {
 			s.cards.revision++
 		}
-		// Notifications can arrive on the reader immediately after the RPC
-		// reply, before the waiter resumes. Never overwrite a later change.
-		if s.accessLost || s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
-			err = ErrUnsupported
+		if s.req.Access == nil {
+			s.req.Access = NewSessionAccess(mode)
+		} else if s.req.Access.Report(mode).Stopping {
+			return ErrUnsupported
 		}
-		if err == nil {
-			s.confirmedMode, s.currentModeID = mode, want
-		}
-	}()
+		return nil
+	}
 	if want == "" {
 		// Modes are optional in ACP. At startup Nova can still ask for
 		// each action unless the agent advertises a wider default. This
 		// cannot establish read-only access or confirm a live reduction.
 		if !live && !mode.AllowsLess(cmp.Or(acpAccess(cur, vals), protocol.PermissionSupervised)) {
 			want = cur
-			return nil
+			return confirm()
 		}
 		return ErrUnsupported
 	}
 	if !live && strings.EqualFold(want, cur) {
-		return nil
+		return confirm()
 	}
 	if config {
-		res, err := s.call(ctx, "session/set_config_option", map[string]any{
+		_, err = s.callChecked(ctx, "session/set_config_option", map[string]any{
 			"sessionId": sid, "configId": opt.ID, "value": want,
+		}, func(res json.RawMessage) error {
+			if got := s.applyConfigOptionResponse(res); got.ID != opt.ID || got.CurrentValue != want {
+				return ErrUnsupported
+			}
+			return confirm()
 		})
-		if err != nil {
-			return err
-		}
-		if got := s.applyConfigOptionResponse(res); got.ID != opt.ID || got.CurrentValue != want {
-			return ErrUnsupported
-		}
-		return nil
+		return err
 	}
 
 	// ACP v1 allows set_mode during generation. Its successful result is
 	// an object (normally {}), with no required mode echo.
-	res, err := s.call(ctx, "session/set_mode", map[string]any{
+	_, err = s.callChecked(ctx, "session/set_mode", map[string]any{
 		"sessionId": sid, "modeId": want,
+	}, func(res json.RawMessage) error {
+		var reply *struct {
+			ModeID, CurrentModeID *string
+			Success               *bool
+		}
+		if json.Unmarshal(res, &reply) != nil || reply == nil || reply.Success != nil && !*reply.Success ||
+			reply.ModeID != nil && *reply.ModeID != want || reply.CurrentModeID != nil && *reply.CurrentModeID != want {
+			return ErrUnsupported
+		}
+		return confirm()
 	})
-	if err != nil {
-		return err
-	}
-	var reply *struct {
-		ModeID, CurrentModeID *string
-		Success               *bool
-	}
-	if json.Unmarshal(res, &reply) != nil || reply == nil || reply.Success != nil && !*reply.Success ||
-		reply.ModeID != nil && *reply.ModeID != want || reply.CurrentModeID != nil && *reply.CurrentModeID != want {
-		return ErrUnsupported
-	}
-	return nil
+	return err
 }
 
 // acpAccess leaves an unrecognized mode unclassified.
@@ -1668,7 +1685,8 @@ func (s *acpSession) observeMode(id string) {
 	if s.switchingMode {
 		s.modeDuringSwitch = id
 	}
-	if s.confirmedMode == "" || s.accessLost {
+	access := s.req.Access.State()
+	if access.Limit == "" || access.Stopping {
 		s.stateMu.Unlock()
 		return
 	}
@@ -1686,24 +1704,20 @@ func (s *acpSession) observeMode(id string) {
 		return // The same unnamed startup policy, reported again.
 	}
 	mode = cmp.Or(mode, protocol.PermissionFullAccess) // A new unknown mode may be wider.
-	lost := s.confirmedMode.AllowsLess(mode)
-	if mode == s.confirmedMode || s.switchingMode && !lost {
+	if mode == access.Limit || s.switchingMode && !access.Limit.AllowsLess(mode) {
 		s.stateMu.Unlock()
 		return
 	}
 	s.cards.revision++
-	if lost {
-		s.accessLost = true
-	} else {
-		s.req.PermissionMode = mode
-		if s.granted { // A mode notification says nothing about earlier exemptions.
-			s.stateMu.Unlock()
-			return
-		}
-		s.confirmedMode = mode
+	s.autoApprovalOff = true
+	if s.granted && mode.AllowsLess(access.Limit) {
+		// A notification says nothing about earlier exemptions.
+		s.stateMu.Unlock()
+		return
 	}
+	state := s.req.Access.Report(mode)
 	s.stateMu.Unlock()
-	if lost {
+	if state.Stopping {
 		s.ctrl.Cancel()
 	}
 	s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
@@ -1882,7 +1896,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 
 	s.stateMu.Lock()
-	if s.closed || s.accessLost {
+	if s.closed || s.req.Access.State().Stopping {
 		s.stateMu.Unlock()
 		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
@@ -1922,7 +1936,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	rpcID := s.nextID.Add(1)
 
 	s.stateMu.Lock()
-	if s.closed || s.accessLost {
+	if s.closed || s.req.Access.State().Stopping {
 		s.stateMu.Unlock()
 		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
@@ -2095,13 +2109,13 @@ func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolutio
 		return fmt.Errorf("%w: %s", ErrRequestNotFound, reqID)
 	}
 	delete(s.serverRequests, reqID)
-	canGrant := s.cards.canGrant(pending.opened, pending.Request)
+	canGrant := s.cards.canGrant(s.req.Access, pending.opened, pending.Request)
 	outcome := s.permissionOutcomeLocked(pending.Options, resolution, canGrant)
 	s.stateMu.Unlock()
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
 	}
-	if outcome["outcome"] == "cancelled" && protocol.Allows(asString(resolution["decision"])) {
+	if outcome["outcome"] == "cancelled" && (protocol.Allows(asString(resolution["decision"])) || acpAllowOnce(resolution)) {
 		// The cancellation reached ACP, but the user's approval didn't.
 		return ErrUnsupported
 	}
@@ -2152,6 +2166,14 @@ func (s *acpSession) permissionOutcomeLocked(options []acpPermissionOption, reso
 	return map[string]any{"outcome": "cancelled"}
 }
 
+func acpAllowOnce(resolution map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(asString(resolution["decision"]))) {
+	case "allow", "allow_once", "approve", "approved", "accept", "once":
+		return true
+	}
+	return false
+}
+
 func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[string]any) map[string]any {
 	findByKind := func(kinds ...string) string {
 		for _, k := range kinds {
@@ -2162,6 +2184,15 @@ func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[st
 			}
 		}
 		return ""
+	}
+
+	// A one-off approval never authorizes a persistent option, including
+	// an explicit ID paired with that decision.
+	if acpAllowOnce(resolution) {
+		if id := findByKind("allow_once"); id != "" {
+			return map[string]any{"outcome": "selected", "optionId": id}
+		}
+		return map[string]any{"outcome": "cancelled"}
 	}
 
 	// Explicit optionId wins. permissionOutcomeLocked verifies it.
@@ -2177,18 +2208,6 @@ func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[st
 	case "always", "allow_always", "acceptforsession", "accept_for_session", "approved_for_session":
 		if id := findByKind("allow_always", "allow_once"); id != "" {
 			return map[string]any{"outcome": "selected", "optionId": id}
-		}
-		if len(options) > 0 && options[0].OptionID != "" {
-			return map[string]any{"outcome": "selected", "optionId": options[0].OptionID}
-		}
-		return map[string]any{"outcome": "cancelled"}
-
-	case "allow", "allow_once", "approve", "approved", "accept", "once":
-		if id := findByKind("allow_once", "allow_always"); id != "" {
-			return map[string]any{"outcome": "selected", "optionId": id}
-		}
-		if len(options) > 0 && options[0].OptionID != "" {
-			return map[string]any{"outcome": "selected", "optionId": options[0].OptionID}
 		}
 		return map[string]any{"outcome": "cancelled"}
 
@@ -2272,14 +2291,11 @@ func (s *acpSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 func (s *acpSession) failPendingRPCs(err error) {
 	s.rpcMu.Lock()
 	pending := s.pendingRPC
-	s.pendingRPC = make(map[int64]chan acpRPCResponse)
+	s.pendingRPC = make(map[int64]func(acpRPCResponse))
 	s.rpcMu.Unlock()
 
-	for _, ch := range pending {
-		select {
-		case ch <- acpRPCResponse{Err: err}:
-		default:
-		}
+	for _, respond := range pending {
+		respond(acpRPCResponse{Err: err})
 	}
 }
 
@@ -2408,7 +2424,7 @@ func (s *acpSession) handleMessage(line []byte) {
 			return
 		}
 		s.rpcMu.Lock()
-		ch, ok := s.pendingRPC[id]
+		respond, ok := s.pendingRPC[id]
 		if ok {
 			delete(s.pendingRPC, id)
 		}
@@ -2418,7 +2434,7 @@ func (s *acpSession) handleMessage(line []byte) {
 			if msg.Error != nil {
 				resp.Err = msg.Error
 			}
-			ch <- resp
+			respond(resp)
 			return
 		}
 
@@ -2599,8 +2615,11 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 
 	// Auto-approve when running in PermissionFullAccess mode.
 	s.stateMu.Lock()
-	if s.req.PermissionMode == protocol.PermissionFullAccess {
+	if !s.autoApprovalOff && s.req.PermissionMode == protocol.PermissionFullAccess {
 		outcome := s.permissionOutcomeLocked(p.Options, map[string]any{"decision": "allow_once"}, true)
+		if outcome["outcome"] == "cancelled" {
+			outcome = s.permissionOutcomeLocked(p.Options, map[string]any{"decision": "always"}, true)
+		}
 		s.stateMu.Unlock()
 		_ = s.writePermissionResponse(append(json.RawMessage(nil), rawID...), outcome)
 		return

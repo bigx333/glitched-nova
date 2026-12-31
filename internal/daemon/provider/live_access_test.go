@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +35,7 @@ func TestClaudeLiveAccess(t *testing.T) {
 		{"error", "default", false}, {"", "default", false},
 	} {
 		t.Run(tt.subtype+"/"+tt.mode, func(t *testing.T) {
-			s := &claudeSession{events: make(chan AgentEvent, 2), pendingRequests: map[string]*claudePendingRequest{}}
+			s := &claudeSession{req: SessionRequest{Access: NewSessionAccess(protocol.PermissionFullAccess)}, events: make(chan AgentEvent, 2), pendingRequests: map[string]*claudePendingRequest{}}
 			s.stdin = accessWire(func(b []byte) {
 				var msg struct {
 					ID      string `json:"request_id"`
@@ -46,6 +48,9 @@ func TestClaudeLiveAccess(t *testing.T) {
 			})
 			if err := lower(t, s); (err == nil) != tt.ok {
 				t.Fatalf("lower: %v", err)
+			}
+			if got := s.req.Access.State().Upper; (got == protocol.PermissionSupervised) != tt.ok {
+				t.Fatalf("live mode %s, confirmed %t", got, tt.ok)
 			}
 			s.handleLine([]byte(`{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"x"}}}`))
 			requireAccessQuestion(t, s.events)
@@ -82,7 +87,7 @@ func TestACPLiveAccess(t *testing.T) {
 	} {
 		t.Run(tt.advertised, func(t *testing.T) {
 			s := &acpSession{providerSessionID: "sid", req: SessionRequest{PermissionMode: protocol.PermissionFullAccess}, currentModeID: "yolo",
-				events: make(chan AgentEvent, 2), pendingRPC: map[int64]chan acpRPCResponse{}, serverRequests: map[string]*acpPendingRequest{}}
+				events: make(chan AgentEvent, 2), pendingRPC: map[int64]func(acpRPCResponse){}, serverRequests: map[string]*acpPendingRequest{}}
 			if tt.advertised == "config" {
 				if err := json.Unmarshal([]byte(`[{"id":"mode","type":"select","currentValue":"yolo","options":[{"value":"ask","name":"Ask"}]}]`), &s.configOptions); err != nil {
 					t.Fatal(err)
@@ -205,7 +210,7 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &acpSession{ctrl: NewTurnControl(t.Context()), adapter: NewACPAdapter(ACPConfig{}),
-				req: SessionRequest{PermissionMode: protocol.PermissionPlan}, pendingRPC: map[int64]chan acpRPCResponse{}, events: make(chan AgentEvent, 3)}
+				req: SessionRequest{PermissionMode: protocol.PermissionPlan}, pendingRPC: map[int64]func(acpRPCResponse){}, events: make(chan AgentEvent, 3)}
 			s.stdin = accessWire(func(b []byte) {
 				var msg struct {
 					ID     int
@@ -256,7 +261,7 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 }
 
 func TestACPLiveConfigModeChangesReachTheEngine(t *testing.T) {
-	s := &acpSession{ctrl: NewTurnControl(t.Context()), confirmedMode: protocol.PermissionSupervised, events: make(chan AgentEvent, 2)}
+	s := &acpSession{ctrl: NewTurnControl(t.Context()), req: SessionRequest{Access: NewSessionAccess(protocol.PermissionSupervised)}, events: make(chan AgentEvent, 2)}
 	for _, mode := range []string{"plan", "default"} {
 		s.handleNotification("session/update", []byte(fmt.Sprintf(`{"update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","currentValue":%q}]}}`, mode)), nil)
 	}
@@ -280,8 +285,8 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 		{"granted before", map[string]any{"decision": "always"}, false, true, "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &acpSession{providerSessionID: "s", req: SessionRequest{PermissionMode: protocol.PermissionAutoEdit}, confirmedMode: protocol.PermissionAutoEdit, currentModeID: "edit",
-				events: make(chan AgentEvent, 2), pendingRPC: map[int64]chan acpRPCResponse{}, serverRequests: map[string]*acpPendingRequest{}}
+			s := &acpSession{providerSessionID: "s", req: SessionRequest{PermissionMode: protocol.PermissionAutoEdit, Access: NewSessionAccess(protocol.PermissionAutoEdit)}, currentModeID: "edit",
+				events: make(chan AgentEvent, 2), pendingRPC: map[int64]func(acpRPCResponse){}, serverRequests: map[string]*acpPendingRequest{}}
 			if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"ask"}]}`), &s.modesState); err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +326,7 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 			}
 			if tc.prior {
 				s.observeMode("ask")
-				if s.confirmedMode != protocol.PermissionAutoEdit || len(s.events) != 0 {
+				if s.req.Access.State().Limit != protocol.PermissionAutoEdit || len(s.events) != 0 {
 					t.Fatal("a mode notification hid a surviving grant")
 				}
 			} else {
@@ -335,7 +340,7 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 }
 
 func TestACPAutomaticApprovalRecordsSessionExemptions(t *testing.T) {
-	s := &acpSession{req: SessionRequest{PermissionMode: protocol.PermissionFullAccess}, confirmedMode: protocol.PermissionFullAccess, events: make(chan AgentEvent, 1)}
+	s := &acpSession{req: SessionRequest{PermissionMode: protocol.PermissionFullAccess, Access: NewSessionAccess(protocol.PermissionFullAccess)}, events: make(chan AgentEvent, 1)}
 	s.stdin = accessWire(func(b []byte) {
 		var msg struct {
 			Result struct{ Outcome struct{ OptionID string } }
@@ -346,7 +351,7 @@ func TestACPAutomaticApprovalRecordsSessionExemptions(t *testing.T) {
 	})
 	s.handleMessage([]byte(`{"jsonrpc":"2.0","id":44,"method":"session/request_permission","params":{"options":[{"optionId":"session","kind":"allow_always"}]}}`))
 	s.observeMode("ask")
-	if !s.granted || s.confirmedMode != protocol.PermissionFullAccess || len(s.events) != 0 {
+	if !s.granted || s.req.Access.State().Limit != protocol.PermissionFullAccess || len(s.events) != 0 {
 		t.Fatal("reported a lower mode despite a full-access session grant")
 	}
 }
@@ -416,5 +421,160 @@ func TestClaudePickedAccessClosesOlderGrants(t *testing.T) {
 		if got := w.last(t); got["behavior"] != "allow" || got["updatedPermissions"] != nil {
 			t.Errorf("old card should allow only this call: %v", got)
 		}
+	}
+}
+
+func TestClaudeFreshCardAllowsOnlyItsTool(t *testing.T) {
+	s, _ := planSession(protocol.PermissionFullAccess)
+	w := &modeWire{s: s, reply: `"subtype":"success","response":{"mode":"default"}`}
+	s.stdin = w
+	if err := lower(t, s); err != nil {
+		t.Fatal(err)
+	}
+	s.handleLine([]byte(`{"type":"control_request","request_id":"new","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"x"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"},{"type":"addDirectories","directories":["/other"],"destination":"session"},{"type":"addRules","behavior":"allow","rules":[{"toolName":"Edit"}],"destination":"session"}]}}`))
+	requireAccessQuestion(t, s.events)
+	if err := s.RespondRequest(t.Context(), "new", map[string]any{"decision": "always"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(w.last(t)["updatedPermissions"])
+	if string(got) != `[{"behavior":"allow","destination":"session","rules":[{"toolName":"Bash"}],"type":"addRules"}]` {
+		t.Fatalf("granted more than Bash: %s", got)
+	}
+}
+
+func TestACPAllowOnceCannotGrantTheSession(t *testing.T) {
+	for _, decision := range []string{"allow", "allow_once"} {
+		w := &wire{}
+		s := &acpSession{stdin: w, events: make(chan AgentEvent, 1), serverRequests: map[string]*acpPendingRequest{}}
+		s.handleMessage([]byte(`{"jsonrpc":"2.0","id":44,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"edit"},"options":[{"optionId":"session","kind":"allow_always"}]}}`))
+		requireAccessQuestion(t, s.events)
+		err := s.RespondRequest(t.Context(), "acp_req_44", map[string]any{"decision": decision})
+		if err != ErrUnsupported || s.granted || !strings.Contains(w.String(), `"outcome":"cancelled"`) {
+			t.Errorf("%s: err=%v, granted=%v, wire=%s", decision, err, s.granted, w)
+		}
+	}
+}
+
+func TestACPBreachBeforeEngineReadsTheConfirmation(t *testing.T) {
+	access := NewSessionAccess(protocol.PermissionFullAccess)
+	s := &acpSession{ctrl: NewTurnControl(t.Context()), req: SessionRequest{Access: access, PermissionMode: protocol.PermissionFullAccess},
+		currentModeID: "yolo", events: make(chan AgentEvent, 1), pendingRPC: map[int64]func(acpRPCResponse){}}
+	if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"plan"},{"id":"edit"},{"id":"yolo"}]}`), &s.modesState); err != nil {
+		t.Fatal(err)
+	}
+	s.stdin = accessWire(func(b []byte) {
+		var msg struct {
+			ID     int
+			Params struct{ ModeID string }
+		}
+		if err := json.Unmarshal(b, &msg); err != nil || msg.Params.ModeID != "plan" {
+			t.Fatalf("mode request %s", b)
+		}
+		s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, msg.ID)))
+		// Still inside the write. The goroutine asking for Plan cannot
+		// have observed the reply, but the next notification is here.
+		s.observeMode("edit")
+	})
+	if err := s.LowerPermission(t.Context(), protocol.PermissionPlan); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing has consumed the event or copied the reply into the engine.
+	state := access.State()
+	if !s.ctrl.StopRequested() || !state.Stopping || state.Limit != protocol.PermissionPlan || state.Upper != protocol.PermissionAutoEdit {
+		t.Fatalf("agent escaped before delivery: %+v", state)
+	}
+}
+
+// The process enters acceptEdits, then either withholds the confirmation
+// or acknowledges it but drops the pipe before the plan can be released.
+type lostPlanWire struct {
+	s                           *claudeSession
+	applied, withhold, answered bool
+}
+
+func (w *lostPlanWire) Close() error { return nil }
+
+func (w *lostPlanWire) Write(b []byte) (int, error) {
+	var msg struct {
+		ID      string `json:"request_id"`
+		Request struct{ Mode string }
+	}
+	if json.Unmarshal(b, &msg) != nil || msg.Request.Mode != "acceptEdits" {
+		w.answered = true
+		return 0, io.ErrClosedPipe
+	}
+	w.applied = true
+	if !w.withhold {
+		w.s.handleLine([]byte(fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"mode":"acceptEdits"}}}`, msg.ID)))
+	}
+	return len(b), nil
+}
+
+func TestClaudePlanSwitchWithoutDelivery(t *testing.T) {
+	for _, lostReply := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		s, _ := planSession(protocol.PermissionPlan)
+		s.req.Access = NewSessionAccess(protocol.PermissionPlan)
+		s.ask(t, "p", protocol.ToolExitPlan, planInput)
+		wire := &lostPlanWire{s: s, withhold: lostReply}
+		s.stdin = wire
+		err := s.req.Access.DeliverPlan(protocol.PermissionAutoEdit, func(mode protocol.PermissionMode) error {
+			return s.RespondRequest(ctx, "p", map[string]any{"decision": "allow", "access": string(mode), "afterPlan": string(mode)})
+		})
+		cancel()
+		state := s.req.Access.State()
+		if !wire.applied || wire.answered == lostReply || err != ErrPlanAccess || !state.Stopping || state.Upper != protocol.PermissionAutoEdit {
+			t.Fatalf("wire %+v, err %v, state %+v", wire, err, state)
+		}
+	}
+}
+
+func TestAccessWriteStopsAtDeadline(t *testing.T) {
+	for _, kind := range []string{"Claude", "ACP"} {
+		t.Run(kind, func(t *testing.T) {
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			var agent PermissionLowerer = &claudeSession{stdin: writer}
+			if kind == "ACP" {
+				s := &acpSession{stdin: writer, pendingRPC: map[int64]func(acpRPCResponse){}}
+				if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"ask"}]}`), &s.modesState); err != nil {
+					t.Fatal(err)
+				}
+				agent = s
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- agent.LowerPermission(ctx, protocol.PermissionSupervised) }()
+			select {
+			case err := <-done:
+				if err == nil || ctx.Err() == nil {
+					t.Fatalf("deadline wasn't enforced: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("blocked writing permission change after deadline")
+			}
+		})
+	}
+}
+
+func TestClaudeModeReportBehindConfirmation(t *testing.T) {
+	s, _ := planSession(protocol.PermissionFullAccess)
+	s.ctrl = NewTurnControl(t.Context())
+	s.req.Access = NewSessionAccess(protocol.PermissionFullAccess)
+	s.stdin = accessWire(func(b []byte) {
+		var msg struct {
+			ID string `json:"request_id"`
+		}
+		if err := json.Unmarshal(b, &msg); err != nil {
+			t.Fatal(err)
+		}
+		s.handleLine([]byte(fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"mode":"default"}}}`, msg.ID)))
+		s.handleLine([]byte(`{"type":"system","subtype":"status","permissionMode":"acceptEdits"}`))
+	})
+	_ = lower(t, s)
+	state := s.req.Access.State()
+	if !s.ctrl.StopRequested() || !state.Stopping || state.Limit != protocol.PermissionSupervised || state.Upper != protocol.PermissionAutoEdit {
+		t.Fatalf("mode report after confirmation: %+v", state)
 	}
 }

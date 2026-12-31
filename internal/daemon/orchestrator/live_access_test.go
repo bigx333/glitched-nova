@@ -43,6 +43,7 @@ func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
 		if _, live := e.LivePermissionModes(th); live != ask {
 			t.Fatalf("access on delivery: %s", live)
 		}
+		as.access.Report(ask)
 		e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: ask})
 		if !e.canSteer(th.ID, nil) {
 			t.Fatal("early mode report stopped the turn")
@@ -75,23 +76,30 @@ func TestPlanCannotUseNextTurnRaise(t *testing.T) {
 func TestProviderModeEscapeStopsSteering(t *testing.T) {
 	ctx := t.Context()
 	e, st, _ := newMockEngine(t, planTurn())
-	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionSupervised})
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := openPlan(t, e, st, th.ID)
 	th.ActiveRunID = req.RunID
 	as := e.session(th.ID)
-	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionPlan})
+	as.access.Report(protocol.PermissionPlan)
+	// The process confirms Plan then reports Auto-edit before the engine
+	// receives either event. The stale Plan event must not hide a breach.
 	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != begun {
 		t.Fatalf("confirmed change: %q, %q", begun, live)
 	}
-	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionFullAccess})
-	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionFullAccess || e.canSteer(th.ID, nil) {
+	as.access.Report(protocol.PermissionAutoEdit)
+	if _, live := e.LivePermissionModes(th); live != protocol.PermissionAutoEdit || e.canSteer(th.ID, nil) {
+		t.Fatalf("before event delivery: %q", live)
+	}
+	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionPlan})
+	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionAutoEdit})
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionAutoEdit || e.canSteer(th.ID, nil) {
 		t.Fatalf("escape: %q, %q", begun, live)
 	}
 	th.ActiveRunID = "" // A held follow-up has no run row yet.
-	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionFullAccess {
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionAutoEdit {
 		t.Fatalf("follow-up lost the ceiling: %q, %q", begun, live)
 	}
 }
@@ -205,6 +213,7 @@ func TestPlanPickNoLongerAvailableAtDelivery(t *testing.T) {
 	}
 	req := openPlan(t, e, st, th.ID)
 	// The card was accepted, but the agent reported a lower mode before delivery.
+	e.session(th.ID).access.Report(protocol.PermissionSupervised)
 	e.handleProviderEvent(ctx, e.session(th.ID), provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionSupervised})
 	e.deliverRequestResolution(ctx, th.ID, req.ID, pickedPlan(req.ID, protocol.PermissionAutoEdit).Resolution)
 	waitUntil(t, 5*time.Second, func() bool { return !e.HasActiveRun(th.ID) }, "agent still waiting for the answered plan")

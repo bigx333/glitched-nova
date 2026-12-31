@@ -189,7 +189,13 @@ func TestClaudeBeginsAPlanOnlyWithTheConfirmedAccess(t *testing.T) {
 		s.stdin = w
 		s.ask(t, "1", protocol.ToolExitPlan, planInput)
 		err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(tc.picked), "afterPlan": string(tc.picked)})
-		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || (err == nil) != tc.begins || err != nil && !errors.Is(err, ErrPlanAccess) {
+		var want error
+		if strings.Contains(tc.reply, `"subtype":"error"`) {
+			want = ErrUnsupported
+		} else if !tc.begins {
+			want = ErrPlanAccess
+		}
+		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || !errors.Is(err, want) {
 			t.Errorf("%s, answered %s: begins %v, %v", tc.picked, tc.reply, begins, err)
 		}
 	}

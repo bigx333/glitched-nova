@@ -253,7 +253,7 @@ type Engine struct {
 	rested   map[string]restedSession // by thread, see rest.go
 
 	defaultAccessMu sync.RWMutex // Order inherited access changes with plan delivery.
-	turnModes       sync.Map     // Run ID to the protocol.PermissionMode it may use, until it ends.
+	turnModes       sync.Map     // Run ID to its *provider.SessionAccess, until it ends.
 
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
@@ -340,8 +340,8 @@ type activeSession struct {
 	modelID           string
 	effort            protocol.ReasoningEffort
 	speed             protocol.ModelSpeed
-	permissionMode    protocol.PermissionMode
-	excessMode        protocol.PermissionMode // Observed past the ceiling while stopping.
+	access            *provider.SessionAccess
+	lowerCancel       context.CancelFunc
 	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
 	providerSessionID string
@@ -1374,26 +1374,33 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 	}
 
 	unlock := e.threadLocks.Lock(p.ThreadID)
-	defer unlock()
-
-	return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
+	defer func() { unlock() }()
+	lower := func(th protocol.Thread) (protocol.MessageSendResult, error) {
+		as, epoch := e.session(th.ID), e.threadStopEpoch(th.ID)
+		unlock()
+		e.lowerSessionAccess(ctx, as, th)
+		unlock = e.threadLocks.Lock(th.ID)
+		if e.threadStopEpoch(th.ID) != epoch {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread stopped during access change", store.ErrConflict)
+		}
+		// Another send, an edit or a new turn may have won the lock.
+		// Recheck the receipt and all settings before delivery.
+		return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
+	}
+	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, lower)
 }
 
-func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (_ protocol.MessageSendResult, err error) {
+func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
+	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, nil)
+}
+
+func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message, lower func(protocol.Thread) (protocol.MessageSendResult, error)) (_ protocol.MessageSendResult, err error) {
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
 	} else if rec != nil {
 		return e.answerSendAgain(ctx, rec, p.Text)
 	}
-	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
-		defer func() {
-			if err == nil {
-				e.releaseQueue(ctx, p.ThreadID)
-			}
-		}()
-	}
-
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
 	e.ClearPromptSuggestion(p.ThreadID)
@@ -1458,6 +1465,18 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
+	}
+
+	if lower != nil && lowers && p.FromQueue == "" && thread.AtWork() {
+		return lower(thread)
+	}
+
+	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
+		defer func() {
+			if err == nil {
+				e.releaseQueue(ctx, p.ThreadID)
+			}
+		}()
 	}
 
 	delivery := strings.ToLower(strings.TrimSpace(p.Delivery))
@@ -1544,9 +1563,10 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 	begun, _ := e.LivePermissionModes(thread) // Of a turn that may still be starting.
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return !access.AllowsLess(begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
-		!access.AllowsLess(as.permissionMode) &&
-		(p.PermissionMode == "" || as.permissionMode == access) &&
+	state := as.access.State()
+	return !state.Stopping && !access.AllowsLess(begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+		!access.AllowsLess(state.Upper) &&
+		(p.PermissionMode == "" || state.Limit == access) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
 
@@ -1571,10 +1591,8 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 // hasMoreAccess reports whether a session runs with more access than its
 // thread has by now. It gets no more messages.
 func (e *Engine) hasMoreAccess(as *activeSession) bool {
-	as.mu.Lock()
-	mode, lost := as.permissionMode, as.excessMode != ""
-	as.mu.Unlock()
-	return lost || e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
+	state := as.access.State()
+	return state.Stopping || e.cappedAccess(context.Background(), as.threadID, state.Upper).AllowsLess(state.Upper)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1867,7 +1885,7 @@ func (e *Engine) startTurnLocked(
 	// chosen, and the user may have changed them since.
 	projections = append(projections, dequeue(p))
 
-	e.turnModes.Store(run.ID, permMode)
+	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,
@@ -3524,13 +3542,11 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	// The turn takes its access here. If the user lowers it later, that is as if
 	// the turn were already running.
-	as.mu.Lock()
-	has := as.permissionMode
-	as.mu.Unlock()
+	has := as.access.State().Limit
 	mode := e.cappedAccess(ctx, thread.ID, has)
 	p.Permission = string(mode)
-	e.turnModes.Store(p.RunID, mode)
 	if mode.AllowsLess(has) {
+		e.turnModes.Store(p.RunID, provider.NewSessionAccess(mode))
 		unlockThread()
 		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
@@ -3541,6 +3557,7 @@ func (e *Engine) dispatchTurnToSession(
 		return
 	}
 
+	e.turnModes.Store(p.RunID, as.access)
 	now := e.nowFn()
 	as.mu.Lock()
 	// A provider turn start handled since the take above belongs to this turn.
@@ -4094,13 +4111,14 @@ func (e *Engine) ensureSessionAttempt(
 		existing.mu.Lock()
 		speedMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.speed == speed
 		effortMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.effort == effort
-		reusable := !existing.closed &&
+		state := existing.access.State()
+		reusable := !existing.closed && !state.Stopping &&
 			existing.replaces == "" && // Try the old conversation first.
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
 			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
-			existing.permissionMode == perm &&
+			state.Limit == perm &&
 			(perm != full || existing.mayHaveFull) && // The user may have given it while the agent planned.
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&
@@ -4243,7 +4261,7 @@ func (e *Engine) ensureSessionAttempt(
 		modelID:           modelID,
 		effort:            effort,
 		speed:             speed,
-		permissionMode:    req.PermissionMode,
+		access:            req.Access,
 		mayHaveFull:       req.MayHaveFull(),
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
@@ -4957,15 +4975,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		e.noteTurnCompacted(ctx, as, ev.Compacted)
 
 	case provider.EventPermissionMode:
-		as.mu.Lock()
-		if as.permissionMode.AllowsLess(ev.PermissionMode) {
-			// The adapter has cancelled the process. Don't grant the agent
-			// these rights just because it reported taking them.
-			as.excessMode, as.stop = ev.PermissionMode, stopSession
-		} else if ev.PermissionMode != "" {
-			e.setAccessOfRunLocked(as, ev.PermissionMode)
+		// The reader classified the report against the session limit at
+		// receipt. A delay in the event queue cannot change that decision.
+		if as.access.State().Stopping {
+			as.markStop(true)
 		}
-		as.mu.Unlock()
 		e.liveFactsChanged(ctx, as)
 
 	case provider.EventNotice:
@@ -5497,6 +5511,9 @@ func (as *activeSession) markStop(teardown bool) (unmark func()) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	before := as.stop
+	if as.lowerCancel != nil {
+		as.lowerCancel()
+	}
 	if teardown {
 		as.stop = stopSession
 	} else {
@@ -6775,7 +6792,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
 	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
-		e.allowPlan(ctx, as, req, resolution.Access, func(after protocol.PermissionMode) error {
+		return e.allowPlan(ctx, as, req, resolution.Access, func(after protocol.PermissionMode) error {
 			as.mu.Lock()
 			valid := !as.closed && as.stop == stopNothing && as.activeRunID == req.RunID
 			as.mu.Unlock()
@@ -6785,7 +6802,6 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 			m["afterPlan"] = string(after)
 			return sess.RespondRequest(ctx, name, m)
 		})
-		return true
 	}
 	if err := sess.RespondRequest(ctx, name, m); err != nil {
 		if req.AsksSecret() {
@@ -7148,8 +7164,10 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 // when interrupted. Each is "" if there is none. The thread's own mode may
 // have been changed since.
 func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running protocol.PermissionMode) {
+	var run *provider.SessionAccess
 	if mode, ok := e.turnModes.Load(thread.ActiveRunID); ok {
-		begun = mode.(protocol.PermissionMode)
+		run = mode.(*provider.SessionAccess)
+		begun = run.State().Upper
 	}
 	e.sessionsMu.Lock()
 	as := e.sessions[thread.ID]
@@ -7160,12 +7178,14 @@ func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running pro
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	if !as.closed && (as.activeRunID != "" || as.followUp != nil) {
-		running = cmp.Or(as.excessMode, as.permissionMode)
-		if as.excessMode != "" && begun == "" {
-			// A held follow-up has no run row yet. Keep its confirmed
-			// ceiling as well as the access reported while stopping.
-			begun = as.permissionMode
+		state := as.access.State()
+		if state.Stopping {
+			return state.Limit, state.Upper
 		}
+		if as.access == run || run == nil && state.Limit != state.Upper {
+			begun = state.Upper
+		}
+		running = state.Limit
 	}
 	return begun, running
 }

@@ -18,17 +18,21 @@ type accessAdapter struct {
 type accessSession struct {
 	provider.Session
 	adapter *accessAdapter
+	access  *provider.SessionAccess
 }
 
 func (a *accessAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
 	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
-	return &accessSession{s, a}, err
+	return &accessSession{s, a, req.Access}, err
 }
 
 func (s *accessSession) LowerPermission(ctx context.Context, m protocol.PermissionMode) error {
 	s.adapter.asked <- m
 	select {
 	case err := <-s.adapter.reply:
+		if err == nil {
+			s.access.Report(m)
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -185,4 +189,44 @@ func TestRunningAccessLimitsTheCallingAgentAfterARaise(t *testing.T) {
 	create.PermissionMode = protocol.PermissionSupervised
 	_, err = agent.ThreadCreate(ctx, create)
 	wantOK(t, "the calling run's own access", err)
+}
+
+func TestStopDuringMessageAccessChange(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	srv := startTestServer(t, a)
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess, InitialPrompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "turn didn't start")
+	done := make(chan error, 1)
+	go func() {
+		_, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+		done <- err
+	}()
+	select {
+	case <-a.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no permission request")
+	}
+	stop, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, err = app.ThreadStop(stop, protocol.ThreadStopParams{ThreadID: th.ID})
+	a.reply <- nil
+	if err != nil {
+		t.Fatal("Stop waited for access confirmation:", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("stopped message accepted")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("send stuck after Stop")
+	}
+	if len(a.Sessions()) != 1 || len(a.Sessions()[0].SentTurns()) != 1 || len(a.Sessions()[0].RecordedSteers()) != 0 {
+		t.Fatal("message reached agent despite Stop")
+	}
 }

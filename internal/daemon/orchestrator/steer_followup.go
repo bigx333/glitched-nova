@@ -579,7 +579,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	if as.isolatedWorktree || as.replaces != "" {
 		providerSessionID = ""
 	}
-	ordinal, mode := as.turnOrdinal, as.permissionMode
+	ordinal, mode := as.turnOrdinal, as.access.State().Limit
 	as.mu.Unlock()
 
 	e.syncKeepAwake()

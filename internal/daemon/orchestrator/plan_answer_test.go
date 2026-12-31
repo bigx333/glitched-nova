@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -112,7 +113,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.thread || now.PlanEntry != "" {
 				t.Errorf("the thread has %q (%q), want %q", now.PermissionMode, now.PlanEntry, c.thread)
 			}
-			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.permissionMode != c.agent {
+			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.access.State().Limit != c.agent {
 				t.Errorf("the agent's session isn't at %s", c.agent)
 			}
 			waitUntil(t, 5*time.Second, func() bool {
@@ -273,7 +274,7 @@ func TestAYesThatDoesNotArriveKeepsPlanMode(t *testing.T) {
 		t.Errorf("the thread has %s", now.PermissionMode)
 	}
 	as.mu.Lock()
-	mode := as.permissionMode
+	mode := as.access.State().Limit
 	as.mu.Unlock()
 	if mode != protocol.PermissionPlan {
 		t.Errorf("the agent has %s", mode)
@@ -515,7 +516,7 @@ func TestAPlanIsCarriedOutWithThePickedAccess(t *testing.T) {
 			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.thread || now.PlanEntry != "" || now.AccessAfterPlan != "" {
 				t.Errorf("the thread has %q (%q, then %q), want %q", now.PermissionMode, now.PlanEntry, now.AccessAfterPlan, c.thread)
 			}
-			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.permissionMode != c.pick || mock.Sessions()[0].StopCount() != 0 {
+			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.access.State().Limit != c.pick || mock.Sessions()[0].StopCount() != 0 {
 				t.Errorf("the agent's session isn't at %s, or was stopped", c.pick)
 			}
 			waitUntil(t, 5*time.Second, func() bool {
@@ -614,17 +615,18 @@ func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
-	mock.Sessions()[0].RefuseAnswers(errors.New("no such sandbox"))
-	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil {
-		t.Fatal(err)
+	refusal := fmt.Errorf("%w: no such sandbox", provider.ErrUnsupported)
+	mock.Sessions()[0].RefuseAnswers(refusal)
+	if _, used, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil || used {
+		t.Fatalf("refused plan used=%t, %v", used, err)
 	}
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan || now.AccessAfterPlan != protocol.PermissionSupervised {
 		t.Errorf("the thread has %q, then %q", now.PermissionMode, now.AccessAfterPlan)
 	}
-	if as := eng.liveSession(th.ID); as == nil || as.permissionMode != protocol.PermissionPlan {
+	if as := eng.liveSession(th.ID); as == nil || as.access.State().Limit != protocol.PermissionPlan {
 		t.Error("the agent's session left plan mode")
 	}
-	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: "no such sandbox"}) {
+	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: refusal.Error()}) {
 		t.Errorf("the chat keeps %+v", got)
 	}
 }
@@ -639,9 +641,13 @@ func TestAnAgentThatDoesNotConfirmThePickedAccessIsStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
+	as := eng.liveSession(th.ID)
 	mock.Sessions()[0].RefuseAnswers(provider.ErrPlanAccess)
-	if now, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil || now.AccessGiven != "" {
-		t.Fatalf("given %q, %v", now.AccessGiven, err)
+	if now, used, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil || used || now.AccessGiven != "" {
+		t.Fatalf("undelivered plan used=%t, given %q, %v", used, now.AccessGiven, err)
+	}
+	if state := as.access.State(); !state.Stopping || state.Upper != protocol.PermissionAutoEdit || !as.ctrl.StopRequested() {
+		t.Fatalf("unconfirmed change rolled back while the agent might have it: %+v", state)
 	}
 	waitUntil(t, 5*time.Second, func() bool {
 		now, _ := st.GetThread(ctx, th.ID)

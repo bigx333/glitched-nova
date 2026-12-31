@@ -43,6 +43,7 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 		if mode := e.cappedAccess(ctx, req.ThreadID, req.PermissionMode); mode != req.PermissionMode {
 			req.PermissionMode, req.Rights = mode, provider.SessionRights{} // Those are for the other mode.
 		}
+		req.Access = provider.NewSessionAccess(req.PermissionMode)
 		sess, err := adapter.StartSession(startCtx, *req, ctrl)
 		if err != nil {
 			ctrl.Cancel()

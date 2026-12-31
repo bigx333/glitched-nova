@@ -82,8 +82,8 @@ type Session interface {
 }
 
 // PermissionLowerer is a session that can restrict the running turn. A nil
-// error means the agent confirmed the requested mode. Codex turn/settings/update
-// can change the reviewer, but neither the approval policy nor the sandbox.
+// error means it recorded the confirmed mode in SessionRequest.Access.
+// Codex turn/settings/update can only change the reviewer.
 type PermissionLowerer interface {
 	LowerPermission(context.Context, protocol.PermissionMode) error
 }
@@ -96,13 +96,13 @@ type permissionCards struct {
 	revision uint64
 }
 
-func (c *permissionCards) canGrant(opened uint64, req protocol.RuntimeRequest) bool {
-	return opened == c.revision && !req.OnceOnly
+func (c *permissionCards) canGrant(access *SessionAccess, opened uint64, req protocol.RuntimeRequest) bool {
+	return opened == c.revision && !req.OnceOnly && !access.State().Stopping
 }
 
 // ErrPlanAccess is the answer of RespondRequest if the agent didn't confirm the
 // access that the user picked for its plan. What the process has now isn't known, so it must not go on.
-var ErrPlanAccess = errors.New("Claude Code didn't confirm the access you picked, so Nova stopped it before it began the plan.")
+var ErrPlanAccess = errors.New("Nova could not confirm the access for this plan and stopped the agent.")
 
 // PlanAccessSession is implemented by sessions that may not be able to carry out
 // a plan with some access.
@@ -183,6 +183,7 @@ type QuestionAdapter interface{ AnswersQuestions() }
 
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
+	Access            *SessionAccess           `json:"-"` // Shared with the run for this process only.
 	ThreadID          string                   `json:"threadId,omitempty"`
 	RunID             string                   `json:"runId,omitempty"`
 	ProviderSessionID string                   `json:"providerSessionId,omitempty"`

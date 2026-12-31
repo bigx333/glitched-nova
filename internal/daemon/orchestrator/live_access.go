@@ -78,24 +78,20 @@ func (e *Engine) lowerSessionAccess(ctx context.Context, as *activeSession, th p
 	mode := cmp.Or(th.PermissionMode, th.DefaultAccess, protocol.PermissionSupervised).OrPlan()
 	as.mu.Lock()
 	agent, ok := as.session.(provider.PermissionLowerer)
-	run, turn := as.activeRunID, as.activeTurnID
-	lower := ok && !as.closed && as.stop == stopNothing && (run != "" || as.followUp != nil) && mode.AllowsLess(as.permissionMode)
-	as.mu.Unlock()
-	if !lower {
+	state := as.access.State()
+	if !ok || as.closed || as.stop != stopNothing || state.Stopping || as.activeRunID == "" && as.followUp == nil || !mode.AllowsLess(state.Limit) {
+		as.mu.Unlock()
 		return
 	}
 
-	// Keep the old ceiling for steering, other agents and the UI until the
-	// process confirms. A late answer must never change a replacement turn.
+	// Only the adapter can confirm the switch. Its access record belongs
+	// to this process, never a replacement that starts while we wait.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	as.lowerCancel = cancel
+	as.mu.Unlock()
 	defer cancel()
-	if agent.LowerPermission(ctx, mode) != nil || ctx.Err() != nil || e.session(th.ID) != as {
-		return
-	}
+	_ = agent.LowerPermission(ctx, mode)
 	as.mu.Lock()
-	defer as.mu.Unlock()
-	// An independent mode notification may already have lowered it further.
-	if !as.closed && as.stop == stopNothing && as.activeRunID == run && as.activeTurnID == turn && mode.AllowsLess(as.permissionMode) {
-		e.setAccessOfRunLocked(as, mode)
-	}
+	as.lowerCancel = nil
+	as.mu.Unlock()
 }

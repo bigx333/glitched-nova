@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -480,6 +481,9 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 	}
 	thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
+	if readOnly && thread.AtWork() {
+		go e.lowerSessionAccess(context.WithoutCancel(ctx), e.session(thread.ID), thread)
+	}
 	return providerID, modelID, effort, speed, permMode, thread
 }
 
@@ -505,9 +509,6 @@ func (e *Engine) storeForTurnLocked(
 	chosen := providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort
 	if chosen || reopen || upd.ProviderID != nil || upd.Effort != nil || upd.Speed != nil || upd.PermissionMode != nil {
 		if updated, err := e.store.UpdateThreadForTurn(ctx, upd, thread, providerID, modelID, effort); err == nil {
-			if upd.PermissionMode != nil && updated.AtWork() {
-				e.lowerSessionAccess(ctx, e.session(thread.ID), updated)
-			}
 			thread = updated
 			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
@@ -662,7 +663,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		StartedBy:  starterOf(ctx, notification),
 	}
 
-	e.turnModes.Store(run.ID, permMode)
+	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,

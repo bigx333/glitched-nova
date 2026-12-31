@@ -66,7 +66,7 @@ func (e *Engine) canCarryOut(ctx context.Context, threadID string, access protoc
 
 func planAccessProblem(as *activeSession, access protocol.PermissionMode) string {
 	as.mu.Lock()
-	sess, ceiling := as.session, as.permissionMode
+	sess, ceiling := as.session, as.access.State().Limit
 	as.mu.Unlock()
 	if s, ok := sess.(provider.PlanAccessSession); ok {
 		if why := s.PlanAccessProblem(access); why != "" {
@@ -99,7 +99,7 @@ func (e *Engine) WithPlanAccess(reqs ...protocol.RuntimeRequest) []protocol.Runt
 // plan mode. The thread leaves plan mode only once
 // the agent has the answer: it stays there if the agent took the plan back, was
 // stopped, or ends with the hub.
-func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.RuntimeRequest, picked protocol.PermissionMode, tell func(after protocol.PermissionMode) error) {
+func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.RuntimeRequest, picked protocol.PermissionMode, tell func(after protocol.PermissionMode) error) bool {
 	as.accessMu.Lock()
 	defer as.accessMu.Unlock()
 	e.defaultAccessMu.RLock()
@@ -123,56 +123,39 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 		}
 	}
 	if e.session(as.threadID) != as {
-		return
+		return false
 	}
 	as.mu.Lock()
-	was, run, turn := as.permissionMode, as.activeRunID, as.activeTurnID
-	if as.closed || as.stop != stopNothing || run == "" || req.RunID != "" && req.RunID != run {
-		as.mu.Unlock()
-		return
+	run := as.activeRunID
+	valid := !as.closed && as.stop == stopNothing && run != "" && (req.RunID == "" || req.RunID == run)
+	as.mu.Unlock()
+	if !valid {
+		return false
 	}
+	was := as.access.State().Limit
 	if was != protocol.PermissionPlan && was.AllowsLess(after) {
 		after = was // A raise of the thread is for the next turn.
 	}
 	if picked != "" && after != picked {
-		as.mu.Unlock()
 		// The card was already answered. Never leave the agent waiting
 		// for an answer we can no longer give it.
-		e.planNotBegun(ctx, as, req, errors.New("The turn can no longer use the access picked for this plan. Nova stopped it."))
 		as.markStop(true)
 		e.stopSession(ctx, as, true)
-		return
+		e.planNotBegun(ctx, as, req, errors.New("The turn can no longer use the access picked for this plan. Nova stopped it."))
+		return false
 	}
-	// The agent can report the new mode before tell returns. Bound its
-	// calls now, but keep the old upper bound visible during a reduction.
-	if after.AllowsLess(was) {
-		as.permissionMode = after
-	} else {
-		e.setAccessOfRunLocked(as, after)
-	}
-	as.mu.Unlock()
-	terr := tell(after)
-	as.mu.Lock()
-	if as.activeRunID == run && as.activeTurnID == turn {
-		if terr != nil && as.permissionMode == after {
-			e.setAccessOfRunLocked(as, was)
-		} else if terr == nil && after.AllowsLess(was) {
-			e.turnModes.CompareAndSwap(run, was, as.permissionMode)
-		}
-	}
-	as.mu.Unlock()
-	if terr != nil {
-		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
+	if terr := as.access.DeliverPlan(after, tell); terr != nil {
 		ctx = context.WithoutCancel(ctx)
-		e.planNotBegun(ctx, as, req, terr)
-		if errors.Is(terr, provider.ErrPlanAccess) {
+		if as.access.State().Stopping {
 			as.markStop(true)
 			e.stopSession(ctx, as, true)
 		}
-		return
+		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
+		e.planNotBegun(ctx, as, req, terr)
+		return false
 	}
 	if after == protocol.PermissionPlan {
-		return
+		return false
 	}
 	ctx = context.WithoutCancel(ctx)
 	var th protocol.Thread
@@ -201,17 +184,11 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 		as.givenPlan = req.ID
 		as.mu.Unlock()
 	}
-	if err != nil {
-		return
+	if err == nil {
+		e.NotifyThreadChanged(th.ID)
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
 	}
-	e.NotifyThreadChanged(th.ID)
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
-}
-
-func (e *Engine) setAccessOfRunLocked(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
-	was, as.permissionMode = as.permissionMode, mode
-	e.turnModes.CompareAndSwap(as.activeRunID, was, mode)
-	return was
+	return true
 }
 
 // keepPlan puts the plan that req asks to carry out on the call that handed it
