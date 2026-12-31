@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,8 +176,8 @@ func TestKilledTurnEndsWithItsRun(t *testing.T) {
 	}
 }
 
-// A thread can move to another folder while its turn goes on in the one before. The
-// checkpoint is of that one, or a rollback would put the files of the other there.
+// A thread can move to another folder while its turn goes on in the one before. A
+// rollback must not put the files of the one into the other.
 func TestKilledTurnOfAThreadThatMoved(t *testing.T) {
 	ctx := context.Background()
 	r := newKilledRig(t, true)
@@ -195,10 +196,12 @@ func TestKilledTurnOfAThreadThatMoved(t *testing.T) {
 	move(other)
 	r.recover()
 	r.StartEffectWorkers(ctx)
-	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "no checkpoint is made")
-	move(r.dir)
-	if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err != nil || p.CheckpointID == "" || len(p.Files) != 0 {
-		t.Errorf("a rollback to the end of the turn changes %+v, %v", p.Files, err)
+	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "the end isn't stored")
+	for _, dir := range []string{other, r.dir} {
+		move(dir)
+		if p, err := r.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id}); err == nil || !strings.Contains(err.Error(), "the latest turn has no checkpoint") {
+			t.Errorf("a rollback in %s changes %+v, %v", filepath.Base(dir), p.Files, err)
+		}
 	}
 }
 
