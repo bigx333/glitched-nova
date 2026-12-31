@@ -172,9 +172,9 @@ func BootstrapNovadWithEnv(
 // the tokens, but no novad wrote daemon.json after that, as each one does last.
 // The older one works on with a database of the newer version, and its agents
 // can't reach it.
-func OldNovadLeft(ctx context.Context, r *Registry, providerID protocol.SandboxProviderID, id string) (bool, error) {
+func OldNovadLeft(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (bool, error) {
 	const yes, no = "nova-old-novad-left", "nova-setup-complete"
-	res, err := r.Exec(ctx, providerID, id, protocol.SandboxExecParams{
+	res, err := exec(protocol.SandboxExecParams{
 		Command:        fmt.Sprintf(`cd %s && if [ -f daemon.json ] && [ remote-token -nt daemon.json ]; then echo %s; else echo %s; fi`, remoteNovadData, yes, no),
 		TimeoutSeconds: 10,
 	})

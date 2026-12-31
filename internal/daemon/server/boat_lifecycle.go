@@ -253,7 +253,9 @@ func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
 		defer func() { <-slots }()
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		left, err := sandbox.OldNovadLeft(ctx, s.sandboxes, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+		left, err := sandbox.OldNovadLeft(func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return s.sandboxes.Exec(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, p)
+		})
 		if err == nil && left {
 			var health protocol.HealthStatus
 			if health, err = s.hosts.ProbeHostHealth(ctx, h.ID); err == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0) {

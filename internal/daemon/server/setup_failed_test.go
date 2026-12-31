@@ -3,7 +3,9 @@ package server_test
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
 
@@ -41,6 +43,11 @@ func TestSandboxIsSetUpAgainAfterASetupThatFailed(t *testing.T) {
 		}
 		if meta := h.sandboxMeta(); !meta.NeedsBootstrap || !meta.SetupFailed {
 			t.Errorf("after the %s that failed: %+v", use, meta)
+		}
+		// The hub sees that the machine runs, and that the old novad answers.
+		h.hub.ReapIdleSandboxesOnceForTest(t.Context(), time.Now())
+		if meta := h.sandboxMeta(); meta.SandboxState != sandbox.StateRunning {
+			t.Errorf("the machine is %s", meta.SandboxState)
 		}
 	}
 
