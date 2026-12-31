@@ -29,7 +29,7 @@ const threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
@@ -1810,7 +1810,7 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 	}
 	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
-			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status FROM runs WHERE id = ?`, id)
+			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status, error FROM runs WHERE id = ?`, id)
 		if err != nil {
 			return err
 		}
@@ -1834,6 +1834,13 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			}
 			_, err := writer.Execute(ctx, `UPDATE runs SET provider_session_id = ? WHERE id = ?`, providerSessionID, id)
 			return err
+		}
+		if asString(rows.Values[0][5]) == runStopped {
+			if !runIsOver(status) {
+				errMsg = runStopped // It can only just have begun.
+			} else if errMsg == protocol.RunErrorRestarted {
+				status, errMsg = protocol.RunStatusInterrupted, ""
+			}
 		}
 		if providerSessionID == "" {
 			providerSessionID = asString(rows.Values[0][1])
@@ -1928,23 +1935,57 @@ func StopRuns(threadID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}}
 }
 
-// RunsToContinue returns the runs that go on by themselves after a restart cut them
-// off, of all threads or of one. A run that did so already doesn't once more, and one
-// whose thread waits for an answer goes on with that.
-func (s *Store) RunsToContinue(ctx context.Context, threadID string) ([]protocol.Run, error) {
-	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs
-		WHERE status = 'aborted' AND error = ?1 AND continues = '' AND (?2 = '' OR thread_id = ?2)
-			AND EXISTS (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.archived = 0 AND t.active_run_id = '' AND t.host_id IN ('', 'local'))
-			AND thread_id NOT IN (SELECT thread_id FROM subagent_peers)
-			AND NOT EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
-			AND NOT EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending')
-		ORDER BY started_at`, protocol.RunErrorRestarted, threadID)
+// A run that was cut off goes on by itself while its continues is empty. That is the
+// run it went on with, or why it doesn't: the user decides, or the PR Autopilot does.
+const cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
+
+// SortCutOff settles, before anybody sees them, which of the runs that were cut off
+// don't go on by themselves: those of the Autopilot, which checks its own work, and
+// those whose thread is archived, works elsewhere, has gone on or waits for an answer.
+func (s *Store) SortCutOff(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + `
+		AND EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`},
+		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND (
+			NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.archived = 0 AND t.host_id IN ('', 'local'))
+			OR thread_id IN (SELECT thread_id FROM subagent_peers)
+			OR EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
+			OR EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending'))`}})
+	return err
+}
+
+// LeaveCutOff leaves it to the user whether a run that was cut off goes on.
+func (s *Store) LeaveCutOff(ctx context.Context, runID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'user' WHERE id = ? AND ` + cutOffRun, Args: []any{runID}}})
+	return err
+}
+
+// RunsToContinue returns the runs that were cut off and go on by themselves, as
+// long as nothing else has happened in their threads.
+func (s *Store) RunsToContinue(ctx context.Context) ([]protocol.Run, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE `+cutOffRun+`
+		AND EXISTS (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.archived = 0 AND t.active_run_id = '')
+		AND NOT EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
+		ORDER BY started_at`)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]protocol.Run, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
+// ThreadsWithRuns returns the thread of each run that isn't over, also of those
+// whose agent has yet to start.
+func (s *Store) ThreadsWithRuns(ctx context.Context) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting')`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
 	}
 	return out, nil
 }

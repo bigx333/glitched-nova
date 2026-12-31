@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"log"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -20,49 +21,43 @@ var continuePause = 10 * time.Second
 // while as many agents work as the user allows. Threads on other machines are left
 // to the daemon there, so none is woken.
 func (e *Engine) continueCutOff(ctx context.Context) {
-	tried := make(map[string]bool)
-	for {
-		runs, err := e.store.RunsToContinue(ctx, "")
-		if err != nil {
-			if ctx.Err() == nil {
+	for ; ; e.wait(ctx, continuePause) {
+		runs, err := e.store.RunsToContinue(ctx)
+		if len(runs) == 0 || err != nil || ctx.Err() != nil {
+			if err != nil && ctx.Err() == nil {
 				log.Printf("orchestrator: read the runs that a restart cut off: %v", err)
 			}
 			return
 		}
 		room := continuedAtOnce
 		if prefs, err := e.store.GetPreferences(ctx); err == nil && prefs.MaxConcurrentAgents > 0 {
-			room = min(room, prefs.MaxConcurrentAgents-e.ActiveRunCount())
-		}
-		left := false
-		for _, run := range runs {
-			if tried[run.ID] {
+			busy, err := e.store.ThreadsWithRuns(ctx)
+			if err != nil {
 				continue
 			}
-			if room <= 0 {
-				left = true
-				break
+			room = min(room, prefs.MaxConcurrentAgents-len(busy))
+		}
+		for _, run := range runs[:min(len(runs), max(room, 0))] {
+			if err := e.continueRun(ctx, run); err != nil && ctx.Err() == nil {
+				log.Printf("orchestrator: continue thread %s: %v", run.ThreadID, err)
+				_ = e.store.LeaveCutOff(ctx, run.ID)
+				e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, run.ThreadID, protocol.HintScopes{ThreadID: run.ThreadID})
 			}
-			tried[run.ID] = true
-			room--
-			if err := e.continueRun(ctx, run); err != nil {
-				log.Printf("orchestrator: continue thread %s: %v", run.ThreadID, err) // It offers Continue.
-			}
 		}
-		if !left {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(continuePause):
-		}
+	}
+}
+
+func (e *Engine) wait(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
 	}
 }
 
 func (e *Engine) continueRun(ctx context.Context, run protocol.Run) error {
 	defer e.threadLocks.Lock(run.ThreadID)()
-	still, err := e.store.RunsToContinue(ctx, run.ThreadID)
-	if err != nil || len(still) != 1 || still[0].ID != run.ID || e.closed.Load() {
+	runs, err := e.store.RunsToContinue(ctx)
+	if err != nil || e.closed.Load() || !slices.ContainsFunc(runs, func(r protocol.Run) bool { return r.ID == run.ID }) {
 		return err // The user was faster.
 	}
 	_, err = e.sendMessageWithExistingUserLocked(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{

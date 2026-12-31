@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -27,6 +28,7 @@ func TestRestartContinuesRunOnce(t *testing.T) {
 			{"at work", provider.MockTurnScript{WaitUntilStopped: true}, false, "", true},
 			{"waiting for a permission", heldTurn(), false, "", true},
 			{"with an open question", provider.MockTurnScript{WaitUntilStopped: true}, false, protocol.RequestKindClarify, false},
+			{"of the Autopilot", provider.MockTurnScript{WaitUntilStopped: true}, false, "", false},
 			{"stopped", provider.MockTurnScript{WaitUntilStopped: true}, true, "", false},
 		} {
 			t.Run(fmt.Sprintf("%s, killed %v", tc.name, killed), func(t *testing.T) {
@@ -37,6 +39,16 @@ func TestRestartContinuesRunOnce(t *testing.T) {
 				}
 				if tc.asked != "" {
 					r.card(tc.asked, false)
+				}
+				pilot := tc.name == "of the Autopilot"
+				if pilot {
+					runs, _ := r.st.ListRuns(ctx, r.th.ID)
+					if _, err := r.st.UpdatePRAutopilot(ctx, r.th.ID, time.Now(), func(a *protocol.PRAutopilot) error {
+						a.PRNumber, a.RepoFullName, a.AutomaticRunID = 1, "o/r", runs[0].ID
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				restart := func() {
 					t.Helper()
@@ -80,7 +92,7 @@ func TestRestartContinuesRunOnce(t *testing.T) {
 				}
 				restart()
 				if !tc.goesOn {
-					rests("after the restart", !tc.stopped)
+					rests("after the restart", !tc.stopped && !pilot)
 					return
 				}
 				if turns := r.waitTurns(1); turns[0] != protocol.ContinuePrompt {
@@ -122,6 +134,58 @@ func TestRestartContinuesRunOnce(t *testing.T) {
 	}
 }
 
+// The start of the agent can be stored after the stop. The restart then still finds it.
+func TestStopOutlastsLateStart(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, end := range []func(id string) error{
+		func(string) error { _, err := st.AbortActiveRuns(ctx, protocol.RunErrorRestarted); return err },
+		func(id string) error {
+			now := time.Now()
+			return st.UpdateRunStatus(ctx, id, protocol.RunStatusAborted, "", protocol.RunErrorRestarted, nil, &now)
+		},
+	} {
+		run, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: i + 1, ProviderID: provider.MockDriverID, ModelID: "m", Status: protocol.RunStatusStarting, StartedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.WriteTx(ctx, []sqlite.Statement{store.StopRuns(th.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusRunning, "s", "", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := end(run.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.GetRun(ctx, run.ID); err != nil || got.Status != protocol.RunStatusInterrupted || got.Error != "" {
+			t.Errorf("end %d: %s %q, %v", i, got.Status, got.Error, err)
+		}
+	}
+}
+
+// An app that has the chat gets the end that the restart gave its last answer.
+func TestRecoverOnBootTellsOfCutOffAnswer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := newCardEngine(t, r.st, provider.NewMockAdapter()) // as if the first had been killed
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, SinceSeq: list.HighSeq}); err != nil || again.Unchanged {
+		t.Errorf("nothing seems to have changed, %v", err)
+	}
+}
+
 // Not all start in one moment, nor more than the user allows.
 func TestContinuedRunsStartAFewAtATime(t *testing.T) {
 	ctx := context.Background()
@@ -158,16 +222,17 @@ func TestContinuedRunsStartAFewAtATime(t *testing.T) {
 				t.Fatal(err)
 			}
 			eng.StartEffectWorkers(ctx)
+			working := func() int { ids, _ := st.ThreadsWithRuns(ctx); return len(ids) } // or about to start
 			first, then := continuedAtOnce, all
 			if limit > 0 {
 				first, then = limit, limit
 			}
-			waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() >= first }, "the first don't go on")
-			if n := eng.ActiveRunCount(); n != first {
+			waitUntil(t, 5*time.Second, func() bool { return working() >= first }, "the first don't go on")
+			if n := working(); n != first {
 				t.Errorf("%d go on at once, want %d", n, first)
 			}
 			time.Sleep(4 * continuePause)
-			if n := eng.ActiveRunCount(); n != then {
+			if n := working(); n != then {
 				t.Errorf("%d go on, want %d", n, then)
 			}
 		})
@@ -213,7 +278,7 @@ func TestRecoverOnBootClearsLeftAttention(t *testing.T) {
 		want bool
 	}{{permission, false}, {clarify, true}, {pilot, true}} {
 		th, err := st.GetThread(ctx, tc.th.ID)
-		if err != nil || th.NeedsAttention != tc.want || th.LastRunCutOff == "" {
+		if err != nil || th.NeedsAttention != tc.want || (th.LastRunCutOff != "") != (tc.th.ID == clarify.ID) {
 			t.Errorf("%s: needs you %v, want %v, cut off %q, %v", tc.th.Title, th.NeedsAttention, tc.want, th.LastRunCutOff, err)
 		}
 	}

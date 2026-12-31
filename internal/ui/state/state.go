@@ -3934,10 +3934,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if d.RunEnd != nil {
 				ended := deltaTime(d)
 				th.LastRunStatus, th.LastTurnEndedAt = d.RunEnd.Status, &ended
-				th.LastRunCutOff = ""
-				if d.RunEnd.Error == protocol.RunErrorRestarted {
-					th.LastRunCutOff = d.RunEnd.RunID
-				}
 			}
 			if nextStatus == protocol.ThreadStatusError {
 				if runErr != "" {

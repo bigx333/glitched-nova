@@ -787,6 +787,10 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
+	cut, err := e.store.ThreadsWithRuns(ctx)
+	if err != nil {
+		return report, fmt.Errorf("find active runs: %w", err)
+	}
 	aborted, err := e.store.AbortActiveRuns(ctx, protocol.RunErrorRestarted)
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
@@ -818,6 +822,12 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	}
 	if err := e.store.ClearLeftAttention(ctx); err != nil {
 		return report, fmt.Errorf("clear left attention: %w", err)
+	}
+	if err := e.store.SortCutOff(ctx); err != nil {
+		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
+	}
+	for _, id := range cut { // An app that has the chat learns by it that its end is new.
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)

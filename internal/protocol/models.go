@@ -478,8 +478,8 @@ type Thread struct {
 	// LastRunStatus is that of the latest run, also while it goes on. It is blank
 	// for a thread that never ran, or if the hub can't tell.
 	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
-	// LastRunCutOff is the ID of that run if it was over because Nova restarted on
-	// the thread's machine, which the user can have it go on from. See ContinueID.
+	// LastRunCutOff is the ID of that run if it was cut off because Nova restarted on
+	// the thread's machine, and the user decides whether it goes on. See ContinueID.
 	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
