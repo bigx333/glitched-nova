@@ -314,6 +314,9 @@ func (s *AppState) fillPendingLaunch(pl *PendingLaunch, l protocol.Launch) {
 	pl.ProjectID, pl.ProjectName = l.ProjectID, l.ProjectName
 	pl.WorktreeMode, pl.Branch = l.WorktreeMode, l.Branch
 	pl.ProviderID, pl.ModelID, pl.InitialPrompt = l.ProviderID, l.ModelID, l.Prompt
+	if len(pl.Attachments) == 0 {
+		pl.Attachments = l.Attachments
+	}
 	pl.StartedAt, pl.Steps = l.StartedAt, l.Steps
 	pl.Failed, pl.Error = l.Status == protocol.LaunchFailed, l.Error
 	id := l.ID

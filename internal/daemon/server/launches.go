@@ -65,6 +65,7 @@ func (m *launchManager) load() {
 	now := time.Now().UTC()
 	for _, rec := range recs {
 		it := &launchItem{LaunchRecord: rec}
+		m.listFiles(it) // which older records lack
 		m.items[rec.Launch.ID] = it
 		if rec.Launch.Status == protocol.LaunchRunning {
 			it.Launch.Fail("The hub restarted during setup. Retry to start again.", now)
@@ -102,6 +103,7 @@ func (m *launchManager) saveLocked(it *launchItem) {
 func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (protocol.Launch, error) {
 	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
 	it.Launch.Rev = rev
+	m.listFiles(it)
 	if p.Crew != nil {
 		if err := m.checkCrewLimitLocked(m.s.bgCtx, p.Thread.HostID); err != nil {
 			return protocol.Launch{}, err
@@ -114,6 +116,14 @@ func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (p
 	m.publishLocked(it.Launch)
 	m.runLocked(it)
 	return copyLaunch(it.Launch), nil
+}
+
+// listFiles has the record say which files came with the first message, so that
+// a client that didn't start the launch can show them and give them back.
+func (m *launchManager) listFiles(it *launchItem) {
+	if t := it.Params.Thread; t != nil {
+		it.Launch.Attachments = m.s.attachmentsOf(context.Background(), t.AttachmentIDs)
+	}
 }
 
 // copyLaunch returns l with steps of its own, for use outside the lock.

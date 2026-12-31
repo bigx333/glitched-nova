@@ -2,7 +2,9 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -290,6 +292,70 @@ func TestLaunchSurvivesHubRestart(t *testing.T) {
 
 // Work asked for directly is finished too, and cloning registers the project
 // in the same request.
+// Any client can give back the files of a launch that failed, also after a
+// restart of the hub, and those of one that failed before the hub listed them.
+func TestAFailedLaunchListsItsFiles(t *testing.T) {
+	ctx := context.Background()
+	f := newLaunchFixture(t)
+	f.adapter.refusal = errors.New("no more VMs")
+	close(f.adapter.gate)
+	cli := f.client(t)
+	var ids []string
+	for _, name := range []string{"notes.txt", "log.txt"} {
+		att, err := cli.UploadAttachment(ctx, "", name, "text/plain", strings.NewReader(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, att.ID)
+	}
+	th := boatThread("", "")
+	th.InitialPrompt, th.AttachmentIDs = "read these", ids
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "pending-files", Thread: th})
+	check := func(when string) {
+		t.Helper()
+		l := waitLaunch(t, cli, "pending-files", protocol.LaunchFailed)
+		var got []string
+		for _, att := range l.Attachments {
+			body, _, err := cli.DownloadAttachment(ctx, att.ID)
+			if err != nil {
+				t.Fatalf("%s: %s: %v", when, att.Filename, err)
+			}
+			data, _ := io.ReadAll(body)
+			_ = body.Close()
+			got = append(got, att.ID+string(data))
+		}
+		if want := []string{ids[0] + "notes.txt", ids[1] + "log.txt"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: files %q, want %q", when, got, want)
+		}
+	}
+	check("failed")
+	restart := func() {
+		t.Helper()
+		if err := f.hub.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f.start(t)
+		cli = f.client(t)
+	}
+	restart()
+	check("after a restart")
+	if err := cli.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: "pending-files"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("after a retry")
+
+	recs, err := f.hub.Store().ListLaunches(ctx)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("records %+v, %v", recs, err)
+	}
+	recs[0].Launch.Attachments = nil
+	if err := f.hub.Store().SaveLaunch(ctx, recs[0]); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	check("from an older hub")
+}
+
 func TestRequestsOutliveTheirConnection(t *testing.T) {
 	f := newLaunchFixture(t)
 	phone := f.client(t)
