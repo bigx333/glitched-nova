@@ -663,7 +663,7 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 		return th, "", nil
 	}
 	sent, err := s.engine.SendMessage(ctx, orchestrator.PromptCommandID(commandID), protocol.MessageSendParams{
-		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, PermissionMode: c.PermissionMode,
+		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, PermissionMode: c.PermissionMode, StartedBy: cmp.Or(c.StartedBy, protocol.RunByItself),
 	})
 	if err != nil {
 		return th, "", err

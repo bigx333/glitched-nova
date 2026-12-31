@@ -234,6 +234,7 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
+	chats []*shownChat   // See ShowChat.
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -3968,7 +3969,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, *d.RunEnd) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 

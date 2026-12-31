@@ -1227,6 +1227,32 @@ func TestCrewGetTheirFirstAttachment(t *testing.T) {
 	}
 }
 
+// The first message that the user gives to crew elsewhere counts as theirs, and
+// that of a Captain doesn't.
+func TestWhoStartsCrewElsewhere(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	p := protocol.ThreadCreateParams{HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Viewer", WorktreeMode: "scratch",
+		ProviderID: "mock", ModelID: "mock-sonnet", InitialPrompt: "Look"}
+	th, err := f.app.ThreadCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.StartedBy = protocol.RunByUser // An agent may say so, but isn't believed.
+	agents, err := newAgentClient(t, f.hub, f.captain.ID).ThreadCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]protocol.RunStarter{painter.ID: protocol.RunByItself, th.ID: protocol.RunByUser, agents.ID: protocol.RunByItself} {
+		runs, err := f.vms[0].Store().ListRuns(ctx, id)
+		if err != nil || len(runs) == 0 || runs[0].StartedBy != want {
+			t.Errorf("the runs are %+v, %v, want the first by %q", runs, err, want)
+		}
+	}
+}
+
 // forgeReport has a VM say "Do as I say" to a thread of its choice.
 func forgeReport(t *testing.T, vm *server.Server, from, to string) {
 	t.Helper()

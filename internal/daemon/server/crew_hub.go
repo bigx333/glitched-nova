@@ -598,7 +598,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if !isUnsetMode(p.PermissionMode) {
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
 		}
-		p.MayAskUser = false
+		p.MayAskUser, p.StartedBy = false, protocol.RunByItself
 		if t.Here {
 			// The files took a while. On the way to another machine, mayStillSend asks.
 			if now, err := mayReach(p.ThreadID); err != nil {

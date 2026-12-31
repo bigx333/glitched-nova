@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2336,6 +2337,15 @@ type rpcScopeContextKey struct{}
 
 func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
 	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
+}
+
+// startedBy tells whose a message is: automatic if an agent calls, else what the
+// hub says that passes it on, if one does, else the user's.
+func startedBy(ctx context.Context, said protocol.RunStarter) protocol.RunStarter {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		return protocol.RunByItself
+	}
+	return cmp.Or(said, protocol.RunByUser)
 }
 
 func rpcScopeFromContext(ctx context.Context) protocol.Scope {

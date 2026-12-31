@@ -331,6 +331,7 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 			ThreadID:       thread.ID,
 			Text:           auto.Prompt,
 			PermissionMode: auto.PermissionMode,
+			StartedBy:      protocol.RunByItself,
 		}); serr != nil {
 			finished := time.Now().UTC()
 			_ = s.store.UpdateAutomationRun(ctx, run.ID, protocol.AutomationRunFailed, thread.ID, serr.Error(), &finished)
