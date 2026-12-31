@@ -6,19 +6,26 @@ import (
 	"glitched-nova/internal/daemon/provider"
 )
 
-// An answer from before the user turned sharing off can arrive after a newer one.
-func TestALateAnswerOfTheHubDoesNotUndoANewerOne(t *testing.T) {
+// Answers from before and after the user turned sharing off can cross.
+func TestTheHubsNewestAnswerHoldsWheneverItArrives(t *testing.T) {
+	with := func(readAt int64) provider.AgentSettings {
+		return provider.AgentSettings{ReadAt: readAt, Nova: &provider.NovaChoices{GlobalInstructions: new("withdrawn"), PromptSuggestions: new(false)}}
+	}
+	without := func(readAt int64) provider.AgentSettings {
+		return provider.AgentSettings{ReadAt: readAt, Nova: &provider.NovaChoices{}}
+	}
 	var h hubSettings
-	models, first := h.ask([]string{"a"})
-	_, second := h.ask([]string{"a"})
-	if !h.hearLocked(provider.AgentSettings{Nova: &provider.NovaChoices{}}, models, second) {
-		t.Fatal("the newer answer wasn't taken")
+	models, before := h.ask([]string{"a"})
+	h.hearLocked(without(2), models, before)
+	if got := h.hearLocked(with(1), models, before); got.Nova.GlobalInstructions != nil || h.current().Nova.GlobalInstructions != nil {
+		t.Errorf("the older answer holds: %+v", h.current().Nova)
 	}
-	if h.hearLocked(provider.AgentSettings{Nova: &provider.NovaChoices{GlobalInstructions: new("withdrawn")}}, models, first) || h.current().Nova.GlobalInstructions != nil {
-		t.Errorf("the late answer holds: %+v", h.current().Nova)
+	if h.hearLocked(with(3), models, before); h.current().Nova.GlobalInstructions == nil {
+		t.Error("the newer answer to a question asked at the same time was dropped")
 	}
-	models, third := h.ask([]string{"b"})
-	if !h.hearLocked(provider.AgentSettings{Nova: &provider.NovaChoices{GlobalInstructions: new("back")}}, models, third) {
-		t.Error("the next answer wasn't taken")
+	// The hub's clock may go back. A switch that it doesn't name stays.
+	_, before = h.ask(nil)
+	if h.hearLocked(without(1), models, before); h.current().Nova.GlobalInstructions != nil || h.current().Nova.PromptSuggestions == nil {
+		t.Errorf("the answer to a later question gives %+v", h.current().Nova)
 	}
 }

@@ -390,6 +390,8 @@ type Server struct {
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	fromHub           hubSettings
+	hubAnswers        sync.Mutex // one agentSettingsHere at a time
+	lastHubAnswer     int64      // its ReadAt
 	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender

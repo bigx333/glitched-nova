@@ -24,7 +24,7 @@ var (
 		`|\bxox[a-z]-[A-Za-z0-9-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[A-Za-z0-9_-]{30,}` +
 		`|\bnpm_[A-Za-z0-9]{20,}|\bhf_[A-Za-z0-9]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.`)
 	// A name for a secret, and what it is said to be.
-	named = regexp.MustCompile("(?i)(pass(?:word|wd|phrase|code)?|pwd|pin|secret|token|credentials?|(?:api|access|private|auth)[ _-]?key)[\\w-]*[\"'`*]*\\s*(=|:|\\bis\\b)[ \\t\"'`*]*([^\\s\"'`*]+)([^\\n]*)")
+	named = regexp.MustCompile("(?i)(pass(?:word|wd|phrase|code)?|pwd|pin|secret|token|credentials?|(?:api|access|private|auth)[ _-]?key)[\\w-]*[\"'`*]*\\s*(=|:|\\bis\\b)[ \\t\"'`*]*([^\\s\"'`*]+)")
 	// A long word of letters and digits. The IDs of threads have hyphens.
 	longWord = regexp.MustCompile(`[A-Za-z0-9+]{20,}`)
 	// What stands before a hash that is no secret.
@@ -32,7 +32,7 @@ var (
 	hash   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	// Instead of a secret: $NAME, <name>, {{name}}, [name], (name), %NAME%, a path
 	// or a flag.
-	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[^>]*>?|\{+[\w. -]*\}*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+)+/?|--?[A-Za-z][A-Za-z-]*)$`)
+	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[\w.-]+>|<[A-Za-z_-]+|\{+[\w.-]+\}+|\{+[A-Za-z_.-]*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+)+/?|--?[A-Za-z][A-Za-z-]*)$`)
 )
 
 // Suspect looks for secrets in text, such as instructions for agents: one of
@@ -55,11 +55,18 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	if m := keyForms.FindStringIndex(text); m != nil {
 		note(m[0])
 	}
-	for _, m := range named.FindAllStringSubmatchIndex(text, -1) {
-		name, op, value, rest := strings.ToLower(text[m[2]:m[3]]), text[m[4]:m[5]], text[m[6]:m[7]], text[m[8]:m[9]]
-		if looksSecret(name, op, value, rest) {
-			note(m[0])
+	for from := 0; ; {
+		m := named.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			break
 		}
+		part := text[from:]
+		rest, _, _ := strings.Cut(part[m[7]:], "\n")
+		if looksSecret(strings.ToLower(part[m[2]:m[3]]), part[m[4]:m[5]], part[m[6]:m[7]], rest) {
+			note(from + m[0])
+			break
+		}
+		from += m[3] // What it is said to be can be the next name.
 	}
 	for _, m := range longWord.FindAllStringIndex(text, -1) {
 		word := text[m[0]:m[1]]

@@ -2131,6 +2131,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
 					return protocol.RuntimeRequest{}, false, fmt.Errorf("save thread secrets: %w", verr)
 				}
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
 						return protocol.RuntimeRequest{}, false, fmt.Errorf("save project secrets: %w", verr)
@@ -2161,8 +2163,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			}
 
 			if e.vault != nil {
-				// Which instructions may go to sandboxes depends on the secrets.
-				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
 				secretFiles := make(map[string]string, len(resCopy.SavedKeys))
 				for _, k := range resCopy.SavedKeys {

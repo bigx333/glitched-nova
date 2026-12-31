@@ -35,6 +35,9 @@ type AgentSettings struct {
 	Claude *ClaudeChoices `json:"claude,omitempty"`
 	Codex  *CodexChoices  `json:"codex,omitempty"`
 	Nova   *NovaChoices   `json:"nova,omitempty"`
+	// ReadAt is when the hub read them, by its own clock in nanoseconds. No two of
+	// its answers have the same.
+	ReadAt int64 `json:"readAt,omitempty"`
 }
 
 // NovaChoices are preferences of Nova itself, by their names there. One that is
@@ -242,9 +245,15 @@ func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSetting
 	if news.Codex != nil {
 		a.Codex = news.Codex
 	}
-	if news.Nova != nil {
-		a.Nova = news.Nova
+	if n := news.Nova; n != nil {
+		if was := a.Nova; was != nil { // An older hub doesn't know all the switches.
+			n.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, was.CompactBeforeExpire)
+			n.PromptSuggestions = cmp.Or(n.PromptSuggestions, was.PromptSuggestions)
+			n.AutoResumeAfterLimit = cmp.Or(n.AutoResumeAfterLimit, was.AutoResumeAfterLimit)
+		}
+		a.Nova = n
 	}
+	a.ReadAt = news.ReadAt
 	return a
 }
 

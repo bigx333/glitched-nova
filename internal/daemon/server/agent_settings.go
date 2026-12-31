@@ -26,12 +26,11 @@ type hubSettings struct {
 	mu     sync.Mutex
 	last   provider.AgentSettings
 	models []string // to ask for; only ever grows
-	asked  int      // questions so far
-	heard  int      // the one that last answers
+	heard  int      // answers so far
 }
 
-// ask returns the models to ask the hub for, with more among them, and the number
-// of this question.
+// ask returns the models to ask the hub for, with more among them, and how many
+// answers there were before this question.
 func (h *hubSettings) ask(more []string) ([]string, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -40,18 +39,21 @@ func (h *hubSettings) ask(more []string) ([]string, int) {
 			h.models = append(h.models, m)
 		}
 	}
-	h.asked++
-	return slices.Clone(h.models), h.asked
+	return slices.Clone(h.models), h.heard
 }
 
-// hearLocked takes the answer to question asked, unless a later one, which is about
-// no fewer models, has its answer already.
-func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, asked int) bool {
-	if asked < h.heard {
-		return false
+// hearLocked takes an answer of the hub to a question for models, asked after
+// heard answers, and returns what holds for whoever asked. Of questions that
+// overlapped, the answer that the hub read last counts, not the last to arrive.
+func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, heard int) provider.AgentSettings {
+	updated := h.last.Updated(news, models)
+	if heard != h.heard && news.ReadAt <= h.last.ReadAt {
+		updated.Nova = h.last.Nova // The rest may be about more models than last is.
+		return updated
 	}
-	h.last, h.heard = h.last.Updated(news, models), asked
-	return true
+	h.last = updated
+	h.heard++
+	return updated
 }
 
 // hubSettingsAsk is a sandbox's question.
@@ -67,7 +69,11 @@ func (h *hubSettings) current() provider.AgentSettings {
 
 // agentSettingsHere is the hub's side: what the user chose on this machine.
 func (s *Server) agentSettingsHere(ctx context.Context, ask hubSettingsAsk) provider.AgentSettings {
+	s.hubAnswers.Lock()
+	defer s.hubAnswers.Unlock()
+	s.lastHubAnswer = max(s.lastHubAnswer+1, time.Now().UnixNano())
 	a := s.readAgentSettings().Answer(ask.Models)
+	a.ReadAt = s.lastHubAnswer
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
 		a.Nova = &provider.NovaChoices{
 			CompactBeforeExpire:  new(prefs.CompactBeforeExpireEnabled()),
@@ -147,7 +153,7 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubSettingsWait)
 	defer cancel()
-	models, asked := s.fromHub.ask(s.registry.ModelsToAskFor(ctx, driverID, model))
+	models, heard := s.fromHub.ask(s.registry.ModelsToAskFor(ctx, driverID, model))
 	body, _ := json.Marshal(hubSettingsAsk{models})
 	status, raw, err := s.askHub(ctx, wait, hubSettingsPath, body)
 	var reply hubReply
@@ -157,13 +163,11 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	}
 	s.fromHub.mu.Lock()
 	defer s.fromHub.mu.Unlock()
-	if !s.fromHub.hearLocked(news, models, asked) {
-		return s.fromHub.last
-	}
+	settings := s.fromHub.hearLocked(news, models, heard)
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
 		go s.switchLocked(prefs)() // An agent that hangs may not hold up this one.
 	}
-	return s.fromHub.last
+	return settings
 }
 
 // setSwitches goes by the hub on a sandbox, and else by prefs.
