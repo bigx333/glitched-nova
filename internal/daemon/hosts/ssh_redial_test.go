@@ -396,6 +396,22 @@ func TestNewSSHSettingsAreTriedAfterARefusal(t *testing.T) {
 	eventually(t, "the connection", func() bool { return b.peer.State() == client.StateConnected })
 }
 
+func TestTheFirstConnectHidesTheLogin(t *testing.T) {
+	b := newSSHBox(t, false)
+	if _, err := b.mgr.Disconnect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.dir, "fail"), []byte("me@box.test: Permission denied (publickey)."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.mgr.Connect(t.Context(), b.id); !keyRefused(err) {
+		t.Errorf("Connect = %v", err)
+	}
+	if h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id}); err != nil || !strings.Contains(h.LastError, "me@box.test: Permission denied") {
+		t.Errorf("the machine's settings say %+v, %v", h, err)
+	}
+}
+
 // A request that comes while the background's ssh fails gets one of its own.
 func TestRequestDuringARefusalAsksAgain(t *testing.T) {
 	b := newSSHBox(t, false)

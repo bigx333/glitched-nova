@@ -45,9 +45,6 @@ func unreached(host protocol.Host, err error) error {
 	if err == nil || errors.As(err, &answer) || errors.Is(err, context.Canceled) || errors.Is(err, ErrManagerClosed) {
 		return err
 	}
-	if known, ok := errors.AsType[*unreachedError](err); ok {
-		return known // Without what was put before it.
-	}
 	slog.Warn("machine not reached", "host", host.ID, "err", client.WithoutURLSecrets(err.Error()))
 	if explained, ok := errors.AsType[*ExplainedError](err); ok {
 		return &unreachedError{err, explained.Text}
