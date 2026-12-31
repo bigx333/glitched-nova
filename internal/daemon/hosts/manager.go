@@ -1964,7 +1964,6 @@ func IsPassiveRemoteMethod(method string) bool {
 		protocol.MethodProviderUpdateCLI,
 		protocol.MethodTerminalCreate,
 		protocol.MethodTerminalWrite,
-		protocol.MethodTerminalClose,
 		protocol.MethodGitCheckout,
 		protocol.MethodGitCommit,
 		protocol.MethodGitCommitFiles,

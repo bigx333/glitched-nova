@@ -24,7 +24,7 @@ func (h *sandboxHub) expectAsleep(err error, starts int32) {
 	}
 }
 
-func TestDockerTerminalAttachDoesNotWake(t *testing.T) {
+func TestDockerTerminalAttachAndCloseDoNotWake(t *testing.T) {
 	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
 	h.sleepDocker()
 	term, err := h.cli.TerminalCreate(h.ctx, protocol.TerminalCreateParams{HostID: h.hostID, Cwd: t.TempDir(), Shell: "/bin/sh"})
@@ -40,6 +40,10 @@ func TestDockerTerminalAttachDoesNotWake(t *testing.T) {
 		_, err = stream.NextContext(ctx, nil)
 	}
 	h.expectAsleep(err, 1)
+	closed, err := h.cli.TerminalClose(h.ctx, term.ID)
+	if err != nil || closed == nil || !closed.OK || h.adapter.startCalls.Load() != 1 {
+		t.Fatalf("close stopped terminal: result=%+v, err=%v, starts=%d", closed, err, h.adapter.startCalls.Load())
+	}
 }
 
 func TestDockerUnsupportedStreamsDoNotWake(t *testing.T) {

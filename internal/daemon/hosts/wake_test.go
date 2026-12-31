@@ -30,7 +30,7 @@ func TestRemoteWakePolicy(t *testing.T) {
 		captain.create captain.update captain.promoteThread captain.demote captain.crewAdd
 		captain.crewRemove captain.crewMove captain.crewStart
 		provider.updateCLI
-		terminal.create terminal.write terminal.close
+		terminal.create terminal.write
 		git.checkout git.commit git.commitFiles git.push git.revertChange
 		fs.write fs.delete fs.mkdir fs.rename
 		pr.autopilot.set pr.autopilot.trigger pr.create pr.pushCreate pr.draft
