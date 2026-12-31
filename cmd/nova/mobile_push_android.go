@@ -13,9 +13,6 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// The plugin is for Android only so far: with it, an iPhone build needs a
-// profile for push notifications.
-
 func connectPhonePush(p *phonePush) bool {
 	if model, err := exec.Command("getprop", "ro.product.model").Output(); err == nil {
 		p.name = cmp.Or(strings.TrimSpace(string(model)), p.name)
@@ -28,8 +25,8 @@ func connectPhonePush(p *phonePush) bool {
 	return true
 }
 
-func onPushArrived(fn func(pushedMessage)) {
-	push.OnMessage(func(data []byte) { fn(readPushed(data)) })
+func onPushArrived(n *phoneNotifier) {
+	push.OnMessage(func(data []byte) { n.arrived(readPushed(data)) })
 }
 
 // onPushOpened is called before the app runs, for the tap that starts it.
