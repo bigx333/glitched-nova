@@ -126,6 +126,12 @@ func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
+// CollectCrewBatch runs one collection with the test's context. The caller
+// holds LockCrewOn so the periodic collector cannot take the next batch.
+func (s *Server) CollectCrewBatch(ctx context.Context, hostID string) (int, int, error) {
+	return s.collectCrewBatch(ctx, hostID)
+}
+
 // SettleCrewOn does what the hub does with the answer of a machine that has these
 // reports and no crew. An older Nova doesn't say which threads have more.
 func (s *Server) SettleCrewOn(ctx context.Context, hostID string, reports []store.CrewReport, waiting []string) error {
@@ -286,6 +292,11 @@ func (s *Server) TryLockDelivery(hostID string) (unlock func(), ok bool) {
 
 // DeliverWaiting has what waits for a machine tried now.
 func (s *Server) DeliverWaiting(hostID string) { s.deliverWaiting(hostID) }
+
+// WaitForDelivery waits for an in-flight delivery to hostID to finish.
+func (s *Server) WaitForDelivery(hostID string) {
+	s.subagentPeerLocks.Lock("deliver:" + hostID)()
+}
 
 // SetWaitingPauses sets the pauses between the tries to deliver what waits for
 // a machine. It must come before the first message.

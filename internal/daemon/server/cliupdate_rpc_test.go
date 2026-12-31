@@ -358,8 +358,7 @@ func TestServer_CLIUpdatesLocalCheckManualAndMockUpdate(t *testing.T) {
 }
 
 func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
-	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	home := resolvedTempDir(t)
@@ -388,6 +387,11 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		CLIHomeDir:              home,
 		DisableCLIUpdateChecker: true,
 		CLIRunUpdate: func(ctx context.Context, command, env []string) (string, error) {
+			select {
+			case <-releaseTurn:
+			default:
+				t.Error("updater ran while the turn was held")
+			}
 			runnerCalls.Add(1)
 			claudeAdapter.SetVersion("2.1.330")
 			return "updated", nil
@@ -428,13 +432,12 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		t.Fatalf("MessageSend: %v", err)
 	}
 
-	deadline := time.Now().Add(4 * time.Second)
-	for srv.Engine().ActiveRunCountForProvider("claude") == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if srv.Engine().ActiveRunCountForProvider("claude") == 0 {
-		t.Fatal("timed out waiting for active claude run")
-	}
+	// ActiveRunCountForProvider also counts session startup, which ends
+	// before the provider takes the turn. Wait for the turn itself.
+	eventually(t, 4*time.Second, func() bool {
+		runID, _ := srv.Engine().ActiveTurnContext(th.ID)
+		return runID != ""
+	}, "timed out waiting for active claude turn")
 
 	// 1. Immediate update without whenIdle MUST be rejected with Busy: true.
 	busyRes, err := cli.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
@@ -453,6 +456,8 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		res *protocol.ProviderUpdateCLIResult
 		err error
 	}
+	hub := srv.Engine().Hub()
+	before := hub.SubscriberCount()
 	doneCh := make(chan resPair, 1)
 	go func() {
 		r, uerr := cli.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
@@ -462,7 +467,16 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		doneCh <- resPair{res: r, err: uerr}
 	}()
 
-	time.Sleep(80 * time.Millisecond)
+	// waitProviderIdle subscribes to turn ends. Until it has done so,
+	// releasing the turn could let an ordinary idle update pass this test.
+	eventually(t, 4*time.Second, func() bool {
+		select {
+		case got := <-doneCh:
+			t.Fatalf("whenIdle returned during the turn: %+v, %v", got.res, got.err)
+		default:
+		}
+		return hub.SubscriberCount() > before
+	}, "whenIdle didn't wait for the turn to end")
 	if runnerCalls.Load() != 0 {
 		t.Fatalf("updater ran while turn was still active!")
 	}

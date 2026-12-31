@@ -6,7 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -325,7 +328,15 @@ func TestCaptainReactor_CrewAbortedDoesNotWakeCaptain(t *testing.T) {
 }
 
 func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing.T) {
-	ctx := context.Background()
+	// A first use can download SQLite over HTTPS, which needs real time.
+	if err := sqlite.Load(); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, testCaptainReactorBatch)
+}
+
+func testCaptainReactorBatch(t *testing.T) {
+	ctx := t.Context()
 	st := openTestStore(t)
 
 	reg := provider.NewRegistry()
@@ -349,7 +360,8 @@ func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing
 		t.Fatalf("NewEngine: %v", err)
 	}
 	reactor := eng.EnableCaptainReactor()
-	reactor.SetCoalesceWindow(120 * time.Millisecond)
+	const window = 120 * time.Millisecond
+	reactor.SetCoalesceWindow(window)
 	eng.StartEffectWorkers(ctx)
 	defer func() { _ = eng.Shutdown(context.Background()) }()
 
@@ -391,18 +403,22 @@ func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing
 		}
 	}
 
-	// Wait for all 3 crew runs to settle, then for Captain's single coalesced wake.
-	waitUntil(t, 4*time.Second, func() bool {
-		runs, _ := st.ListRuns(ctx, captain.ID)
-		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
-	}, "captain did not wake after coalesced crew completions")
-
-	// Give any stray second wake time to arrive (it must not).
-	time.Sleep(180 * time.Millisecond)
+	// Let all three completions reach the inbox before the first timer
+	// fires. Fake time stands still while the workers are running.
+	synctest.Wait()
+	if news, err := st.UnreadCrewReports(ctx, captain.ID); err != nil || len(news) != len(crews) {
+		t.Fatalf("before coalescing: got %d reports, want %d: %v", len(news), len(crews), err)
+	}
+	if runs, err := st.ListRuns(ctx, captain.ID); err != nil || len(runs) != 0 {
+		t.Fatalf("captain woke before coalescing: %+v, %v", runs, err)
+	}
+	// Cross the window and another one for any stray wake.
+	time.Sleep(2 * window)
+	synctest.Wait()
 
 	capRuns, _ := st.ListRuns(ctx, captain.ID)
-	if len(capRuns) != 1 {
-		t.Fatalf("expected 1 coalesced captain wake run for 3 simultaneous crews, got %d", len(capRuns))
+	if len(capRuns) != 1 || capRuns[0].Status != protocol.RunStatusCompleted {
+		t.Fatalf("expected 1 completed coalesced captain wake run, got %+v", capRuns)
 	}
 
 	capItems, _ := st.ListTurnItems(ctx, captain.ID, "")
@@ -429,7 +445,8 @@ func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing
 	// Duplicate notification for the same runID must be ignored.
 	crew0Runs, _ := st.ListRuns(ctx, crews[0].ID)
 	reactor.handleThreadRunEnd(crews[0].ID, crew0Runs[0].ID, protocol.RunStatusCompleted, "")
-	time.Sleep(180 * time.Millisecond)
+	time.Sleep(window)
+	synctest.Wait()
 
 	capRuns, _ = st.ListRuns(ctx, captain.ID)
 	if len(capRuns) != 1 {
@@ -443,10 +460,11 @@ func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing
 		t.Fatalf("UpdateRunStatus: %v", err)
 	}
 	reactor.handleThreadRunEnd(crews[0].ID, crew0Runs[0].ID, protocol.RunStatusCompleted, "")
-	waitUntil(t, 3*time.Second, func() bool {
-		runs, _ := st.ListRuns(ctx, captain.ID)
-		return len(runs) == 2
-	}, "reopened run's second end did not wake the Captain")
+	time.Sleep(window)
+	synctest.Wait()
+	if runs, err := st.ListRuns(ctx, captain.ID); err != nil || len(runs) != 2 {
+		t.Fatalf("reopened run's second end: got %d captain runs, want 2: %v", len(runs), err)
+	}
 }
 
 func TestCaptainReactor_BusyCaptainQueuesWakeWithoutInterrupting(t *testing.T) {
