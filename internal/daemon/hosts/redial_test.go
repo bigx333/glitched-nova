@@ -134,7 +134,7 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 		SecretLookup: func(string) (string, map[string]string, string, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			return b.token, maps.Clone(b.headers), b.tokenHeader, b.secretErr
+			return b.token, maps.Clone(b.headers), b.tokenHeader, nil
 		},
 		SettleToken: func(_ context.Context, _, at string, _ map[string]string, _ string) (string, error) {
 			b.mu.Lock()
@@ -143,7 +143,7 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 			if b.settle != nil {
 				b.settle()
 			}
-			return "", nil
+			return "", b.secretErr
 		},
 	})
 	if err != nil {

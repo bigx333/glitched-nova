@@ -90,6 +90,14 @@ func TestOtherFailuresKeepTheirText(t *testing.T) {
 	b.secretErr = nil
 	b.mu.Unlock()
 
+	b.answers(func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "half")
+		return true
+	})
+	if _, err := b.mgr.Connect(t.Context(), "box"); err == nil || err.Error() != lost {
+		t.Errorf("half an identity: %v", err)
+	}
 	for want, f := range map[string]func(http.ResponseWriter){
 		"ready=false":                    func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"ready":false}`) },
 		"HTTP 503: it is still updating": func(w http.ResponseWriter) { http.Error(w, "it is still updating", http.StatusServiceUnavailable) },

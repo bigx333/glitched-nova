@@ -119,7 +119,7 @@ type Options struct {
 	Incoming, Outgoing func([]byte) []byte
 	// Unreached puts a failure on the way to the daemon into words for callers. It
 	// never gets the daemon's answer. dial says that err is of a dial, which
-	// callers get from Connect, RedialNow and DialPath alone.
+	// callers get from Connect and RedialNow alone.
 	Unreached func(err error, dial bool) error
 }
 
@@ -980,7 +980,10 @@ func (c *Client) dialWS(ctx context.Context, path string, header http.Header) (*
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		err = c.unreached(fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err)), true)
+		err = fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		if path == "" { // DialPath's errors only go to a log.
+			err = c.unreached(err, true)
+		}
 		if resp != nil {
 			err = &DialRefusedError{err, resp}
 		}

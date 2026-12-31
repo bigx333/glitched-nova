@@ -2108,11 +2108,11 @@ func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]st
 }
 
 func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Client, host protocol.Host, cfg protocol.BootstrapConfig) (protocol.HealthStatus, int64, error) {
-	resp, latencyMs, err := askHealthz(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	code, body, latencyMs, err := askHealthz(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, unreached(host, err)
 	}
-	health, err := readHealthz(resp)
+	health, err := readHealthz(code, body)
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
@@ -2415,7 +2415,7 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {
 	reason := fullError(err).Error()
 	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {
-		if fullError(err) == err { // The others are logged where they are returned.
+		if _, ok := errors.AsType[*unreachedError](err); !ok { // The others are logged where they are returned.
 			slog.Warn("sandbox not reached", "host", host.ID, "err", client.WithoutURLSecrets(reason))
 		}
 		reason = m.cfg.SandboxFailure(err)
@@ -2676,33 +2676,33 @@ func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, 
 }
 
 func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (protocol.HealthStatus, int64, error) {
-	resp, latencyMs, err := askHealthz(ctx, httpClient, baseURL, tlsRequired, headers)
+	code, body, latencyMs, err := askHealthz(ctx, httpClient, baseURL, tlsRequired, headers)
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
-	status, err := readHealthz(resp)
+	status, err := readHealthz(code, body)
 	return status, latencyMs, err
 }
 
-// askHealthz fails if no answer came.
-func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (*http.Response, int64, error) {
+// askHealthz fails if no whole answer came.
+func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (code int, body []byte, latencyMs int64, err error) {
 	trimmed := strings.TrimSpace(baseURL)
 	if tlsRequired && !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
-		return nil, 0, ErrTLSDowngrade
+		return 0, nil, 0, ErrTLSDowngrade
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
+		return 0, nil, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
 	}
 	if tlsRequired && !strings.EqualFold(u.Scheme, "https") {
-		return nil, 0, ErrTLSDowngrade
+		return 0, nil, 0, ErrTLSDowngrade
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
 	u.RawPath = ""
 	u.Fragment = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, 0, err
+		return 0, nil, 0, err
 	}
 	for k, v := range headers {
 		if k = strings.TrimSpace(k); k != "" {
@@ -2713,23 +2713,22 @@ func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tl
 	cli := client.StayOnHub(httpClient)
 	start := time.Now()
 	resp, err := cli.Do(req)
-	latencyMs := time.Since(start).Milliseconds()
+	latencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		return nil, latencyMs, client.HubRequestError(err)
+		return 0, nil, latencyMs, client.HubRequestError(err)
 	}
-	return resp, latencyMs, nil
+	defer resp.Body.Close()
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, body, latencyMs, err
 }
 
-func readHealthz(resp *http.Response) (protocol.HealthStatus, error) {
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return protocol.HealthStatus{}, fmt.Errorf("GET /healthz returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+func readHealthz(code int, body []byte) (protocol.HealthStatus, error) {
+	if code != http.StatusOK {
+		return protocol.HealthStatus{}, fmt.Errorf("GET /healthz returned HTTP %d: %s", code, strings.TrimSpace(string(body[:min(len(body), 1024)])))
 	}
 
 	var status protocol.HealthStatus
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status); err != nil {
+	if err := json.Unmarshal(body, &status); err != nil {
 		return protocol.HealthStatus{}, fmt.Errorf("decode /healthz: %w", err)
 	}
 	return status, nil
