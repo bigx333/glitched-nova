@@ -511,7 +511,7 @@ func TestPhoneCallWithoutABackendFails(t *testing.T) {
 	for _, none := range []state.Backend{nil, state.BaseBackend{}} {
 		st.Backend, st.Toasts = none, nil
 		th, _ := st.FindThread("th-1")
-		deleteMobileThread(st, NewShell(), th, "th-1")
+		deleteMobileThread(st, NewShell(), th, "th-1", protocol.ThreadDeleteParams{})
 		if _, there := st.FindThread("th-1"); !there || len(st.Toasts) != 1 || st.Toasts[0].Title != "Delete failed" {
 			t.Fatalf("%T: the thread is there: %v, toasts %+v", none, there, st.Toasts)
 		}

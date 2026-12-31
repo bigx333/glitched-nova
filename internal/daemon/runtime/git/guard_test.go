@@ -176,7 +176,7 @@ func TestGuardOwnCommandsStartNoRepositoryPrograms(t *testing.T) {
 		t.Errorf("worktree has %q", raw)
 	}
 	none("Ensure")
-	if err := wts.Delete(ctx, r.dir, wt.Path, false, true); err != nil {
+	if err := wts.Delete(ctx, r.dir, wt.Path, DeleteOptions{DeleteBranch: true}); err != nil {
 		t.Error(err)
 	}
 	none("Delete")

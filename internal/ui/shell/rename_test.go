@@ -227,6 +227,7 @@ func TestSidebarThreadRenameEndsWithItsThread(t *testing.T) {
 			}
 			tt.Frame()
 			tt.Type("New")
+			tt.MoveTo(ui.Point{X: 900, Y: 400})
 			drop(st)
 			st.UpsertThread(protocol.Thread{ID: "thr-2", Title: "Newcomer", Status: protocol.ThreadStatusIdle})
 			tt.Frame()

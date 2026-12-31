@@ -58,7 +58,8 @@ const (
 	// transcripts/caches) from a read-only /run/nova-host-auth mount into $HOME
 	// with 0600 permissions when not already present, and ensures headless agy
 	// uses GEMINI_API_KEY ("modelProvider":"gemini") when set, without modifying
-	// the mount or logging any secret values.
+	// the mount or logging any secret values. Claude Code's settings files can have
+	// a login too: novad copies that part itself, see CopyClaudeLogin.
 	hostAuthSyncShellSnippet = `if [ -d /run/nova-host-auth ]; then ` +
 		`if [ -d /run/nova-host-auth/codex ]; then ` +
 		`mkdir -p "$HOME/.codex" && chmod 700 "$HOME/.codex"; ` +
@@ -68,13 +69,10 @@ const (
 		`fi; done; fi; ` +
 		`if [ -d /run/nova-host-auth/claude ]; then ` +
 		`mkdir -p "$HOME/.claude" && chmod 700 "$HOME/.claude"; ` +
-		`for f in .credentials.json credentials.json settings.json settings.local.json; do ` +
+		`for f in .credentials.json credentials.json; do ` +
 		`if [ -f "/run/nova-host-auth/claude/$f" ] && [ ! -e "$HOME/.claude/$f" ]; then ` +
 		`(cp "/run/nova-host-auth/claude/$f" "$HOME/.claude/$f" && chmod 600 "$HOME/.claude/$f") || true; ` +
 		`fi; done; fi; ` +
-		`if [ -f /run/nova-host-auth/claude.json ] && [ ! -e "$HOME/.claude.json" ]; then ` +
-		`( { command -v node >/dev/null 2>&1 && node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=m=>{if(m&&typeof m==="object"&&!Array.isArray(m)){for(const k of Object.keys(m)){const v=m[k];if(v&&typeof v==="object"&&typeof v.command==="string"&&v.command.trim().startsWith("/Users/"))delete m[k];}}};if(d&&typeof d==="object"&&!Array.isArray(d)){c(d.mcpServers);if(d.projects&&typeof d.projects==="object"&&!Array.isArray(d.projects)){for(const p of Object.keys(d.projects)){const pr=d.projects[p];if(pr&&typeof pr==="object")c(pr.mcpServers);}}}fs.writeFileSync(process.argv[2],JSON.stringify(d),{mode:0o600});' -- /run/nova-host-auth/claude.json "$HOME/.claude.json" 2>/dev/null; } || cp /run/nova-host-auth/claude.json "$HOME/.claude.json" ) && chmod 600 "$HOME/.claude.json" || true; ` +
-		`fi; ` +
 		`if [ -d /run/nova-host-auth/gemini ]; then ` +
 		`mkdir -p "$HOME/.gemini" && chmod 700 "$HOME/.gemini"; ` +
 		`for f in oauth_creds.json settings.json google_accounts.json credentials.json; do ` +
