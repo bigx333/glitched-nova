@@ -14,7 +14,7 @@ import (
 
 // storeText stores the text of a reply, after those that couldn't be stored
 // before. One that is over is kept for the next time if it can't be: the session
-// has nothing else of it. Callers have lockText, or as is settling.
+// has nothing else of it. Callers have lockText.
 func (e *Engine) storeText(ctx context.Context, as *activeSession, msg protocol.Message) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
@@ -37,6 +37,13 @@ func (e *Engine) storeText(ctx context.Context, as *activeSession, msg protocol.
 	return nil
 }
 
+// endUnstored reports whether a turn of the thread is over, but its end can't be
+// stored so far.
+func (e *Engine) endUnstored(threadID string) bool {
+	_, ok := e.unstoredEnds.Load(threadID)
+	return ok
+}
+
 const (
 	storeRetry     = 100 * time.Millisecond // The first wait. Each is twice the one before.
 	storeRetryMax  = time.Second
@@ -45,36 +52,27 @@ const (
 )
 
 // untilStored repeats save, which stores the end of a run, until it works: the
-// disk may be full. The user hears of it, and the turn isn't over meanwhile. If
+// disk may be full. The user hears of it, and the turn isn't over meanwhile, also
+// if the agent's process is gone: hasActiveRun says so. If
 // it returns false, the session or the daemon had to end first, and the run must
 // not count as finished: the next start of the daemon ends it as cut off.
 func (e *Engine) untilStored(as *activeSession, runID string, save func() error) bool {
+	stored := func(err error) bool { return err == nil || errors.Is(err, store.ErrNotFound) } // Its thread may be deleted.
+	err := save()
+	if stored(err) {
+		return true
+	}
+	e.unstoredEnds.Store(as.threadID, true)
+	defer e.unstoredEnds.Delete(as.threadID)
+	var canceled <-chan struct{}
+	if as.ctrl != nil {
+		canceled = as.ctrl.Context().Done()
+	}
 	began, told, until := time.Now(), time.Time{}, time.Time{}
 	for wait := storeRetry; ; wait = min(2*wait, storeRetryMax) {
-		err := save()
-		if err == nil || errors.Is(err, store.ErrNotFound) { // Its thread may be deleted.
-			if !told.IsZero() {
-				e.tellOfStoring(as, runID, nil)
-			}
-			return true
-		}
 		log.Printf("orchestrator: the end of run %s on thread %s was not stored: %v", runID, as.threadID, err)
-		var canceled <-chan struct{}
-		if as.ctrl != nil {
-			canceled = as.ctrl.Context().Done()
-		}
-		if until.IsZero() {
-			select {
-			case <-canceled:
-				until = time.Now().Add(e.lastTextLimit)
-			default:
-				if e.closed.Load() {
-					until = time.Now().Add(e.lastTextLimit)
-				}
-			}
-		}
-		if !until.IsZero() {
-			canceled = nil
+		if until.IsZero() && e.closed.Load() {
+			until = time.Now().Add(e.lastTextLimit)
 		}
 		if errors.Is(err, store.ErrClosed) || !until.IsZero() && time.Now().After(until) {
 			return false
@@ -86,6 +84,16 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 		select {
 		case <-time.After(wait):
 		case <-canceled:
+			canceled = nil
+			if until.IsZero() {
+				until = time.Now().Add(e.lastTextLimit)
+			}
+		}
+		if err = save(); stored(err) {
+			if !told.IsZero() {
+				e.tellOfStoring(as, runID, nil)
+			}
+			return true
 		}
 	}
 }
@@ -94,7 +102,11 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 // problem that it is now. The database can't take the notification either.
 func (e *Engine) tellOfStoring(as *activeSession, runID string, problem error) {
 	title := "a thread"
-	if th, err := e.store.GetThread(context.Background(), as.threadID); err == nil && strings.TrimSpace(th.Title) != "" {
+	th, err := e.store.GetThread(context.Background(), as.threadID)
+	if errors.Is(err, store.ErrNotFound) {
+		return // It is deleted.
+	}
+	if err == nil && strings.TrimSpace(th.Title) != "" {
 		title = fmt.Sprintf("%q", strings.TrimSpace(th.Title))
 	}
 	n := protocol.NotificationItem{ID: "unstored_" + runID, Kind: "error", ThreadID: as.threadID, CreatedAt: e.nowFn(),

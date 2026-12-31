@@ -174,6 +174,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
 	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
@@ -1550,7 +1551,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live || e.hasMoreAccess(as) {
+	if !live || e.endUnstored(threadID) || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -3010,6 +3011,10 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	if cp.ThreadID != thread.ID {
 		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
+	}
+
+	if e.endUnstored(p.ThreadID) { // The end of the turn is yet to make its checkpoint.
+		return fmt.Errorf("%w: the last reply of this thread isn't saved yet", store.ErrConflict)
 	}
 
 	// Not earlier: if the rollback is refused, the session goes on and may suggest.
@@ -5640,7 +5645,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	err := e.flushAssistantMessage(ctx, as, runID, lastID, msgStatus, textSnap, reasonSnap, thoughts, usage)
 	stored() // Others may go on, also if it isn't.
-	if err != nil && !e.untilStored(as, runID, func() error { return e.storeText(ctx, as, protocol.Message{}) }) {
+	if err != nil && !e.untilStored(as, runID, func() error {
+		defer as.lockText()()
+		return e.storeText(ctx, as, protocol.Message{})
+	}) {
 		return
 	}
 
@@ -7000,6 +7008,9 @@ func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running pro
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {
+	if e.endUnstored(threadID) {
+		return true
+	}
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()

@@ -67,7 +67,7 @@ func (r *lastTextRig) say(text string) {
 
 func (r *lastTextRig) end() {
 	r.sess.Emit(provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "settled"}})
-	waitUntil(r.t, 5*time.Second, func() bool { return !r.eng.hasActiveRun(r.th.ID) }, "the turn didn't end")
+	waitUntil(r.t, 5*time.Second, func() bool { run, _ := activeSessionState(r.eng, r.th.ID); return run == "" }, "the turn didn't end")
 }
 
 // chat is what the replies say, and how the run is.
@@ -120,18 +120,25 @@ func TestTurnIsntOverBeforeItsEndIsStored(t *testing.T) {
 			if _, status := r.chat(); status != protocol.RunStatusRunning {
 				t.Errorf("the run is %s before its end is stored", status)
 			}
-			if th, err := r.st.GetThread(t.Context(), r.th.ID); err != nil || !r.eng.threadBusy(th) {
-				t.Errorf("the thread takes another turn: %+v, %v", th.Status, err)
+			if !r.eng.HasActiveRun(r.th.ID) || r.eng.canSteer(r.th.ID, nil) {
+				t.Error("the thread takes another turn")
+			}
+			sent, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "next"})
+			if err != nil || sent.Queued == nil {
+				t.Errorf("a message doesn't wait: %+v, %v", sent, err)
 			}
 			if got := r.heard(); got != "error: Nova can't save a reply" {
 				t.Errorf("an app heard %q", got)
 			}
 			free()
-			waitUntil(t, 10*time.Second, func() bool { _, status := r.chat(); return status == protocol.RunStatusCompleted }, "the run didn't end")
-			if text, _ := r.chat(); text != "The start. The end.|" {
+			waitUntil(t, 10*time.Second, func() bool {
+				queue, err := r.st.ListQueuedMessages(t.Context(), r.th.ID)
+				return err == nil && len(queue) == 0
+			}, "the message that waited didn't go on")
+			if text, _ := r.chat(); !strings.HasPrefix(text, "The start. The end.|") {
 				t.Errorf("the chat has %q", text)
 			}
-			if got := r.heard(); got != "info: The reply is saved, turn_end, run_end" {
+			if got := r.heard(); !strings.HasPrefix(got, "info: The reply is saved, turn_end, run_end") {
 				t.Errorf("then it heard %q", got)
 			}
 		})
