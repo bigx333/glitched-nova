@@ -122,6 +122,11 @@ func TestOneLineDoesTheSame(t *testing.T) {
 				// To dash that is "&" and ">", so what comes next doesn't wait.
 				before, after = sortedLines(before), sortedLines(after)
 			}
+			if exec.Command(path, shell[1], "-n", "-c", in).Run() != nil {
+				// The bash of macOS, 3.2, exits with 1 for a syntax error in eval, and with
+				// 2 for the same one outside.
+				before, after = strings.Replace(before, "exit status 2", "exit status 1", 1), strings.Replace(after, "exit status 2", "exit status 1", 1)
+			}
 			if before != after {
 				t.Errorf("%s: %q\nsays %q\nand %q", shell[0], in, before, after)
 			}

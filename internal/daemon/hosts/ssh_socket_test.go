@@ -287,8 +287,13 @@ func realSSH(t *testing.T, keys, more string) []string {
 		return p
 	}
 	// Each connection has an sshd of its own, so there is no port to wait for.
-	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\n", dir, keys))
-	return []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
+	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\nLogLevel DEBUG1\n", dir, keys))
+	t.Cleanup(func() {
+		if log, _ := os.ReadFile(filepath.Join(dir, "log")); t.Failed() {
+			t.Logf("sshd: %s", log)
+		}
+	})
+	return []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s -E %[4]s/log\n User %[3]s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
 		sshd, server, me.Username, dir))}
 }
 

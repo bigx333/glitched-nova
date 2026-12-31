@@ -101,6 +101,14 @@ func TestToastsLeaveTheReviewFree(t *testing.T) {
 	}
 }
 
+// isWhole says whether all of a shows. Its two sizes are computed in different
+// ways, so on some processors their last digits differ.
+func isWhole(a ui.AccessInfo) bool {
+	near := func(a, b float32) bool { return a-b < 0.01 && b-a < 0.01 }
+	b, u := a.Bounds, a.UnclippedBounds
+	return near(b.X, u.X) && near(b.Y, u.Y) && near(b.W, u.W) && near(b.H, u.H)
+}
+
 // The box for a review shows its whole title and switch: one below the other in
 // the smallest window, side by side in a wide one.
 func TestReviewBoxFitsTheSmallestWindow(t *testing.T) {
@@ -124,7 +132,7 @@ func TestReviewBoxFitsTheSmallestWindow(t *testing.T) {
 			if !ok {
 				t.Fatalf("%v: no %s", tc.w, name)
 			}
-			if a.Bounds != a.UnclippedBounds {
+			if !isWhole(a) {
 				t.Errorf("%v: only %v of %s at %v shows", tc.w, a.Bounds, name, a.UnclippedBounds)
 			}
 			return a.UnclippedBounds

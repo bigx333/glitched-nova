@@ -11,13 +11,14 @@ import (
 
 func TestOldNovadLeft(t *testing.T) {
 	now := time.Now()
+	const later = 2 * time.Second // The shell of a Mac, where this test runs too, compares whole seconds.
 	for _, tc := range []struct {
 		name        string
 		token, info time.Time // when the files were written, if they exist
 		want        bool
 	}{
-		{"a setup that worked", now, now.Add(20 * time.Millisecond), false},
-		{"a setup that failed", now.Add(20 * time.Millisecond), now, true},
+		{"a setup that worked", now, now.Add(later), false},
+		{"a setup that failed", now.Add(later), now, true},
 		{"no novad yet", now, time.Time{}, false},
 		{"no token", time.Time{}, now, false},
 	} {

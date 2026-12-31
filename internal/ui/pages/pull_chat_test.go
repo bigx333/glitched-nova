@@ -153,7 +153,7 @@ func TestPullChatGoesOverInTime(t *testing.T) {
 		}
 		beside++
 		for _, name := range []string{"Review & Comment", "Request Changes", "Submit Review"} {
-			if a, ok := tt.AccessNamed(name); !ok || a.Bounds != a.UnclippedBounds || a.UnclippedBounds.X+a.UnclippedBounds.W > w-8-341 {
+			if a, ok := tt.AccessNamed(name); !ok || !isWhole(a) || a.UnclippedBounds.X+a.UnclippedBounds.W > w-8-341 {
 				t.Errorf("at %v, beside the panel, %s has only %v of %v", w, name, a.Bounds, a.UnclippedBounds)
 			}
 		}

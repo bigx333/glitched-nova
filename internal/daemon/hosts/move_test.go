@@ -313,7 +313,12 @@ func TestWhatFailsBeforeTheRequestIsNotSent(t *testing.T) {
 	down, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	_ = e.peer.Shutdown(down)
-	if err := call(down, e.peer.HostID(), params); !errors.Is(err, hosts.ErrNotSent) {
+	// Until the hub has noticed, a request can still go out and get no answer.
+	err = call(down, e.peer.HostID(), params)
+	for errors.Is(err, client.ErrConnectionLost) && !errors.Is(err, hosts.ErrNotSent) && down.Err() == nil {
+		err = call(down, e.peer.HostID(), params)
+	}
+	if !errors.Is(err, hosts.ErrNotSent) {
 		t.Errorf("the machine is off: %v", err)
 	}
 }

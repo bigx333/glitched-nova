@@ -20,7 +20,11 @@ import (
 func TestRemovedSkillLeavesTheList(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	home, data := t.TempDir(), t.TempDir()
+	data := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir()) // as the hub names a skill's file
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	mine := filepath.Join(home, ".agents", "skills", "tidy", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(mine), 0o755); err != nil {
