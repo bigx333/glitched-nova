@@ -159,12 +159,13 @@ func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		output, live, failed, want string
 	}{
-		"same":      {"Exit code 3\nboom", "", "Exit code 3\nboom", "boom"},
-		"cut":       {long[:497] + "...", long, long[:497] + "...", "the last line"},
-		"old hub":   {long[len(long)-4096:], "", long, "the last line"},
-		"alike":     {long[:497] + "...", long, "..." + long[:400] + "why", "why"},
-		"different": {"compiling\nboom", "", "exit code 3", "exit code 3"},
-		"no output": {"", "", "boom", "boom"},
+		"same":        {"Exit code 3\nboom", "", "Exit code 3\nboom", "boom"},
+		"cut":         {long[:497] + "...", long, long[:497] + "...", "the last line"},
+		"old hub":     {long[len(long)-4096:], "", long, "the last line"},
+		"in a letter": {"\uFFFD" + long[len(long)-4096:], "", "é" + long[len(long)-4096:], "the last line"},
+		"alike":       {long[:497] + "...", long, "..." + long[:400] + "why", "why"},
+		"different":   {"compiling\nboom", "", "exit code 3", "exit code 3"},
+		"no output":   {"", "", "boom", "boom"},
 	} {
 		st, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
 			ID: "f", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make", OutputPreview: tc.output, Error: tc.failed,
@@ -182,7 +183,7 @@ func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 		if name == "different" && !strings.Contains(texts, "compiling") {
 			t.Errorf("the output is gone: %q", tt.Texts())
 		}
-		if (name == "cut" || name == "old hub") && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
+		if (name == "cut" || name == "old hub" || name == "in a letter") && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
 			t.Errorf("all of a long error shows: %d lines", strings.Count(texts, "a line of the build"))
 		}
 	}

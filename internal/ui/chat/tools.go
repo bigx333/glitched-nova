@@ -70,8 +70,8 @@ func outputAndError(out string, item protocol.TurnItem) string {
 		// The hub cuts both in the same way, and the app may have more of it.
 		preview == failed && strings.HasPrefix(out, strings.TrimSuffix(failed, "...")):
 		return out
-	case out == preview && len(item.OutputPreview) >= maxPreview && strings.HasSuffix(failed, preview):
-		return failed // An older hub kept all of the error.
+	case out == preview && len(item.OutputPreview) >= maxPreview && strings.HasSuffix(failed, strings.TrimLeft(preview, "\uFFFD")):
+		return failed // An older hub kept all of the error, and cut the output within a letter too.
 	}
 	return ""
 }
