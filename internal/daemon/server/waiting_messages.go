@@ -343,7 +343,12 @@ func whyNotReached(err error) (reason string, temporary bool) {
 	var provider *sandbox.APIError
 	var refused *protocol.RPCError
 	isRPC := errors.As(err, &refused)
+	var taken *portTakenError
 	switch {
+	case errors.As(err, &taken):
+		return fmt.Sprintf("Another program on this sandbox (%s) uses the port that Nova needs. Stop that program.", taken.program), true
+	case errors.Is(err, errNotStarted):
+		return "Nova stopped on this sandbox and could not be started again. The hub keeps trying.", true
 	case errors.Is(err, sandbox.ErrOtherLogin):
 		return "The sandbox belongs to another login. Sign in with that one in Settings > Machines & sandboxes.", false
 	case errors.Is(err, sandbox.ErrMissingCredentials), errors.Is(err, sandbox.ErrUnauthorized), errors.Is(err, sandbox.ErrBoatOAuthRevoked), errors.Is(err, sandbox.ErrBoatOAuthNotConfigured):

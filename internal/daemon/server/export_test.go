@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -43,6 +44,23 @@ func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx
 
 // FindOldNovadsForTest runs one round of looking for setups that failed.
 func (s *Server) FindOldNovadsForTest(ctx context.Context) { s.findOldNovads(ctx, time.Now()) }
+
+// RestartDeadNovadsForTest runs one round of looking for machines without novad.
+func (s *Server) RestartDeadNovadsForTest(ctx context.Context, now time.Time) {
+	s.restartDeadNovads(ctx, now)
+}
+
+// WaitForAccountsForTest is what a run does before its session starts.
+func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
+	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")
+}
+
+// SetHubAccountsWaitForTest changes how long a sandbox's first run waits.
+func SetHubAccountsWaitForTest(d time.Duration) func() {
+	orig := hubAccountsWait
+	hubAccountsWait = d
+	return func() { hubAccountsWait = orig }
+}
 
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.

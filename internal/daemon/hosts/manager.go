@@ -2382,6 +2382,11 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 	m.mu.Unlock()
 }
 
+// NoteFailure has the apps show why host can't be used. The caller holds its lock.
+func (m *Manager) NoteFailure(ctx context.Context, host protocol.Host, err error) {
+	m.noteFailure(ctx, host, err)
+}
+
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {
 	reason := err.Error()
 	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {

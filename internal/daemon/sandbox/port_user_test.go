@@ -1,0 +1,105 @@
+package sandbox
+
+import (
+	"bufio"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/protocol"
+)
+
+// TestPortHolder isn't a test: it is a process that listens, for TestWhoHasPort.
+func TestPortHolder(t *testing.T) {
+	addr := os.Getenv("NOVA_TEST_HOLD_PORT")
+	if addr == "" {
+		t.Skip("only runs for TestWhoHasPort")
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, _ = os.Stdout.WriteString("at " + ln.Addr().String() + "\n")
+	select {}
+}
+
+func TestWhoHasPort(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("sandboxes run Linux")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := func(port int) (PortUser, error) {
+		shell := &localShellAdapter{home: t.TempDir()}
+		return WhoHasPort(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return shell.Exec(t.Context(), nil, "bx", p)
+		})
+	}
+	for _, tc := range []struct {
+		name, program, addr string
+		deleted             bool
+		want                PortUser
+	}{
+		{"novad", "novad", "127.0.0.1:0", false, PortUser{Novad: true}},
+		{"novad on every address, after an update", "novad", ":0", true, PortUser{Novad: true}},
+		{"another program", "some-server", "127.0.0.1:0", false, PortUser{Program: "some-server"}},
+		{"only on another address", "proxy", "127.0.0.2:0", false, PortUser{Nobody: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exe := filepath.Join(t.TempDir(), tc.program)
+			if err := os.WriteFile(exe, program, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(exe, "-test.run=^TestPortHolder$")
+			cmd.Env = append(os.Environ(), "NOVA_TEST_HOLD_PORT="+tc.addr)
+			out, err := cmd.StdoutPipe()
+			if err == nil {
+				err = cmd.Start()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			line, err := bufio.NewReader(out).ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr, err := net.ResolveTCPAddr("tcp", strings.TrimSpace(strings.TrimPrefix(line, "at ")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.deleted {
+				if err := os.Remove(exe); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := who(addr.Port); err != nil || got != tc.want {
+				t.Errorf("%+v, %v, want %+v", got, err, tc.want)
+			}
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if got, err := who(addr.Port); err != nil || !got.Nobody {
+				t.Errorf("after it ended: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestWhoHasPortWithoutAnAnswer(t *testing.T) {
+	for _, res := range []protocol.SandboxExecResult{{}, {Stdout: "nobody"}, {Stdout: "nova-port:unclear"}, {Stdout: "nova-port:nobody", TimedOut: true}, {ExitCode: 1}} {
+		if got, err := WhoHasPort(1, func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error) { return res, nil }); err == nil || got != (PortUser{}) {
+			t.Errorf("%+v: %+v, %v", res, got, err)
+		}
+	}
+}

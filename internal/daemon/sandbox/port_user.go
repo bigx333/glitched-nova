@@ -1,0 +1,47 @@
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"glitched-nova/internal/protocol"
+)
+
+// PortUser is what listens where novad does in a sandbox.
+type PortUser struct {
+	Nobody, Novad bool
+	Program       string // the name of another program
+}
+
+// WhoHasPort asks a sandbox that runs who listens on port of 127.0.0.1. Boat's
+// own proxy listens on the same port of other addresses. An error says that it
+// isn't clear.
+func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (PortUser, error) {
+	const mark = "nova-port:"
+	hex := fmt.Sprintf("%04X", port)
+	res, err := exec(protocol.SandboxExecParams{
+		TimeoutSeconds: 10,
+		// Column 2 is the local address, 4 the state and 10 the socket.
+		Command: fmt.Sprintf(`cat /proc/net/tcp > /dev/null || exit 1; s=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r _ at _ st _ _ _ _ _ i _; do `+
+			`case "$st $at" in "0A 0100007F:%[1]s"|"0A 00000000:%[1]s"|"0A 00000000000000000000000000000000:%[1]s"|"0A 0000000000000000FFFF00000100007F:%[1]s") echo "$i";; esac; done); `+
+			`if [ -z "$s" ]; then echo %[2]snobody; exit 0; fi; `+
+			`for i in $s; do for d in /proc/[0-9]*; do if ls -l "$d/fd" 2>/dev/null | grep -qF "socket:[$i]"; then `+
+			`case "$(readlink "$d/exe")" in */novad|*"/novad (deleted)") echo %[2]snovad; exit 0;; esac; other=$(cat "$d/comm"); fi; done; done; `+
+			`if [ -n "$other" ]; then echo "%[2]sother $other"; else echo %[2]sunclear; fi`, hex, mark),
+	})
+	if err != nil {
+		return PortUser{}, err
+	}
+	switch out, marked := strings.CutPrefix(strings.TrimSpace(res.Stdout), mark); {
+	case res.TimedOut || res.ExitCode != 0 || !marked:
+		return PortUser{}, fmt.Errorf("no clear answer (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	case out == "nobody":
+		return PortUser{Nobody: true}, nil
+	case out == "novad":
+		return PortUser{Novad: true}, nil
+	case strings.HasPrefix(out, "other "):
+		return PortUser{Program: strings.TrimSpace(strings.TrimPrefix(out, "other "))}, nil
+	}
+	return PortUser{}, errors.New("a process that can't be seen has the port")
+}

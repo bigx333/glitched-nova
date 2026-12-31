@@ -1,0 +1,292 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/accountpool"
+	"glitched-nova/internal/daemon/captaintest"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+const askPort = "/proc/net/tcp"
+
+// deadBox is a machine that runs, whose novad has ended.
+type deadBox struct {
+	*tokenHub
+	now    time.Time
+	starts int32
+}
+
+func newDeadBox(t *testing.T, captain bool) *deadBox {
+	d := &deadBox{tokenHub: newTokenHub(t), now: time.Now()}
+	if captain {
+		if err := d.hub.Store().SaveRemoteCaptain(t.Context(), store.RemoteCaptain{CaptainCard: store.CaptainCard{ID: "cap", Name: "Cap"}, HostID: d.hostID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.die()
+	d.starts = d.box.startCalls.Load()
+	return d
+}
+
+func (d *deadBox) die() {
+	d.box.stop()
+	d.box.answers.Store(askPort, "nova-port:nobody\n")
+}
+
+// passes runs n passes, 30 seconds apart, and returns how often novad was set up.
+func (d *deadBox) passes(n int) int {
+	d.t.Helper()
+	before := d.box.bootstraps()
+	for range n {
+		d.now = d.now.Add(30 * time.Second)
+		d.hub.RestartDeadNovadsForTest(d.t.Context(), d.now)
+	}
+	return d.box.bootstraps() - before
+}
+
+func (d *deadBox) row() protocol.Host {
+	d.t.Helper()
+	h, err := d.cli.HostGet(d.t.Context(), protocol.HostGetParams{ID: d.hostID})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return *h
+}
+
+func TestHubRestartsANovadThatSomebodyWaitsFor(t *testing.T) {
+	d := newDeadBox(t, true)
+	if n := d.passes(2); n != 0 {
+		t.Errorf("set up %d times before the third failed check", n)
+	}
+	if n := d.passes(1); n != 1 {
+		t.Fatalf("set up %d times at the third", n)
+	}
+	if h := d.row(); h.Status != protocol.HostStatusOnline || h.Sandbox.NeedsBootstrap || h.LastError != "" {
+		t.Errorf("after the restart: %s, %+v, %s", h.Status, h.Sandbox, h.LastError)
+	}
+	if d.passes(5) != 0 {
+		t.Error("a novad that answers was set up again")
+	}
+	if got := d.box.startCalls.Load(); got != d.starts {
+		t.Errorf("the machine was woken %d times", got-d.starts)
+	}
+}
+
+func TestHubLeavesADeadNovadToItsNextUse(t *testing.T) {
+	d := newDeadBox(t, false)
+	if d.passes(10) != 0 {
+		t.Error("nobody waits for it, but it was set up")
+	}
+	if meta := d.sandboxMeta(); !meta.NeedsBootstrap {
+		t.Errorf("its next use won't set it up: %+v", meta)
+	}
+	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.bootstraps() != 2 {
+		t.Errorf("its next use: %v, set up %d times", err, d.box.bootstraps())
+	}
+}
+
+func TestRestartsThatFailComeWithPauses(t *testing.T) {
+	d := newDeadBox(t, true)
+	d.box.onLaunch(func(func()) {})
+	d.box.answers.Store(".result", "failed: made up")
+	var at []int
+	for pass := range 200 { // 100 minutes
+		if d.passes(1) > 0 {
+			at = append(at, pass/2)
+		}
+	}
+	want := []int{1, 2, 7, 22, 52, 82} // minutes
+	if len(at) != len(want) {
+		t.Fatalf("set up at minutes %v, want about %v", at, want)
+	}
+	for i := range want {
+		if diff := at[i] - want[i]; diff < -1 || diff > 1 {
+			t.Errorf("set up at minutes %v, want about %v", at, want)
+		}
+	}
+	if h := d.row(); !strings.Contains(h.LastError, "could not be started again") {
+		t.Errorf("the machine's row says %q", h.LastError)
+	}
+	if got := d.box.startCalls.Load(); got != d.starts {
+		t.Errorf("the machine was woken %d times", got-d.starts)
+	}
+
+	// One that works, and ends again soon, has to wait too.
+	d.box.answers.Delete(".result")
+	d.box.onLaunch(nil)
+	if n := d.passes(70); n != 1 {
+		t.Fatalf("set up %d times once it works", n)
+	}
+	d.die()
+	if n := d.passes(3); n != 1 {
+		t.Errorf("it answered for a while, so the pauses start over, but it was set up %d times", n)
+	}
+	d.passes(2)
+	d.die()
+	if n := d.passes(1); n != 0 {
+		t.Error("it ends again and again, but the hub made no pause")
+	}
+}
+
+func TestHubReplacesNothingThatHasThePort(t *testing.T) {
+	for answer, row := range map[string]string{
+		"nova-port:novad\n":         "",
+		"nova-port:unclear\n":       "",
+		"sh: something else":        "",
+		"nova-port:other python3\n": "Another program on this sandbox (python3) uses the port",
+	} {
+		d := newDeadBox(t, true)
+		d.box.answers.Store(askPort, answer)
+		if d.passes(6) != 0 {
+			t.Errorf("%q: it was set up", answer)
+		}
+		if h := d.row(); h.Sandbox.NeedsBootstrap || !strings.Contains(h.LastError, row) {
+			t.Errorf("%q: %+v, the row says %q", answer, h.Sandbox, h.LastError)
+		}
+	}
+}
+
+// Boat puts a machine to sleep by itself, or the user does: between two passes,
+// or while the hub looks.
+func TestHubWakesNoMachineToRestartNovad(t *testing.T) {
+	d := newDeadBox(t, true)
+	d.passes(2)
+	d.box.mu.Lock()
+	d.box.mockSandboxAdapter.mu.Lock()
+	sb := d.box.sandboxes[d.id]
+	sb.State = sandbox.StateStopped
+	d.box.sandboxes[d.id] = sb
+	d.box.mockSandboxAdapter.mu.Unlock()
+	d.box.mu.Unlock()
+	execs := d.box.execCalls.Load()
+	if d.passes(5) != 0 || d.box.startCalls.Load() != d.starts || d.box.execCalls.Load() != execs {
+		t.Error("the hub used a machine that sleeps")
+	}
+
+	d = newDeadBox(t, true)
+	d.sleep()
+	if d.passes(5) != 0 || d.box.startCalls.Load() != d.starts {
+		t.Error("the hub started a machine that the user stopped")
+	}
+}
+
+func TestMessageStartsADeadNovad(t *testing.T) {
+	h := newTokenHub(t)
+	th, err := h.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: h.hostID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.disconnect()
+	h.box.stop()
+	h.box.answers.Store(askPort, "nova-port:nobody\n")
+	before := h.box.bootstraps()
+	if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "are you there"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the message", func() bool {
+		list, err := h.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID})
+		if err != nil {
+			return false
+		}
+		n := 0
+		for _, m := range list.Messages {
+			if m.Role == "user" && strings.Contains(m.Text, "are you there") {
+				n++
+			}
+		}
+		if n > 1 {
+			t.Fatalf("sent %d times", n)
+		}
+		waiting, err := h.hub.Store().WaitingMessages(t.Context(), th.ID)
+		return n == 1 && err == nil && len(waiting) == 0
+	})
+	if got := h.box.bootstraps() - before; got != 1 {
+		t.Errorf("novad was set up %d times", got)
+	}
+}
+
+type claudeAdapter struct {
+	*provider.MockAdapter
+	login bool
+}
+
+func (claudeAdapter) DriverID() string { return "claude" }
+
+func (a claudeAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
+	return protocol.ProviderInfo{ID: "claude", Authenticated: a.login}, nil
+}
+
+// The first run in a sandbox can begin before the hub is there with its accounts.
+func TestFirstRunWaitsForTheHubsAccounts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	claude := claudeAdapter{MockAdapter: provider.NewMockAdapter()}
+	box := startPoolServer(t, ctx, server.Config{SandboxGitHub: captaintest.InSandbox(t)})
+
+	restore := server.SetHubAccountsWaitForTest(50 * time.Millisecond)
+	if err := box.WaitForAccountsForTest(ctx, claude); err == nil || !strings.Contains(err.Error(), "hub hasn't connected") {
+		t.Errorf("no hub: %v", err)
+	}
+	if err := box.WaitForAccountsForTest(ctx, claudeAdapter{MockAdapter: claude.MockAdapter, login: true}); err != nil {
+		t.Errorf("no hub, but a login of its own: %v", err)
+	}
+	restore()
+	if err := box.WaitForAccountsForTest(ctx, provider.NewMockAdapter()); err != nil {
+		t.Errorf("a provider without accounts: %v", err)
+	}
+	if err := startPoolServer(t, ctx, server.Config{}).WaitForAccountsForTest(ctx, claude); err != nil {
+		t.Errorf("not a sandbox: %v", err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err := box.WaitForAccountsForTest(stopped, claude); !errors.Is(err, context.Canceled) {
+		t.Errorf("a run that was stopped: %v", err)
+	}
+
+	started := make(chan error, 1)
+	go func() { started <- box.WaitForAccountsForTest(ctx, claude) }()
+	hubDir := t.TempDir()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
+	hub := startPoolServer(t, ctx, server.Config{
+		DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, box)),
+		NovadBinaryPath: stubNovadBinary(t), AccountPool: accountpool.ServiceOptions{},
+	})
+	seedMockBoatOAuth(t, secrets, "boat_first_run")
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	select {
+	case err := <-started:
+		t.Fatalf("it didn't wait: %v", err)
+	default:
+	}
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Errorf("once the hub is there: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("it still waits")
+	}
+	// Later, the pool itself keeps requests until the hub is back.
+	if _, err := cli.HostDisconnect(ctx, created.Host.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the hub to go", func() bool { return !box.AccountPool().RelayAttached() })
+	if err := box.WaitForAccountsForTest(ctx, claude); err != nil {
+		t.Errorf("after the hub was there: %v", err)
+	}
+}

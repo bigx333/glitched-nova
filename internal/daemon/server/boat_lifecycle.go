@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -310,6 +311,17 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) erro
 	// Connect serializes concurrent wake requests and verifies novad identity
 	// and readiness before any permission check or message is forwarded.
 	connected, err := s.hosts.Connect(ctx, hostID)
+	if reason, _ := whyNotReached(err); err != nil && ctx.Err() == nil && reason == notReached && !s.cfg.SkipSandboxBootstrap {
+		// The machine may run without its novad. Nothing was sent yet.
+		dead, derr := s.ifNovadIsDead(ctx, h, false)
+		if !dead {
+			return cmp.Or(derr, err)
+		}
+		if !wake {
+			return errMachineAsleep
+		}
+		connected, err = s.hosts.Connect(ctx, hostID)
+	}
 	if err != nil {
 		return err
 	}

@@ -378,6 +378,9 @@ func (s *Service) RelayAttached() bool {
 	return conn != nil && !closed
 }
 
+// RelaySeen reports whether a pool owner has connected since the start.
+func (s *Service) RelaySeen() bool { return s.relay.used() }
+
 // WaitRelay blocks until a relay is attached or ctx ends.
 func (s *Service) WaitRelay(ctx context.Context) error {
 	for {
