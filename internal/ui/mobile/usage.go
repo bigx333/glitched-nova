@@ -26,7 +26,7 @@ const usageRingSize, usageRingGap, usageBtnPad float32 = 28, 2, 4
 // usageReported reports whether an account says how much of its limits is used.
 func usageReported(st *state.AppState) bool {
 	_ = st.Track(state.DomainData, state.DomainConnection)
-	return len(usage.Reporting(st)) > 0
+	return slices.ContainsFunc(usage.Reporting(st), func(rl protocol.ProviderRateLimits) bool { return len(rl.Windows) > 0 })
 }
 
 // renderUsageButton shows the desktop sidebar's usage rings, one per account,

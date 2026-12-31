@@ -60,3 +60,18 @@ func (s *Shell) openFromList(st *state.AppState, id string) {
 	}
 	s.followPlace(st)
 }
+
+// markOnScreen marks the row of the chat that is beside the list.
+func (s *Shell) markOnScreen(st *state.AppState, row ui.Element, id string) {
+	onScreen := func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.listBeside() && s.currentChatThreadID(st) == id
+	}
+	row.AccessSelected(onScreen).Style(style.Dynamic(func() style.Attr {
+		if onScreen() {
+			return style.Background(theme.Current().Active)
+		}
+		return style.Of()
+	}))
+}

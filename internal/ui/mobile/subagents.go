@@ -113,6 +113,7 @@ func renderSubagentRow(st *state.AppState, s *Shell, sub protocol.Thread, depth 
 			mygo.Haptics.Selection()
 			s.openFromList(st, sub.ID)
 		})
+	s.markOnScreen(st, row, sub.ID)
 	PressFill(row, p).Children(func() {
 		StatusGlyph(status)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {

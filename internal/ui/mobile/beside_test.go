@@ -3,6 +3,7 @@ package mobile
 import (
 	"image/png"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +130,11 @@ func TestPhoneShowsUsageOnTheInbox(t *testing.T) {
 	if _, ok := tt.Find("Usage limits"); ok {
 		t.Error("the usage button shows without an account that reports limits")
 	}
+	st.SetRateLimits([]protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", Unavailable: "Nothing was used yet"}})
+	tt.Frame()
+	if _, ok := tt.Find("Usage limits"); ok {
+		t.Error("the usage button shows for an account that has no limits to show")
+	}
 	st.SetRateLimits([]protocol.ProviderRateLimits{usageOf("claude", "local", 42, 54), usageOf("codex", "local", 12, 30)})
 	for _, w := range []float32{390, 320} {
 		tt.Resize(w, 640)
@@ -150,4 +156,36 @@ func TestPhoneShowsUsageOnTheInbox(t *testing.T) {
 	}
 	tapUsage(t, tt)
 	wantUsage(t, tt, "on the Inbox", "Claude Code usage", "42%")
+}
+
+// A subagent's row in the list does what a thread's row does.
+func TestSubagentInTheListBesideAChat(t *testing.T) {
+	st, sh, tt := besideTablet(t, 1024, 768)
+	st.UpsertThread(protocol.Thread{ID: "sub", Title: "Look it up", ParentThreadID: "n1", Kind: protocol.ThreadKindSubagent, ProjectID: "proj-1", Status: protocol.ThreadStatusIdle})
+	messagesLoaded(st, sh, "sub")
+	perHub(sh, newGroupsUI).subagents["n1"] = true
+	st.Touch(state.DomainThreads)
+	sh.openThread(st, "n1")
+	advanceFrames(tt, 300*time.Millisecond)
+	row := func() (ui.AccessInfo, bool) {
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleButton && strings.HasPrefix(a.Name, "Look it up, ") {
+				return a, true
+			}
+		}
+		return ui.AccessInfo{}, false
+	}
+	a, ok := row()
+	if !ok || a.Selected {
+		t.Fatalf("the row is there %v, selected %v; texts=%q", ok, a.Selected, tt.Texts())
+	}
+	tapRect(tt, a.Bounds)
+	advanceFrames(tt, 300*time.Millisecond)
+	if a, _ := row(); sh.ActiveThreadID != "sub" || !a.Selected {
+		t.Errorf("chat %q, its row selected %v", sh.ActiveThreadID, a.Selected)
+	}
+	back(tt)
+	if sh.ActiveThreadID != "" {
+		t.Errorf("back led to chat %q", sh.ActiveThreadID)
+	}
 }
