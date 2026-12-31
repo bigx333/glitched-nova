@@ -85,7 +85,7 @@ func storedAndInMemory(t *testing.T, test func(t *testing.T, mgr *hosts.Manager,
 			cfg := book.config()
 			var err error
 			if stored {
-				if cfg.Store, err = store.Open(t.Context(), store.Options{DataDir: t.TempDir()}); err != nil {
+				if cfg.Store, err = store.Open(t.Context(), store.Options{DataDir: hosts.DataDirForTest(t)}); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = cfg.Store.Close() })
@@ -183,7 +183,7 @@ func TestUpdateHostChangesAllOrNothing(t *testing.T) {
 // even if it is the same. It is used if the file can't be read.
 func TestUndoLeavesALaterTokenInMemory(t *testing.T) {
 	novad := startTestDaemon(t, "box")
-	db, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(t.Context(), store.Options{DataDir: hosts.DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestWakeOfAHostThatIsGoneOrOffDoesNotConnect(t *testing.T) {
 	for _, off := range []bool{true, false} {
 		t.Run(map[bool]string{true: "off", false: "removed"}[off], func(t *testing.T) {
 			novad := startTestDaemon(t, "box")
-			db, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
+			db, err := store.Open(t.Context(), store.Options{DataDir: hosts.DataDirForTest(t)})
 			if err != nil {
 				t.Fatal(err)
 			}

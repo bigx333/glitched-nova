@@ -80,7 +80,7 @@ func BenchmarkSwap(b *testing.B) {
 // Of copies that are recorded at the same time, the connection knows all.
 func TestCopiesRecordedAtOnce(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(ctx, store.Options{DataDir: DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
