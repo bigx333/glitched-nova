@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -166,6 +167,32 @@ func TestPhoneTakesAFastFirstAnswer(t *testing.T) {
 	tapByLabel(t, tt, "Do It")
 	if confirmed != 1 {
 		t.Fatalf("confirmed %d times", confirmed)
+	}
+}
+
+func TestOpenPhoneConfirmationFollowsAppearance(t *testing.T) {
+	open := func(dark bool) *ui.Tester {
+		tt, st, _, _ := deletingPhone(t, 390, 844)
+		tt.SetDark(dark)
+		st.Confirm("Remove file?", "This cannot be undone.", "Remove", func() {})
+		advanceFrames(tt, time.Second)
+		return tt
+	}
+	for _, dark := range []bool{true, false} {
+		tt, fresh := open(!dark), open(dark)
+		tt.SetDark(dark)
+		tt.Advance(time.Second) // Let the button colors finish fading.
+		got, want := tt.Image(), fresh.Image()
+		for _, text := range []string{"Remove file?", "This cannot be undone.", "Remove", "Cancel"} {
+			r, ok := tt.Find(text)
+			ref, found := fresh.Find(text)
+			if !ok || !found {
+				t.Fatalf("missing %q in the open sheet", text)
+			}
+			if !maps.Equal(colorsIn(got, r), colorsIn(want, ref)) {
+				t.Errorf("dark=%t: %q differs from a sheet opened in this appearance", dark, text)
+			}
+		}
 	}
 }
 

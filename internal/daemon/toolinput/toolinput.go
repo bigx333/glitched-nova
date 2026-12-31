@@ -108,6 +108,23 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	return input, summary
 }
 
+// ImportSummary finishes a preview after Filter. Imported custom calls can
+// supply plain text or a whole array instead of an adapter's short summary.
+func ImportSummary(input, summary string) string {
+	if input == "" {
+		return cut(summary, maxSummary)
+	}
+	if strings.HasPrefix(strings.TrimSpace(input), "[") {
+		// Use the filtered arguments, not the original array in summary.
+		v, ok := parse(input)
+		if !ok {
+			return ""
+		}
+		return fit(v, maxSummary)
+	}
+	return summary
+}
+
 // Typing reports whether nothing of a tool's arguments may be kept.
 func Typing(toolName string) bool { return typing.MatchString(bareName(toolName)) }
 

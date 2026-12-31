@@ -878,6 +878,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 		Bootstrap:   bootstrap,
 		HTTPClient:  m.httpClient,
 		TokenHeader: tokenHeader,
+		Unreached:   explainHubError,
 		OnStateChange: func(cs client.State) {
 			if connCtx.Err() != nil || m.state == nil {
 				return

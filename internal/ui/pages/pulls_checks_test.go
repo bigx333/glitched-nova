@@ -11,7 +11,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// Without a thread of its own, the pull request's failed checks go to a new one.
+// DIFF-05. Without a thread of its own, the pull request's failed checks go to a new one.
 func TestFailedChecksStartAThread(t *testing.T) {
 	bk := newRecordingBackend()
 	bk.prChecks = []protocol.PullCheck{{Name: "lint", Status: "completed", Conclusion: "failure"}}
@@ -23,7 +23,7 @@ func TestFailedChecksStartAThread(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("1 check failed") {
+	if !tt.HasText("1 check failed") || !tt.HasExactText("lint") || !tt.HasExactText("failure") {
 		t.Fatalf("texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Fix Failed Checks"); err != nil {
