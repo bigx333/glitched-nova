@@ -176,7 +176,7 @@ type Engine struct {
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
 	unstoredMu      sync.Mutex
-	unstored        map[string][]*protocol.Message // By run ID: texts that are only here, see storeText.
+	unstored        map[string][]protocol.Message // By run ID: texts that are only here, see storeText.
 	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]

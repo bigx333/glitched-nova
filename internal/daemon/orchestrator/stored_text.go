@@ -21,20 +21,20 @@ func (e *Engine) storeText(ctx context.Context, runID string, msg protocol.Messa
 		e.beforeTextWrite()
 	}
 	if msg.ID != "" {
-		e.keepUnstored(runID, &msg)
+		e.keepUnstored(runID, msg)
 	}
 	return e.withUnstored(runID, func(texts []protocol.Message) error { return e.store.StoreTexts(ctx, texts) })
 }
 
 // keepUnstored keeps msg in place of its text from before.
-func (e *Engine) keepUnstored(runID string, msg *protocol.Message) {
+func (e *Engine) keepUnstored(runID string, msg protocol.Message) {
 	e.unstoredMu.Lock()
 	defer e.unstoredMu.Unlock()
 	if e.unstored == nil {
-		e.unstored = make(map[string][]*protocol.Message)
+		e.unstored = make(map[string][]protocol.Message)
 	}
 	kept := e.unstored[runID]
-	if i := slices.IndexFunc(kept, func(m *protocol.Message) bool { return m.ID == msg.ID }); i < 0 {
+	if i := slices.IndexFunc(kept, func(m protocol.Message) bool { return m.ID == msg.ID }); i < 0 {
 		e.unstored[runID] = append(kept, msg)
 	} else if msg.Status != "streaming" || kept[i].Status == "streaming" {
 		kept[i] = msg
@@ -52,24 +52,16 @@ func (e *Engine) updateRunStatus(ctx context.Context, runID string, status proto
 	})
 }
 
-// withUnstored forgets the unstored texts of a run once save has stored them.
+// withUnstored forgets the unstored texts of a run once save has stored them. It
+// has the lock until then, so that no older text is written after a newer one. The
+// database takes one write at a time anyway.
 func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) error) error {
 	e.unstoredMu.Lock()
-	kept := slices.Clone(e.unstored[runID])
-	e.unstoredMu.Unlock()
-	var texts []protocol.Message
-	for _, m := range kept {
-		texts = append(texts, *m)
-	}
-	if err := save(texts); err != nil || len(kept) == 0 {
+	defer e.unstoredMu.Unlock()
+	if err := save(e.unstored[runID]); err != nil {
 		return err
 	}
-	e.unstoredMu.Lock()
-	defer e.unstoredMu.Unlock()
-	left := slices.DeleteFunc(e.unstored[runID], func(m *protocol.Message) bool { return slices.Contains(kept, m) })
-	if e.unstored[runID] = left; len(left) == 0 {
-		delete(e.unstored, runID)
-	}
+	delete(e.unstored, runID)
 	return nil
 }
 
