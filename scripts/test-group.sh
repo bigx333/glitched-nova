@@ -68,7 +68,8 @@ for arg in "$@"; do
   fi
   merged="$(git commit-tree "${out}" -p "${merged}" -p "${want}" -m "Test #${pr} in ${branch}")"
   echo "#${pr}    ${want}"
-  if [[ "$(gh pr view "${pr}" -R "${repo}" --json labels -q 'any(.labels[]; .name == "test on mac")')" == true ]]; then
+  label="$(gh pr view "${pr}" -R "${repo}" --json labels -q 'any(.labels[]; .name == "test on mac")')"
+  if [[ "${label}" == true ]]; then
     mac+="#${pr} has the label \"test on mac\""$'\n'
   fi
 done
