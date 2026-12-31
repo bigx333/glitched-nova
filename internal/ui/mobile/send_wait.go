@@ -23,6 +23,7 @@ type sendWait struct {
 	text     string // the draft as it was sent
 	delivery string // "steer", "queue", or "" for what the setting says then
 	asks     bool   // the hub about its chat
+	askedSeq uint64 // ThreadsSeq as it asked last, plus 1
 }
 
 // waits reports whether the draft that shows was sent already.
@@ -93,12 +94,14 @@ func (s *Shell) sendWaited(st *state.AppState) {
 }
 
 // askForChat asks the hub for a chat that its lists leave out, or haven't
-// brought yet. The watch of the state sends the message then, or asks again.
+// brought yet. The watch of the state sends the message then. After an
+// error it asks again once the hub sends its lists again, as it does when the
+// connection is back.
 func (s *Shell) askForChat(st *state.AppState, chat string, w *sendWait) {
-	if w.asks || st.Connection != state.ConnConnected {
+	if w.asks || w.askedSeq == st.ThreadsSeq+1 || st.Connection != state.ConnConnected {
 		return
 	}
-	w.asks = true
+	w.asks, w.askedSeq = true, st.ThreadsSeq+1
 	hub, at := st.PinHub(), st.HubEpoch()
 	var th protocol.Thread
 	st.RunBackend(0, func(ctx context.Context) (err error) {

@@ -184,9 +184,11 @@ type chatHub struct {
 	*uploadBackend
 	chat protocol.Thread
 	err  error
+	asks int
 }
 
 func (h *chatHub) GetThread(context.Context, string) (protocol.Thread, error) {
+	h.asks++
 	return h.chat, h.err
 }
 
@@ -206,13 +208,22 @@ func TestPhoneMessageThatWaitsAsksForItsChat(t *testing.T) {
 		st.Connection, hub.err = state.ConnConnected, errors.New("connection lost")
 		sh.uploadNext(st)
 		tt.Frame()
+		asked := hub.asks
+		for range 3 { // As the end of a call does, too.
+			st.Touch(state.DomainData)
+			tt.Frame()
+		}
+		if asked != 1 || hub.asks != 1 {
+			t.Errorf("%s: it asked %d times, and then %d", name, asked, hub.asks)
+		}
 		if len(be.uploads) != 1 || len(be.sent) != 0 || len(sh.sendWaits) != 1 {
 			t.Fatalf("%s: once the connection was lost: uploaded %d, sent %+v, waits %v", name, len(be.uploads), be.sent, sh.sendWaits)
 		}
 		if hub.err = (&protocol.RPCError{Code: protocol.ErrCodeNotFound}); listed {
 			hub.chat, hub.err = chat, nil
 		}
-		st.Touch(state.DomainConnection)
+		st.ShowThreads(nil) // The connection is back.
+		st.Touch(state.DomainThreads)
 		tt.Frame()
 		if sent := len(be.sent) == 1 && len(be.sent[0].AttachmentIDs) == 1; sent != listed || len(sh.sendWaits) != 0 {
 			t.Errorf("%s: sent %+v, waits %v", name, be.sent, sh.sendWaits)
