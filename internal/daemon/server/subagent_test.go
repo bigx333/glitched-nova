@@ -6,12 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -108,51 +110,61 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 	}
 }
 
+// subagentsOnTwo has a parent on hub with subagents that work until they are stopped,
+// by turns on hub and on peer.
+func subagentsOnTwo(t *testing.T, n int) (hub, peer *server.Server, cli, remote *client.Client, parent string, ids []string) {
+	t.Helper()
+	ctx := t.Context()
+	hub = startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
+	peer = startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
+	cli = newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	remote = newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
+	pair, err := remote.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := cli.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, Address: peer.URL(), PairCode: pair.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		hostID := []string{"", host.ID}[i%2]
+		d, err := cli.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: th.ID, Title: "Child", Prompt: "wait", HostID: hostID, ModelID: "mock-sonnet", ProviderID: provider.MockDriverID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: th.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, d.Thread.ID)
+	}
+	return hub, peer, cli, remote, th.ID, ids
+}
+
 // A stop that fails partway says which threads it stopped, also when it is
 // another machine that fails.
 func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	hub := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
-	peer := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
-	client := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	remote := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
-	pair, err := remote.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer", TTLSeconds: 300})
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := client.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, Address: peer.URL(), PairCode: pair.Code})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.HostConnect(ctx, host.ID); err != nil {
-		t.Fatal(err)
-	}
-	parent, err := client.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, hostID := range []string{"", host.ID, "", host.ID} {
-		d, err := client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Child", Prompt: "wait", HostID: hostID, ModelID: "mock-sonnet", ProviderID: provider.MockDriverID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := client.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, d.Thread.ID)
-	}
+	hub, peer, cli, _, parent, ids := subagentsOnTwo(t, 4)
 	stop := func(refs ...string) *protocol.RPCError {
 		t.Helper()
-		_, err := client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, Refs: refs})
+		_, err := cli.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent, Refs: refs})
 		var refused *protocol.RPCError
 		if !errors.As(err, &refused) {
 			t.Fatalf("got %v, want a refusal", err)
 		}
 		return refused
 	}
-	if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
+	// Without its run ending first: the hub would note that if it looked in between.
+	if err := peer.Store().DeleteThread(ctx, ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	gone := stop(ids[0], ids[1])
@@ -170,6 +182,28 @@ func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 	}
 	if err := stop(ids[2], ids[3]); !strings.Contains(err.Message, "disk full") || !strings.HasSuffix(err.Message, " (already stopped: "+ids[2]+", "+ids[3]+")") {
 		t.Fatalf("got %v, want the stopped %s and %s", err, ids[2], ids[3])
+	}
+}
+
+// One that the hub knows to have ended isn't stopped again, and the answer doesn't
+// say that it was, also if it is gone from its machine by then.
+func TestSubagentStopLeavesOutWhatHasEnded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub, _, cli, remote, parent, ids := subagentsOnTwo(t, 2)
+	if _, err := remote.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: ids[1]}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 8*time.Second, func() bool {
+		th, err := hub.Store().GetThread(ctx, ids[1])
+		return err == nil && th.Subagent.Status == protocol.SubagentStatusIdle
+	}, "the hub doesn't hear that it ended")
+	if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	res, err := cli.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent, Refs: ids})
+	if err != nil || res.Count != 1 || !slices.Equal(res.Stopped, ids[:1]) {
+		t.Errorf("got %+v, %v, want only %s", res, err, ids[0])
 	}
 }
 
