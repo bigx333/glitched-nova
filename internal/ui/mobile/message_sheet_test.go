@@ -501,12 +501,16 @@ func TestReplyBeingWrittenOffersNoCopy(t *testing.T) {
 		}
 		st.TouchThreadMessages("th-1")
 		advanceFrames(tt, time.Second)
-		holdByLabel(t, tt, "Harbor lights")
 	}
-	if write("streaming"); sh.anySheetOpen() {
+	write("streaming")
+	if holdByLabel(t, tt, "Harbor lights"); sh.anySheetOpen() {
 		t.Fatalf("offers %q", tt.Texts())
 	}
-	if write("complete"); !sh.message.open.Peek() || !tt.HasText("Copy") {
+	write("complete")
+	if holdByLabel(t, tt, "Harbor lights"); !sh.message.open.Peek() || !tt.HasText("Copy") {
 		t.Fatalf("the written reply offers %q", tt.Texts())
+	}
+	if write("streaming"); sh.anySheetOpen() {
+		t.Fatalf("still offers %q as the agent writes on", tt.Texts())
 	}
 }

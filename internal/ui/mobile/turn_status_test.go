@@ -194,10 +194,14 @@ func TestLongThoughtOffersAllOfIt(t *testing.T) {
 				if !tc.more {
 					return
 				}
-				if err := tt.Click(chat.ShowAll); err != nil {
+				if err := tt.Focus(chat.ShowAll); err != nil {
 					t.Fatal(err)
 				}
+				tt.Key(0, ui.KeyEnter)
 				advanceFrames(tt, time.Second)
+				if !tt.Focused("Thinking") {
+					t.Error("the keyboard loses its place")
+				}
 				saysNow(t, tt, "open", false, chat.ShowAll)
 				if strings.Contains(tc.thought, rest) {
 					saysNow(t, tt, "open", true, rest)

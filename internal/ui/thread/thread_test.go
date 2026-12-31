@@ -4898,7 +4898,7 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 			RunID:     runID,
 			Role:      protocol.RoleAssistant,
 			Status:    "streaming",
-			Reasoning: reasoningHead + "\n" + reasoningBody,
+			Reasoning: reasoningHead + "\none\ntwo\nthree\nfour\n" + reasoningBody,
 			Text:      "Standing by with audit results.",
 			CreatedAt: now.Add(time.Second),
 			UpdatedAt: now.Add(time.Second),

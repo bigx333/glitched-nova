@@ -145,6 +145,16 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 					})
 				})
 			default:
+				ui.Watch(func() bool {
+					st.Track(state.DomainThreads)
+					st.TrackThreadMessages(pg.thread)
+					m, ok := findMessageByKey(st, pg.thread, pg.key)
+					return ok && len(phoneActions(st, pg.thread, m)) == 0
+				}, func(none, _ bool) {
+					if none { // The agent writes on in it.
+						sh.open.Set(false)
+					}
+				})
 				messageHeader("Message", nil)
 				messageBody(func() {
 					offered := false

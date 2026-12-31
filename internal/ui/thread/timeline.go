@@ -2155,7 +2155,10 @@ func renderThought(ts *chatViewState, key string, text func() string, pFn func()
 						mygostyle.Cursor(mygostyle.CursorPointer),
 					)
 					ui.Show(chat.HidesMore(text, shown), func() {
-						ghostAction(key+"-all", chat.ShowAll, chat.ShowAll, "", nil, flip).Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 0, -theme.Space8))
+						ghostAction(key+"-all", chat.ShowAll, chat.ShowAll, "", nil, func() {
+							flip()
+							hdr.Focus(ui.FocusOptions{PreventScroll: true}) // This button goes.
+						}).Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 0, -theme.Space8))
 					})
 				})
 			})

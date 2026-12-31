@@ -696,7 +696,7 @@ func renderThought(s *Shell, key string, text func() string, of, in string) {
 		_ = s.track()
 		return s.ExpandedItems[key]
 	}
-	renderDisclosure(s, mygostyle.Start, key, "Thinking", func() {
+	header := renderDisclosure(s, mygostyle.Start, key, "Thinking", func() {
 		s.find.Mark(LabelBind(Body, text, mygostyle.Color{}), of, in)
 	})
 	ui.Show(func() bool { return !isOpen() }, func() {
@@ -710,19 +710,23 @@ func renderThought(s *Shell, key string, text func() string, of, in string) {
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.MaxLines(chat.ThoughtLines)).
 			OnClick(open)
 		ui.Show(chat.HidesMore(text, shown), func() {
-			Button("m-all-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: chat.ShowAll}).OnClick(open).
+			Button("m-all-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: chat.ShowAll}).
+				OnClick(func() {
+					open()
+					header.Focus(ui.FocusOptions{PreventScroll: true}) // This button goes.
+				}).
 				Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 0, -12)) // its text in line with the thought
 		})
 	})
 }
 
-// renderDisclosure is a quiet line that a tap opens to body.
-func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, body func()) {
+// renderDisclosure is a quiet line that a tap opens to body. It returns the line.
+func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, body func()) ui.Element {
 	isOpen := func() bool {
 		_ = s.track()
 		return s.ExpandedItems[key]
 	}
-	ui.ButtonBase().Key("m-open-"+key).
+	line := ui.ButtonBase().Key("m-open-"+key).
 		Style(mygostyle.AlignSelf(align), mygostyle.MinHeight(HitMin), mygostyle.MinWidth(HitMin), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).
 		Label(title).
 		Expanded(isOpen).
@@ -749,6 +753,7 @@ func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, bo
 			mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 		).Children(body)
 	})
+	return line
 }
 
 func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
