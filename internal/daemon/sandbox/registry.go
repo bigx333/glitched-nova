@@ -27,6 +27,9 @@ type Registry struct {
 	// Logins keeps which login each sandbox was made with. Nil skips the check.
 	Logins LoginRecords
 
+	// GetPreferences supplies the hub's choices for new sandboxes, if any.
+	GetPreferences func(context.Context) (protocol.AppPreferences, error)
+
 	// AllowBaseEnvInTests opts in to opportunistic base image / snapshot
 	// preparation in Registry.Create during `go test` runs.
 	AllowBaseEnvInTests bool
@@ -364,6 +367,15 @@ func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreatePara
 		return protocol.SandboxInstance{}, err
 	}
 	params = r.prepareBaseEnv(ctx, a, creds, params)
+	// The hub's size is for the user's sandbox. Boat may have needed a
+	// temporary machine of its own to build the base snapshot first.
+	if strings.TrimSpace(params.Size) == "" && r.GetPreferences != nil {
+		prefs, err := r.GetPreferences(ctx)
+		if err != nil {
+			return protocol.SandboxInstance{}, err
+		}
+		params.Size = prefs.PreferredSandboxSize(a.Info())
+	}
 	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
 		return a.Create(ctx, creds, params)
 	})
