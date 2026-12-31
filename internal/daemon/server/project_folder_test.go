@@ -247,14 +247,19 @@ func TestProjectFolderBehindALink(t *testing.T) {
 func TestProjectFolderWasALink(t *testing.T) {
 	t.Parallel()
 	f := newFolderFixture(t)
-	link := f.at("link")
-	if err := os.Symlink(f.old, link); err != nil {
+	// It leads to a folder above the project's, by a name that is relative.
+	f.mkdir("src")
+	inSrc := f.move("old", "src/repo")
+	f.old = inSrc
+	if err := os.Symlink("src", f.at("alias")); err != nil {
 		t.Fatal(err)
 	}
+	link := f.at("alias/repo")
 	sqlOn(t, f.srv.Store(), `UPDATE projects SET root_path = ? WHERE id = ?`, link, f.project.ID)
 	worktree, checkout := f.thread("In a worktree", "worktree"), f.thread("In the checkout", "checkout")
 	sqlOn(t, f.srv.Store(), `UPDATE threads SET worktree_path = ? WHERE id = ?`, f.old, checkout.ID)
-	to := f.move("old", "new")
+	f.move("src", "moved")
+	to := f.at("moved/repo")
 	if _, err := f.set(to); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +278,11 @@ func TestProjectFolderAndThreadsOfOtherProjects(t *testing.T) {
 		return must[*protocol.Thread](t, title)(f.user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{
 			ProjectID: project, Title: title, WorktreeMode: "existing_worktree", WorktreePath: path, ProviderID: "mock", ModelID: "mock-sonnet"}))
 	}
-	guest := in(other.ID, "Guest", f.thread("In a worktree", "worktree").WorktreePath)
+	alias := f.at("alias")
+	if err := os.Symlink(f.thread("In a worktree", "worktree").WorktreePath, alias); err != nil {
+		t.Fatal(err)
+	}
+	guest := in(other.ID, "Guest", alias)
 	sitting := in(other.ID, "Sitting", f.old)
 	away := in(f.project.ID, "Away", other.RootPath)
 	f.agent.hold = make(chan struct{})

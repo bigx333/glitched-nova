@@ -21,8 +21,30 @@ func SameFolder(a, b string) bool {
 }
 
 // RealPathOfGone is a path without links, as Git names it, also of a folder that
-// isn't there any more.
-func RealPathOfGone(path string) string { return canonicalPathOfGone(path) }
+// isn't there any more, or that a link leads to which leads nowhere now.
+func RealPathOfGone(path string) string {
+	path = filepath.Clean(path)
+	for range 40 { // links in links, as many as the system follows
+		real, next := canonicalPathOfGone(path), ""
+		for at := real; at != filepath.Dir(at); at = filepath.Dir(at) {
+			to, err := os.Readlink(at)
+			if err != nil {
+				continue
+			}
+			below, err := filepath.Rel(at, real)
+			if err != nil {
+				return real
+			}
+			next = filepath.Join(resolveRelative(filepath.Dir(at), to), below)
+			break
+		}
+		if next == "" {
+			return real
+		}
+		path = next
+	}
+	return path
+}
 
 // FollowRepo links a worktree that Nova made to the repository with commonGitDir
 // again, after that moved there. The worktree was at the path was and is at the
@@ -55,12 +77,12 @@ func follow(commonGitDir, was, is string) (bool, error) {
 			return false, nil // the entry of another worktree of the same name
 		}
 		if filepath.Clean(back) != at {
-			if err := replaceFile(filepath.Join(here, "gitdir"), at+"\n"); err != nil {
+			if err := replaceFile(filepath.Join(here, "gitdir"), at+"\n", 0o644); err != nil {
 				return false, err
 			}
 		}
 		if own != here {
-			if err := replaceFile(at, "gitdir: "+here+"\n"); err != nil {
+			if err := replaceFile(at, "gitdir: "+here+"\n", 0o644); err != nil {
 				return false, err
 			}
 		}
@@ -101,7 +123,7 @@ func CutOffWorktrees(commonGitDir string) (n int) {
 }
 
 // replaceFile leaves either the old text or the new one, whenever it is cut off.
-func replaceFile(path, text string) error {
+func replaceFile(path, text string, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".nova-link-*")
 	if err != nil {
 		return err
@@ -109,7 +131,7 @@ func replaceFile(path, text string) error {
 	defer os.Remove(tmp.Name())
 	_, err = tmp.WriteString(text)
 	if err == nil {
-		err = tmp.Chmod(0o644)
+		err = tmp.Chmod(mode)
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr

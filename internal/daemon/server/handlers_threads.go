@@ -119,6 +119,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			s.rememberRemoteProject(remote.ID, hostID)
 			return remote, nil
 		}
+		defer s.engine.UseFolders()()
 		if strings.TrimSpace(p.RootPath) != "" {
 			homePath, _ := os.UserHomeDir()
 			p.RootPath = expandHomePath(p.RootPath, homePath)
@@ -248,6 +249,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			remote.HostID = hostID
 			return remote, nil
 		}
+		defer s.engine.UseFolders()()
 		proj, err := s.store.RestoreProject(ctx, p.ID)
 		if err != nil {
 			return nil, err

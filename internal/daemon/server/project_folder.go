@@ -81,8 +81,9 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 			if t.ActiveRunID == "" && !s.engine.Working(t.ID) {
 				return true
 			}
-			_, in := inFolder.find(t.WorktreePath)
-			return !in && !slices.ContainsFunc(all, func(wt protocol.Worktree) bool { return pathIn(t.WorktreePath, wt.Path) })
+			at := git.RealPathOfGone(t.WorktreePath)
+			_, in := inFolder.find(at)
+			return !in && !slices.ContainsFunc(all, func(wt protocol.Worktree) bool { return pathIn(at, wt.Path) })
 		})
 		if len(threads) > 0 {
 			return folderRefused("The folder can't be changed while an agent works in the project. Stop or wait for %s.", threadNames(threads))
@@ -240,22 +241,8 @@ type folderMove struct {
 
 func newMove(from, to string, same bool) folderMove {
 	m := folderMove{from: []string{filepath.Clean(from)}, to: to, same: same}
-	// It can be a link to the folder that moved, and lead nowhere now.
-	for at := m.from[0]; len(m.from) < 10; {
-		if real := git.RealPathOfGone(at); !slices.Contains(m.from, real) {
-			m.from = append(m.from, real)
-		}
-		next, err := os.Readlink(at)
-		if err != nil {
-			break
-		}
-		if !filepath.IsAbs(next) {
-			next = filepath.Join(filepath.Dir(at), next)
-		}
-		if at = filepath.Clean(next); slices.Contains(m.from, at) {
-			break
-		}
-		m.from = append(m.from, at)
+	if real := git.RealPathOfGone(from); real != m.from[0] {
+		m.from = append(m.from, real)
 	}
 	return m
 }
