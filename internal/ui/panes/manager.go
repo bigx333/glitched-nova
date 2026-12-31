@@ -671,7 +671,7 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 	case err != nil:
 		msg.Waiting, msg.Reason = false, err.Error()
 		st.SaveUnsentMessage(threadID, msg) // for as long as the app is open
-		st.PushToast(state.ToastError, "Not sent", err.Error()+".\nIt waits above the thread's message box.")
+		st.PushToast(state.ToastError, "Not sent", err.Error()+".\nIt is above the thread's message box until you close the app.")
 		if failed != nil {
 			failed()
 		}

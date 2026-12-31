@@ -29,6 +29,7 @@ type UnsentMessage struct {
 	Waiting  bool      `json:",omitempty"` // it goes out by itself, after those before it
 	NoAnswer bool      `json:",omitempty"` // but not on this connection, which gave no answer
 	Sending  bool      `json:",omitempty"` // a call has it now
+	Passed   bool      `json:",omitempty"` // the hub took a newer one meanwhile, so the user says if it still goes
 	At       time.Time `json:",omitzero"`  // when the user last sent it
 	Reason   string    `json:",omitempty"` // why it doesn't go out by itself
 
@@ -88,7 +89,7 @@ func (s *AppState) LoadUnsent(kept map[string][]UnsentMessage, save func(map[str
 	for _, msgs := range kept {
 		for i := range msgs {
 			if msgs[i].Sending { // The app was closed before the answer.
-				msgs[i].Sending, msgs[i].Waiting, msgs[i].MayHaveArrived = false, true, true
+				msgs[i].Sending, msgs[i].Waiting, msgs[i].MayHaveArrived = false, !msgs[i].Passed, true
 			}
 			msgs[i].NoAnswer = false
 		}
@@ -173,34 +174,38 @@ func (s *AppState) GoesOut(msg UnsentMessage) bool {
 // RecordSend keeps msg before a call sends it, with its place among the thread's
 // messages. It says that msg waits if it can't be sent now, which is no error: the
 // hub is away, or others wait before it. sendNow sends it past those. If it can't
-// wait either, err says why, and nothing has changed.
+// wait either, err says why, and nothing has changed. The same goes for one sent
+// again whose send can't be kept: it could be edited after a restart, and arrive
+// twice.
 func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) (UnsentMessage, bool, error) {
 	if msg.CommandID == "" {
 		msg.CommandID = uuid.NewString()
 	}
-	msg.HubID, msg.At, msg.Reason, msg.NoAnswer = s.ActiveHub.Key(), time.Now(), "", false
+	msg.HubID, msg.At, msg.Reason, msg.NoAnswer, msg.Passed = s.ActiveHub.Key(), time.Now(), "", false, false
 	msg.Waiting = s.hubAway() || !sendNow && slices.ContainsFunc(s.UnsentMessages[threadID], func(m UnsentMessage) bool {
 		return s.forThisHub(m) && m.Waiting && !m.NoAnswer && m.CommandID != msg.CommandID
 	})
 	msg.Sending, msg.link = !msg.Waiting, s.outbox.links
-	if !msg.Waiting {
+	i := s.unsentAt(threadID, msg.CommandID)
+	if !msg.Waiting && i < 0 {
 		s.SaveUnsentMessage(threadID, msg)
 		return msg, false, nil
 	}
-	if s.outbox.closed != nil {
+	if msg.Waiting && s.outbox.closed != nil {
 		return msg, false, s.outbox.closed
 	}
 	msgs := slices.Clone(s.UnsentMessages[threadID])
-	if i := s.unsentAt(threadID, msg.CommandID); i >= 0 {
+	if i >= 0 {
 		msgs[i] = msg
 	} else {
 		msgs = append(msgs, msg)
 	}
 	if err := s.changeUnsent(threadID, msgs); err != nil {
+		msg.Sending = false
 		return msg, false, err
 	}
 	s.wantHub()
-	return msg, true, nil
+	return msg, msg.Waiting, nil
 }
 
 // wantHub asks for a connection if there is none, and none on its way, and
@@ -222,8 +227,9 @@ func (s *AppState) SentUnsent(threadID, commandID string) {
 	if i := s.unsentAt(threadID, commandID); i >= 0 {
 		msgs := slices.Delete(slices.Clone(s.UnsentMessages[threadID]), i, i+1)
 		for j := range msgs[:i] {
-			if msgs[j].NoAnswer { // Now it would come after a newer one, so the user says.
-				msgs[j].NoAnswer, msgs[j].Waiting = false, false
+			if m := &msgs[j]; m.HubID == s.UnsentMessages[threadID][i].HubID && (m.Sending || m.NoAnswer) {
+				m.Passed, m.NoAnswer = true, false
+				m.Waiting = m.Waiting && m.Sending
 			}
 		}
 		s.noteUnsent(threadID, msgs)
@@ -236,7 +242,9 @@ func (s *AppState) SentUnsent(threadID, commandID string) {
 // message that may have arrived before still may have, whatever err says of the
 // last try.
 func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) string {
-	if msg.Sending && s.unsentAt(threadID, msg.CommandID) < 0 {
+	if i := s.unsentAt(threadID, msg.CommandID); i >= 0 {
+		msg.Passed = s.UnsentMessages[threadID][i].Passed
+	} else if msg.Sending {
 		return "" // Its hub was removed meanwhile.
 	}
 	msg.MayHaveArrived = msg.MayHaveArrived || SendMayHaveArrived(err)
@@ -246,10 +254,10 @@ func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) str
 	if errors.As(err, &refused) {
 		msg.Waiting, msg.Reason = false, err.Error()
 	} else {
-		// The app can take a dead connection for a live one for a while.
-		msg.NoAnswer = msg.link == s.outbox.links
 		// Only the copy of the app that keeps the list sends by itself.
-		msg.Waiting = s.outbox.closed == nil
+		msg.Waiting = s.outbox.closed == nil && !msg.Passed
+		// The app can take a dead connection for a live one for a while.
+		msg.NoAnswer = msg.Waiting && msg.link == s.outbox.links
 	}
 	s.SaveUnsentMessage(threadID, msg)
 	if _, shown := s.CrewThread(threadID); s.forThisHub(msg) && (s.ThreadDeleted(threadID) ||

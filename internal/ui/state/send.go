@@ -301,7 +301,12 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 	}
 
 	steer := isRunning && params.Delivery == "steer"
-	params.Delivery = "auto"
+	// After a wait for the hub the status here may be old. An idle thread starts
+	// with a queued message too.
+	i := s.unsentAt(threadID, params.CommandID)
+	if waited := i >= 0 && s.UnsentMessages[threadID][i].Waiting; !waited || params.Delivery != "queue" {
+		params.Delivery = "auto"
+	}
 	var optimisticID, queuedID string
 	if isRunning && !steer {
 		params.Delivery = "queue"

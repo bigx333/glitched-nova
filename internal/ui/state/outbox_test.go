@@ -129,7 +129,7 @@ func TestMessagesWaitForTheHub(t *testing.T) {
 	}
 	st.ShowThreads(st.Threads)
 	wantTexts(t, hub.texts(), "elsewhere", "one", "two")
-	if len(st.UnsentMessages) != 0 || hub.took[1].ModelID != "m1" || hub.took[1].Delivery != "auto" || hub.took[2].Delivery != "queue" {
+	if len(st.UnsentMessages) != 0 || hub.took[1].ModelID != "m1" || hub.took[1].Delivery != "queue" || hub.took[2].Delivery != "queue" {
 		t.Errorf("left %+v, sent %+v", st.UnsentMessages, hub.took)
 	}
 	st.SetConnection(ConnReconnecting)
@@ -468,4 +468,69 @@ func TestEditAWaitingMessage(t *testing.T) {
 	}
 	connect(st)
 	wantTexts(t, hub.texts(), "two")
+}
+
+// An answer can also come late, when the hub has a newer message already.
+func TestLateFailureOfAMessageThatANewerOnePassed(t *testing.T) {
+	hub, d := &onceHub{}, &device{}
+	st := d.open(t, hub)
+	connect(st)
+	hub.before = func(protocol.MessageSendParams) error {
+		hub.before = nil
+		post(st, "th", "two")
+		return context.DeadlineExceeded
+	}
+	post(st, "th", "one")
+	st.SetConnection(ConnReconnecting)
+	connect(st)
+	wantTexts(t, hub.texts(), "two")
+	if !st.UnsentActions("th", st.Unsent("th")[0].CommandID).Again {
+		t.Error("it can't be sent again")
+	}
+	st = d.open(t, hub)
+	connect(st)
+	wantTexts(t, hub.texts(), "two")
+	st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: "th"}, st.Unsent("th")[0].CommandID, false)
+	wantTexts(t, hub.texts(), "two", "one")
+}
+
+func TestANewerMessageOnAnotherHubPassesNone(t *testing.T) {
+	st := (&device{}).open(t, &onceHub{})
+	st.UnsentMessages = map[string][]UnsentMessage{"th": {
+		{CommandID: "a", HubID: "a", Waiting: true, NoAnswer: true},
+		{CommandID: "b", HubID: "b", Sending: true},
+	}}
+	st.SentUnsent("th", "b")
+	if m := st.UnsentMessages["th"]; len(m) != 1 || !m[0].Waiting || m[0].Passed {
+		t.Errorf("left %+v", m)
+	}
+}
+
+// Once it is sent, a restart must not offer it for editing.
+func TestSendAgainThatCannotBeKept(t *testing.T) {
+	hub, d := &onceHub{}, &device{}
+	st := d.open(t, hub)
+	post(st, "th", "one")
+	d.err = errors.New("no space left")
+	connect(st)
+	id := st.Unsent("th")[0].CommandID
+	st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: "th"}, id, false)
+	if hub.calls != 0 || !st.UnsentActions("th", id).Again {
+		t.Errorf("%d calls, left %+v", hub.calls, st.UnsentMessages)
+	}
+}
+
+// The status that shows can be older than the thread's.
+func TestAQueuedMessageStaysOneThatQueues(t *testing.T) {
+	for _, delivery := range []string{"queue", "steer"} {
+		hub := &onceHub{}
+		st := (&device{}).open(t, hub)
+		var got string
+		hub.before = func(p protocol.MessageSendParams) error { got = p.Delivery; return nil }
+		st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "one", Delivery: delivery}, nil, false, true)
+		connect(st)
+		if want := map[string]string{"queue": "queue", "steer": "auto"}[delivery]; got != want {
+			t.Errorf("%s went as %q", delivery, got)
+		}
+	}
 }
