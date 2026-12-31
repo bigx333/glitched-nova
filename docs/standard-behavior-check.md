@@ -122,9 +122,9 @@ CAP-305 to CAP-308 cover the order and display of a turn, the reading position, 
 | PERM-16 | missing | The card says "Claude wants to exit plan mode and start implementing" and doesn't show the plan. "View diff" on the plan's file says "This file isn't among this thread's changes", so you can't read what you approve. Confirmed with the real agent. | same as desktop |  |
 | PERM-17 | different | The work starts, but the chat stays marked as "Plan mode". | same as desktop |  |
 | PERM-18 | works | Approvals and questions. | not checked |  |
-| LIST-01 | works | New since #672. | works |  |
-| LIST-02 | works | The row says so in place, but also moves to the group "Working". | not checked |  |
-| LIST-03 | works | "Approve plan", "Allow Bash", the question's header, or "Failed". | "Approve plan" seen, the others not checked |  |
+| LIST-01 | works | New since #672. | works | CAP-279 |
+| LIST-02 | works | The row says so in place, but also moves to the group "Working". | not checked | CAP-279 |
+| LIST-03 | works | "Approve plan", "Allow Bash", the question's header, or "Failed". | "Approve plan" seen, the others not checked | CAP-279 |
 | LIST-04 | missing | The start of your message stays the title. Works with #677. | same as desktop |  |
 | LIST-05 | works | With "Rename…" in the row's menu. A double click does nothing. | not checked |  |
 | LIST-06 | missing | Opens a new thread. Works with #677. | not checked |  |
@@ -136,28 +136,28 @@ CAP-305 to CAP-308 cover the order and display of a turn, the reading position, 
 | NEW-03 | works | But it says "on this Mac" for a hub on Linux. | works |  |
 | NEW-04 | works | All worktrees stand in one long list without a search. | the button is there, choosing wasn't tried |  |
 | NEW-05 | works | The worktree and its files stay. The delete dialog doesn't say so. | not checked |  |
-| DIFF-01 | different | Right after the first turn. After the next turn without changes, even a plain question, the count is gone at the composer, in the row and in the overview, although the files are still uncommitted. The turn's card has no numbers. | same as desktop |  |
+| DIFF-01 | different | Right after the first turn. After the next turn without changes, even a plain question, the count is gone at the composer, in the row and in the overview, although the files are still uncommitted. The turn's card has no numbers. | same as desktop | CAP-294 |
 | DIFF-02 | works |  | the comment field and "Add to chat" are there; sending wasn't tried |  |
 | DIFF-03 | different | Pushing is separate, but you can't choose files: everything is committed. Commit, push and pull request are icons without text. | not checked |  |
-| DIFF-04 | works | In the thread's overview, refreshed each minute. An open page of the pull request still said "open" 75 to 90 s after the merge, and the row in the sidebar shows no pull request. | not checked |  |
-| DIFF-05 | different | The failed check is named only on the pull request's page, not in the thread. No single action hands it to the agent. | not checked |  |
+| DIFF-04 | works | In the thread's overview, refreshed each minute. An open page of the pull request still said "open" 75 to 90 s after the merge, and the row in the sidebar shows no pull request. | not checked | CAP-299 |
+| DIFF-05 | different | The failed check is named only on the pull request's page, not in the thread. No single action hands it to the agent. | not checked | CAP-299 |
 | BACK-01 | different | Each subagent has a row, but no transcript to open. Its texts and tools stand among the agent's own. "Cancel" on a row stops the whole run. | same as desktop |  |
 | BACK-02 | different | Only "Waiting for background work" with Stop: no name, no list. | not checked |  |
 | BACK-03 | works |  | not checked |  |
-| BACK-04 | works | The text is the start of the reply, not its end. | see PHONE-05 |  |
-| BACK-05 | works |  | see PHONE-05 |  |
-| BACK-06 | works |  | see PHONE-05 |  |
-| BACK-07 | works |  | see PHONE-05 |  |
+| BACK-04 | works | The text is the start of the reply, not its end. | see PHONE-05 | CAP-298 |
+| BACK-05 | works |  | see PHONE-05 | CAP-298 |
+| BACK-06 | works |  | see PHONE-05 | CAP-298 |
+| BACK-07 | works |  | see PHONE-05 | CAP-298 |
 | CONN-01 | works | Within 1 s when the line is cut; messages and draft stay. A hub that hangs still shows a green dot after 30 s. | different: the Inbox says "Reconnecting to hub…", but an open chat says nothing, not even after 15 s |  |
 | CONN-02 | different | "Not sent, or no answer came", with "Send again" and "Discard". It doesn't go out by itself after the return. | same as desktop |  |
-| CONN-03 | different | The reply stays, but says only "Stopped", as if you had stopped it, and doesn't go on. A thread that waited for your answer loses "Needs you" without a word. | not checked |  |
-| CONN-04 | different | In order, and nothing goes out. But it says "Runs next when current turn settles" instead of that it is paused. | not checked |  |
+| CONN-03 | different | The reply stays, but says only "Stopped", as if you had stopped it, and doesn't go on. A thread that waited for your answer loses "Needs you" without a word. | not checked | CAP-293 |
+| CONN-04 | different | In order, and nothing goes out. But it says "Runs next when current turn settles" instead of that it is paused. | not checked | CAP-293 |
 | CONN-05 | works | Asks: quit and stop, keep running in the background, or cancel. | not applicable |  |
 | CONN-06 | not checked | "Keep awake while running" is there. Whether a Mac stays awake can't be tried on Linux; the code does nothing on other systems. | not applicable |  |
 | SET-01 | different | The meter is there, but the hover says only "Context window usage", no numbers. | works: a tap shows "900 / 200K" and more |  |
-| SET-02 | works | The ring at the foot of the sidebar. Its tooltip says "46% left", the window behind it "54%" used. | different: only under More > Settings |  |
-| SET-03 | works |  | not checked |  |
-| SET-04 | works |  | not checked |  |
+| SET-02 | works | The ring at the foot of the sidebar. Its tooltip says "46% left", the window behind it "54%" used. | different: only under More > Settings | CAP-285 |
+| SET-03 | works |  | not checked | CAP-285 |
+| SET-04 | works |  | not checked | CAP-285 |
 
 The PHONE rows only exist there:
 
