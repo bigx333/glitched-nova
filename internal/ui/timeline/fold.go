@@ -55,9 +55,6 @@ func mayFold(e Entry) bool {
 	return e.Kind == KindThinking || e.Kind == KindActivityCluster || e.Kind == KindAgentMessage
 }
 
-// TurnKey is the key of the KindTurn whose first entry has the key first.
-func TurnKey(first string) string { return "turn-" + first }
-
 // Shown returns the entries that show while the turns that open names are open.
 func Shown(entries []Entry, open func(turn string) bool) []Entry {
 	if !slices.ContainsFunc(entries, func(e Entry) bool { return e.Turn != "" }) {
@@ -205,7 +202,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 		return nil
 	}
 
-	head := Entry{Key: TurnKey(turn[first].Key), Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
+	head := Entry{Key: "turn-" + turn[first].Key, Kind: KindTurn, MessageIdx: -1, Items: calls, Title: "Worked for " + FormatElapsed(span.took())}
 	out := make([]Entry, 0, len(turn)+2)
 	for i, e := range turn {
 		if i == first {

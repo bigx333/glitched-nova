@@ -2,7 +2,6 @@ package chat
 
 import (
 	"cmp"
-	"slices"
 	"strings"
 	"time"
 
@@ -43,16 +42,23 @@ func (f *Folds) Set(turn string, open bool) {
 func (f *Folds) Shown(all []timeline.Entry) []timeline.Entry {
 	f.rev.Get()
 	reads := f.AtEnd != nil && !ui.Untrack(f.AtEnd)
+	var alone map[string]bool // the entries that were in no turn the last time
 	for _, e := range all {
-		if e.Kind != timeline.KindTurn {
+		if e.Turn == "" {
 			continue
 		}
-		if _, known := f.open[e.Key]; known {
+		if _, known := f.open[e.Turn]; known || !reads {
 			continue
 		}
-		// Its first part was on its own until now. The key says which that is.
-		first := strings.TrimPrefix(e.Key, timeline.TurnKey(""))
-		f.open[e.Key] = reads && slices.ContainsFunc(f.last, func(was timeline.Entry) bool { return was.Key == first && was.Turn == "" })
+		if alone == nil { // Only as a turn ends, or its start is loaded.
+			alone = make(map[string]bool, len(f.last))
+			for _, was := range f.last {
+				alone[was.Key] = was.Turn == ""
+			}
+		}
+		if alone[e.Key] {
+			f.open[e.Turn] = true
+		}
 	}
 	f.last = all
 	return timeline.Shown(all, func(turn string) bool { return f.open[turn] })
