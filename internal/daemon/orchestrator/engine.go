@@ -1565,7 +1565,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live || e.endUnstored(threadID) || e.hasMoreAccess(as) {
+	if !live || e.retryingEnd(threadID) || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -2955,6 +2955,9 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	e.sessionsMu.Unlock()
 	if as != nil {
 		e.flushStreamedText(ctx, as, 0)
+	}
+	if e.retryingEnd(p.ThreadID) || e.textUnstored(p.ThreadID) {
+		return protocol.Thread{}, fmt.Errorf("%w: the last reply of this thread isn't saved yet", store.ErrConflict)
 	}
 	defer e.UseFolders()()
 	forked, err := e.store.ForkThread(ctx, p)
@@ -5801,10 +5804,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		Timestamp: now,
 	}
 
-	turnEndRaw, _ := json.Marshal(turnEndDelta)
-	runEndRaw, _ := json.Marshal(runEndDelta)
-	threadHintRaw, _ := json.Marshal(threadHint)
-
 	var effects []store.EffectInput
 	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
 		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
@@ -5823,42 +5822,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		})
 	}
 
-	if fu != nil || held != nil {
-		// The run's end waits for the follow-up turn; see finish below.
-		_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-			ThreadID: as.threadID,
-			Events: []store.EventInput{
-				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
-				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
-			},
-			Effects: effects,
-		}, func(events []store.StoredEvent) {
-			if len(events) >= 2 {
-				turnEndDelta.Seq = events[0].Seq
-				threadHint.Seq = events[1].Seq
-			}
-			e.hub.PublishDelta(turnEndDelta)
-			e.hub.PublishHint(threadHint)
-		})
-	} else {
-		_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-			ThreadID: as.threadID,
-			Events: []store.EventInput{
-				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
-				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
-				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
-			},
-			Effects: effects,
-		}, func(events []store.StoredEvent) {
-			if len(events) >= 3 {
-				turnEndDelta.Seq = events[0].Seq
-				runEndDelta.Seq = events[1].Seq
-				threadHint.Seq = events[2].Seq
-			}
-			e.hub.PublishDelta(turnEndDelta)
-			e.hub.PublishDelta(runEndDelta)
-			e.hub.PublishHint(threadHint)
-		})
+	ends := []protocol.DeltaEvent{turnEndDelta}
+	if fu == nil && held == nil { // Otherwise the run's end waits for the follow-up or the work.
+		ends = append(ends, runEndDelta)
+	}
+	if !e.commitEnd(ctx, as, effects, &threadHint, ends...) {
+		return
 	}
 
 	if errorMsgHintOp != "" && msgID != "" {
@@ -5892,6 +5861,15 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	if fu != nil {
 		finish := func(outcome, said string, drain bool) {
 			ctx := context.Background()
+			dequeued := func() {
+				as.mu.Lock()
+				done := fu.dequeued
+				as.mu.Unlock()
+				if done != nil {
+					close(done)
+				}
+			}
+			var hint *protocol.HintEvent
 			if outcome == "error" || outcome == "interrupted" { // The run was stored as completed.
 				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
 				if outcome == "interrupted" {
@@ -5900,31 +5878,22 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 				if runStatus == protocol.RunStatusFailed {
 					e.noteRunLimit(ctx, as, runID, errMsg)
 				}
-				_ = e.updateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				if !e.untilStored(as, runID, func() error {
+					return e.updateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				}) {
+					dequeued()
+					return
+				}
 				journalDone(outcome)
 				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
-				runEndRaw, _ = json.Marshal(runEndDelta)
-				defer e.EmitHint(ctx, threadHint.Table, threadHint.Op, threadHint.EntityID, threadHint.Scopes)
+				threadHint.Timestamp = now
+				hint = &threadHint
 			}
-			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-				ThreadID: as.threadID,
-				Events: []store.EventInput{
-					{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
-				},
-			}, func(events []store.StoredEvent) {
-				if len(events) >= 1 {
-					runEndDelta.Seq = events[0].Seq
-				}
-				e.hub.PublishDelta(runEndDelta)
-			})
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, func() {
-				as.mu.Lock()
-				dequeued := fu.dequeued
-				as.mu.Unlock()
-				if dequeued != nil {
-					close(dequeued)
-				}
-			})
+			if !e.commitEnd(ctx, as, nil, hint, runEndDelta) {
+				dequeued()
+				return
+			}
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, dequeued)
 		}
 		if e.beforeFollowUpFinishSet != nil {
 			e.beforeFollowUpFinishSet()
@@ -5945,6 +5914,31 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		return
 	}
 	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, nil)
+}
+
+// commitEnd retries just the event transaction, including the checkpoint it
+// schedules. Publish the same events an app will get on replay, once committed.
+func (e *Engine) commitEnd(ctx context.Context, as *activeSession, effects []store.EffectInput, hint *protocol.HintEvent, ends ...protocol.DeltaEvent) bool {
+	runID := ends[0].RunID
+	req := store.CommitRequest{ThreadID: as.threadID, Effects: effects}
+	for _, end := range ends {
+		raw, _ := json.Marshal(end)
+		req.Events = append(req.Events, store.EventInput{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: end.Timestamp})
+	}
+	if hint != nil {
+		raw, _ := json.Marshal(hint)
+		req.Events = append(req.Events, store.EventInput{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: raw, OccurredAt: hint.Timestamp})
+	}
+	return e.untilStored(as, runID, func() error {
+		_, err := e.commitAndPublish(ctx, req, func(events []store.StoredEvent) {
+			for _, event := range events {
+				if ev, ok := StoredEventToRealtime(event); ok && event.Seq != 0 {
+					e.hub.Publish(ev)
+				}
+			}
+		})
+		return err
+	})
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
@@ -6995,7 +6989,7 @@ func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running pro
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {
-	if e.endUnstored(threadID) {
+	if e.retryingEnd(threadID) {
 		return true
 	}
 	e.sessionsMu.Lock()

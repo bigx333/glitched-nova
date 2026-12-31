@@ -24,13 +24,18 @@ const (
 // is called, as if the disk were full.
 func failWrites(t *testing.T, st *store.Store, of string) (free func()) {
 	t.Helper()
+	return failStatement(t, st, "UPDATE ON "+of)
+}
+
+func failStatement(t *testing.T, st *store.Store, before string) func() {
+	t.Helper()
 	exec := func(sql string) {
 		t.Helper()
 		if _, err := st.WriteTx(t.Context(), []sqlite.Statement{{SQL: sql}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec(`CREATE TRIGGER no_room BEFORE UPDATE ON ` + of + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
+	exec(`CREATE TRIGGER no_room BEFORE ` + before + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
 	return func() { t.Helper(); exec(`DROP TRIGGER no_room`) }
 }
 

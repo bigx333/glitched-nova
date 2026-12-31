@@ -65,11 +65,39 @@ func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) 
 	return nil
 }
 
-// endUnstored reports whether a turn of the thread is over, but its end can't be
-// stored so far.
-func (e *Engine) endUnstored(threadID string) bool {
+// textUnstored also finds the last text of a removed session, or a message
+// split off earlier in the turn. A fork can only copy what's in the store.
+func (e *Engine) textUnstored(threadID string) bool {
+	e.unstoredMu.Lock()
+	defer e.unstoredMu.Unlock()
+	for _, texts := range e.unstored {
+		if len(texts) > 0 && texts[0].ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) retryingEnd(threadID string) bool {
 	_, ok := e.unstoredEnds.Load(threadID)
 	return ok
+}
+
+// endUnstored includes the checkpoint. Until the turn commits its capture,
+// turnEnding covers it. Then the outbox does, also between attempts and
+// after a restart. New input needn't wait for git, but rollback must.
+func (e *Engine) endUnstored(threadID string) bool {
+	if e.retryingEnd(threadID) {
+		return true
+	}
+	if e.snapshots == nil {
+		return false
+	}
+	if e.turnEnding(threadID) {
+		return true
+	}
+	pending, err := e.store.EventSink().HasUnfinishedEffect(context.Background(), threadID, EffectCheckpointCapture)
+	return err != nil || pending
 }
 
 const (

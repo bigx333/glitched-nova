@@ -622,6 +622,17 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 	return results[0].Changes, nil
 }
 
+// HasUnfinishedEffect checks both states in one read so a claim or a retry
+// can't move the effect out of sight between two queries.
+func (e *EventSink) HasUnfinishedEffect(ctx context.Context, threadID, kind string) (bool, error) {
+	rows, err := e.store.readQuery(ctx, `SELECT 1 FROM effect_outbox
+		WHERE thread_id = ? AND kind = ? AND status IN ('pending', 'claimed') LIMIT 1`, threadID, kind)
+	if err != nil {
+		return false, err
+	}
+	return len(rows.Values) > 0, nil
+}
+
 // ListOutboxEffects returns outbox rows filtered optionally by threadID and status.
 func (e *EventSink) ListOutboxEffects(ctx context.Context, threadID string, status OutboxStatus) ([]OutboxEffect, error) {
 	var where []string

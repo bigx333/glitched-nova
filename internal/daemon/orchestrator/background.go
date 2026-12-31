@@ -2,13 +2,11 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -255,11 +253,14 @@ func (as *activeSession) release(w *waitingRun) {
 // has the thread by now, that one reports for both. It is told so before the
 // look at the thread: should they meet, the Captain gets two reports, not none.
 func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, drain bool) {
-	if e.closed.Load() { // The next start aborts the run.
+	giveUp := func() {
 		as.release(w)
 		if w.dequeued != nil {
 			w.dequeued()
 		}
+	}
+	if e.closed.Load() { // The next start aborts the run.
+		giveUp()
 		return
 	}
 	ctx, now := context.Background(), e.nowFn()
@@ -274,7 +275,12 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if status == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, w.runID, errMsg)
 	}
-	_ = e.updateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
+	if !e.untilStored(as, w.runID, func() error {
+		return e.updateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
+	}) {
+		giveUp()
+		return
+	}
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if len(pending) > 0 {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)
@@ -283,17 +289,12 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	e.syncKeepAwake()
 	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
 		RunEnd: e.runEnd(ctx, w.runID, status, errMsg, nil)}
-	raw, _ := json.Marshal(end)
-	_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-		ThreadID: as.threadID,
-		Events:   []store.EventInput{{ThreadID: as.threadID, RunID: w.runID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: now}},
-	}, func(events []store.StoredEvent) {
-		if len(events) > 0 {
-			end.Seq = events[0].Seq
-		}
-		e.hub.PublishDelta(end)
-	})
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID})
+	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: as.threadID, Timestamp: now,
+		Scopes: protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID}}
+	if !e.commitEnd(ctx, as, nil, &hint, end) {
+		giveUp()
+		return
+	}
 	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, w.dequeued)
 }
 
