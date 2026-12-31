@@ -23,6 +23,14 @@ func TestTitles(t *testing.T) {
 		{"Bash", `{"command":"go test ./...","description":"Test"}`, "Ran go test ./..."},
 		{"commandExecution", "/bin/zsh -lc 'git status'", "Ran git status"},
 		{"Grep", "PendingSteer", `Searched for "PendingSteer"`},
+		{"Grep", `{"pattern":"total","path":"/repo/ui/chat"}`, `Searched for "total" in ui/chat`},
+		{"Grep", `{"pattern":"total","path":"/repo/.github"}`, `Searched for "total" in .github`},
+		{"Grep", `{"pattern":"total","path":"/repo"}`, `Searched for "total"`},
+		{"Grep", `{"pattern":"total","path":"."}`, `Searched for "total"`},
+		{"grep", `{"pattern":"total","path":"/usr/lib/go"}`, `Searched for "total" in go`},
+		{"Glob", `{"pattern":"{a,b}/*.ts"}`, `Looked for files "{a,b}/*.ts"`},
+		{"glob", `{"globPattern":"*.go","targetDirectory":"/repo/cmd"}`, `Looked for files "*.go" in cmd`},
+		{"LS", "/repo/ui", "Listed ui"},
 		{"WebFetch", "https://www.example.com/docs/", "Read example.com/docs"},
 		{"mcp__nova__message_agent", `{"to":"thr_2","message":"Hi"}`, "Sent a message to Glitched"},
 		{"mcp__nova__message_agent", `{"message":"Hi"}`, "Sent a message"},
@@ -41,6 +49,19 @@ func TestTitles(t *testing.T) {
 	}
 	if got := Of(protocol.TurnItem{ToolName: "Read", InputSummary: "a.go", Phase: protocol.TurnPhaseRunning}, "", names).Title; got != "Read a.go" {
 		t.Errorf("while it runs: %s", got)
+	}
+}
+
+// Older hubs picked the folder of a search as its main argument.
+func TestSearchThatOnlyTellsItsFolder(t *testing.T) {
+	for tool, want := range map[string]string{"Grep": "Searched the files in ui", "Glob": "Looked for files in ui", "Read": "Read ui"} {
+		it := protocol.TurnItem{ToolName: tool, InputSummary: "/repo/ui", TouchedPaths: []string{"/repo/ui"}}
+		if got := Of(it, "", names).Title; got != want {
+			t.Errorf("%s: %s, want %s", tool, got, want)
+		}
+		if got := Of(it, `{"pattern":"total","path":"/repo/ui"}`, names).Title; tool == "Grep" && got != `Searched for "total" in ui` {
+			t.Errorf("with its arguments: %s", got)
+		}
 	}
 }
 

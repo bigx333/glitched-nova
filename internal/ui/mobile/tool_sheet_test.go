@@ -137,6 +137,20 @@ func TestToolCallThatFailedOrIsGone(t *testing.T) {
 	}
 }
 
+// A text that is a call's output and its error shows once, two texts both do.
+func TestToolCallShowsItsErrorOnce(t *testing.T) {
+	const failed = "exit status 1"
+	for output, want := range map[string]string{failed: failed, "compiling": "Error: " + failed} {
+		_, st, _, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase = protocol.TurnPhaseDone })
+		changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][2].OutputPreview = output })
+		press(t, tt, "Step run-0-2, failed")
+		wantTexts(t, tt, want, output)
+		if output == failed && tt.HasText("Error: ") {
+			t.Errorf("it shows twice: %q", tt.Texts())
+		}
+	}
+}
+
 // The sheet loads the arguments, shows them without JSON, and as the hub has
 // them behind "Raw".
 func TestToolCallReadsWithoutJSON(t *testing.T) {

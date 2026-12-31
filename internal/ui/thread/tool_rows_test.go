@@ -150,3 +150,35 @@ func TestDeniedCallSaysSo(t *testing.T) {
 		t.Errorf("shows %q", tt.Texts())
 	}
 }
+
+// Agents give the text of a failed command as its output and as its error. It
+// shows once, as the error, and a long one only with its end.
+func TestFailedCallShowsItsErrorOnce(t *testing.T) {
+	long := strings.Repeat("a line of the build\n", 400) + "the last line"
+	for name, tc := range map[string]struct {
+		output, failed, want string
+		times                int
+	}{
+		"same":      {"Exit code 3\nboom", "Exit code 3\nboom", "boom", 1},
+		"cut":       {long[len(long)-4096:], long, "the last line", 1},
+		"different": {"compiling\nboom", "exit code 3", "exit code 3", 1},
+		"no output": {"", "boom", "boom", 1},
+	} {
+		_, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
+			ID: "f", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make", OutputPreview: tc.output, Error: tc.failed,
+		})
+		clickText(t, tt, "Ran a command · 1 failed")
+		clickText(t, tt, "Ran make")
+		tt.Frame()
+		texts := strings.Join(tt.Texts(), "\n")
+		if n := strings.Count(texts, tc.want); n != tc.times {
+			t.Errorf("%s: %q stands there %d times: %q", name, tc.want, n, tt.Texts())
+		}
+		if name == "different" && !strings.Contains(texts, "compiling") {
+			t.Errorf("the output is gone: %q", tt.Texts())
+		}
+		if name == "cut" && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
+			t.Errorf("all of a long error shows: %d lines", strings.Count(texts, "a line of the build"))
+		}
+	}
+}

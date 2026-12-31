@@ -47,6 +47,23 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 	return ToolOutput(st, threadID, item) != "" || item.Error != "" || item.JournalLength > 0
 }
 
+// ToolResult puts what a tool call gave into words, as toolview.Result does. It
+// leaves out what only is the error of the call: many agents give a failed call
+// the same text for both, and the error shows by itself.
+func ToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names) ([]toolview.Field, string) {
+	out := ToolOutput(st, threadID, item)
+	if isError(out, item.Error) {
+		return nil, ""
+	}
+	return toolview.Result(out, names)
+}
+
+func isError(out, failed string) bool {
+	s, failed := strings.TrimSpace(strings.TrimLeft(out, "\uFFFD")), strings.TrimSpace(failed)
+	// The hub cuts the start of a long output, but not of an error.
+	return s != "" && (s == failed || len(out) >= maxPreview && strings.HasSuffix(failed, s))
+}
+
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not
 // while it runs: what is loaded would lack what comes meanwhile.
 func OffersFullOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {

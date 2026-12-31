@@ -40,13 +40,32 @@ var (
 	hump = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
-// MainKeys are the arguments that stand for all of them in a list of calls, the
+// mainKeys are the arguments that stand for all of them in a list of calls, the
 // first that is there.
-var MainKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"}
+var mainKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"}
+
+var (
+	// The agents' own tools that search. What they are given a path for is only
+	// where to look.
+	searches = []string{"grep", "glob", "find", "search"}
+	// What a search looks for, and where, as Claude Code, OpenCode, Cursor and
+	// Antigravity call it. Codex searches with shell commands.
+	soughtKeys = []string{"pattern", "globPattern", "Pattern", "query", "Query"}
+	folderKeys = []string{"path", "directory", "target_directory", "targetDirectory", "SearchPath", "SearchDirectory"}
+)
+
+// MainKeys returns the arguments that stand for all of them in a list of calls
+// of a tool. The first that is there does.
+func MainKeys(toolName string) []string {
+	if isOneOf(strings.TrimSpace(toolName), searches) {
+		return slices.Concat(soughtKeys, mainKeys)
+	}
+	return mainKeys
+}
 
 // Filter returns what the hub may keep and show of a call's arguments, and
 // their short form for lists: the main one of an agent's own tool, and otherwise
-// a JSON object. "" for either means that there is nothing new. summary is what
+// a JSON object, which a search in a folder has too. "" for either means that there is nothing new. summary is what
 // the agent's adapter made of the arguments.
 //
 // Secrets the hub knows must be hidden in both already: what is cut here can't
@@ -65,7 +84,16 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 		if b, err := marshal(v); err == nil {
 			input = string(b)
 		}
-		if main := mainText(v); main != "" && !mcp {
+		if main := firstText(v, MainKeys(toolName)); main != "" && !mcp {
+			if isOneOf(name, searches) {
+				if folder := firstText(v, folderKeys); folder != "" && folder != main || beginsAsJSON(main) {
+					short := object{{"pattern", main}, {"path", folder}}
+					if folder == "" || folder == main {
+						short = short[:1]
+					}
+					return input, fit(short, maxSummary)
+				}
+			}
 			return input, cut(main, maxSummary)
 		}
 		if mcp || raw {
@@ -104,9 +132,10 @@ func Stored(input string) string {
 	return fit(v, maxStored)
 }
 
-func mainText(v any) string {
+// firstText returns the first of keys that is a text in v.
+func firstText(v any, keys []string) string {
 	o, _ := v.(object)
-	for _, key := range MainKeys {
+	for _, key := range keys {
 		for _, m := range o {
 			if s, ok := m.value.(string); ok && m.key == key && strings.TrimSpace(s) != "" {
 				return strings.TrimSpace(s)

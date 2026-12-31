@@ -560,7 +560,7 @@ func (f *Find) find(query string) *findMatches {
 			}
 		}
 		if HasToolOutput(f.st, f.Thread, it) {
-			fields, text := toolview.Result(ToolOutput(f.st, f.Thread, it), f.Names)
+			fields, text := ToolResult(f.st, f.Thread, it, f.Names)
 			for i, field := range fields {
 				add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
 			}

@@ -19,10 +19,18 @@ type tool struct {
 	with, none string
 	arg        arg
 	keys       []string // where the object is, the first that is there
+	folder     []string // where the folder is that it looks in
 }
 
 func t(icon, with, none string, a arg, keys ...string) tool {
-	return tool{icon, with, none, a, keys}
+	return tool{icon, with, none, a, keys, nil}
+}
+
+// search is t for a tool that looks for something in the files.
+func search(with, none string) tool {
+	s := t("magnifyingglass", with, none, quoted, "pattern", "globPattern", "Pattern", "query", "Query")
+	s.folder = []string{"path", "directory", "target_directory", "targetDirectory", "SearchPath", "SearchDirectory"}
+	return s
 }
 
 var (
@@ -30,7 +38,8 @@ var (
 	readFile  = t("doc.text", "Read %", "Read a file", file, "file_path", "path", "notebook_path")
 	editFile  = t("square.and.pencil", "Edited %", "Edited files", file, "file_path", "path", "notebook_path")
 	writeFile = t("square.and.pencil", "Wrote %", "Wrote a file", file, "file_path", "path")
-	find      = t("magnifyingglass", "Searched for %", "Searched the files", quoted, "pattern", "query")
+	find      = search("Searched for %", "Searched the files")
+	findFiles = search("Looked for files %", "Looked for files")
 	web       = t("globe", "Searched the web for %", "Searched the web", quoted, "query")
 	fetch     = t("globe", "Read %", "Read a web page", address, "url")
 	helper    = t("sparkles", "Asked a helper: %", "Asked a helper", plain, "description", "prompt")
@@ -49,8 +58,7 @@ var agentTools = map[string]tool{
 	"write":      writeFile,
 	"write_file": writeFile,
 	"grep":       find, "search": find,
-	"glob":  t("magnifyingglass", "Looked for files %", "Looked for files", quoted, "pattern"),
-	"find":  t("magnifyingglass", "Looked for files %", "Looked for files", quoted, "pattern"),
+	"glob": findFiles, "find": findFiles,
 	"ls":    t("folder", "Listed %", "Listed a folder", file, "path"),
 	"agent": helper, "task": helper, "subagent": helper,
 	"websearch": web, "web_search": web, "webfetch": fetch, "web_fetch": fetch,
