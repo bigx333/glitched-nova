@@ -665,24 +665,38 @@ func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, bran
 	return nil
 }
 
-// SetUncommitted stores how much is uncommitted in the folder path, for all threads
-// of this machine that work there, and for threadID, if set, which may have its
-// folder from its project. It reports whether that is news for any of them.
-func (s *Store) SetUncommitted(ctx context.Context, path, threadID string, stat protocol.DiffStat) (bool, error) {
+// otherUncommitted is of the threads of this machine that work in the folder ?2,
+// their own or their project's, and have another diff stat than ?1. No thread
+// without one, which ?3 stands for, has another if nothing changed.
+const otherUncommitted = `(worktree_path = ?2 OR worktree_path = '' AND project_id IN (SELECT id FROM projects WHERE root_path = ?2))
+	AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?3) != ?1`
+
+// SetUncommitted stores how much is uncommitted in the folder dir for its threads. It
+// reports whether that is news for any of them.
+func (s *Store) SetUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
 	raw, err := marshalOptionalJSON(&stat)
-	if err != nil {
+	if err != nil || dir == "" {
 		return false, err
 	}
 	// The times stay: the threads didn't do anything.
 	results, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `UPDATE threads SET diff_stat_json = ?1 WHERE (id = ?2 OR worktree_path = ?3 AND worktree_path != '')
-			AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?4) != ?1`,
-		Args: []any{raw, threadID, path, noDiffStat},
+		SQL:  `UPDATE threads SET diff_stat_json = ?1 WHERE ` + otherUncommitted,
+		Args: []any{raw, dir, noDiffStat},
 	}})
 	if err != nil {
 		return false, err
 	}
 	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
+// UncommittedIs reports whether all threads of the folder dir have stat.
+func (s *Store) UncommittedIs(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil {
+		return false, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM threads WHERE `+otherUncommitted+` LIMIT 1`, raw, dir, noDiffStat)
+	return err == nil && len(rows.Values) == 0, err
 }
 
 // noDiffStat is a diff_stat_json that counts nothing, as a thread without one.

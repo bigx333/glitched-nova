@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -9,24 +10,18 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// NoteUncommitted shows how much the hub found uncommitted in a folder on every
-// thread that works there.
-func (s *AppState) NoteUncommitted(hostID, folder string, stat protocol.DiffStat) {
-	news := false
-	s.eachThreadCopy(func(th *protocol.Thread) {
-		if folder == "" || th.WorktreePath != folder || !s.SameHost(th.HostID, hostID) {
-			return
-		}
-		if th.DiffStat == nil && stat == (protocol.DiffStat{}) || th.DiffStat != nil && *th.DiffStat == stat {
-			return
-		}
-		ds := stat
-		th.DiffStat = &ds
-		news = true
-	})
-	if news {
-		s.Touch(DomainThreads, DomainData)
+// ThreadFolder is the folder that a thread works in: its own or its project's. It is
+// never another project's: what is written, committed or deleted there would be
+// someone else's.
+func (s *AppState) ThreadFolder(th *protocol.Thread) string {
+	if th == nil {
+		return ""
 	}
+	if strings.TrimSpace(th.WorktreePath) != "" {
+		return th.WorktreePath
+	}
+	pr, _ := s.ProjectOfThread(th)
+	return pr.RootPath
 }
 
 // WindowFocused says that the user is back at the window. They may have changed
@@ -50,23 +45,30 @@ func (s *AppState) ensureFocusSig() *ui.Signal[uint64] {
 // of changes made outside it. The hub counts when they save in Nova.
 func (s *AppState) WatchUncommitted(run RunCall, onScreen func() string) {
 	type moment struct {
-		thread string
-		focus  uint64
+		p     protocol.GitDiffParams
+		focus uint64
 	}
 	ui.Watch(func() moment {
-		return moment{onScreen(), s.ensureFocusSig().Get()}
-	}, func(now, _ moment) { s.recountUncommitted(run, now.thread) })
+		_ = s.Track(DomainThreads, DomainData)
+		return moment{s.recountParams(onScreen()), s.ensureFocusSig().Get()}
+	}, func(now, _ moment) {
+		if now.p.WorktreePath == "" {
+			return
+		}
+		hub := s.PinHub()
+		// The number comes as an event. Without an answer the old one stays.
+		run(30*time.Second, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodGitDiff, now.p, nil)
+		}, func(error) {})
+	})
 }
 
-func (s *AppState) recountUncommitted(run RunCall, threadID string) {
+// recountParams asks for a new count for a thread. They have no folder if there is
+// nothing to count, or not yet.
+func (s *AppState) recountParams(threadID string) protocol.GitDiffParams {
 	th, ok := s.KnownThread(threadID)
-	if !ok || th.WorktreePath == "" || th.Kind == protocol.ThreadKindCaptain || IsPendingLaunchID(threadID) || s.MachineAsleep(th.HostID) {
-		return
+	if !ok || th.Kind == protocol.ThreadKindCaptain || IsPendingLaunchID(threadID) || s.MachineAsleep(th.HostID) {
+		return protocol.GitDiffParams{}
 	}
-	p := protocol.GitDiffParams{HostID: th.HostID, WorktreePath: th.WorktreePath, ThreadID: threadID, Recount: true}
-	hub := s.PinHub()
-	// The number comes as an event. Without an answer the old one stays.
-	run(30*time.Second, func(ctx context.Context) error {
-		return hub.Call(ctx, protocol.MethodGitDiff, p, nil)
-	}, func(error) {})
+	return protocol.GitDiffParams{HostID: th.HostID, WorktreePath: s.ThreadFolder(th), ThreadID: threadID, Recount: true}
 }

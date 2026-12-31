@@ -266,7 +266,6 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
 		if req.Scope == protocol.DiffScopeUncommitted {
 			s.counted = diff.DiffStat
-			st.NoteUncommitted(req.HostID, req.WorktreePath, diff.DiffStat)
 		}
 		if s.OnFiles != nil {
 			s.OnFiles()
@@ -285,7 +284,11 @@ func (s *Changes) FollowUncommitted(st *state.AppState, run state.RunCall, threa
 		}
 		return protocol.DiffStat{}
 	}, func(now, was protocol.DiffStat) {
-		if now != was && now != s.counted && s.Scope == protocol.DiffScopeUncommitted && s.Loaded.Peek() && !st.ThreadBoatStatus(threadID).DeferReads {
+		switch {
+		case now == was || now == s.counted || s.Scope != protocol.DiffScopeUncommitted:
+		case s.Loading.Peek():
+			s.outdated++ // The answer on its way can be from before the change.
+		case s.Loaded.Peek() && !st.ThreadBoatStatus(threadID).DeferReads:
 			s.Load(st, run, threadID)
 		}
 	})

@@ -34,7 +34,9 @@ func TestUncommittedCountedForTheThreadOnScreen(t *testing.T) {
 		{ID: "nowhere"},
 	}
 	onScreen := ui.NewSignal("a")
-	run := func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(context.Background())) }
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		done(work(context.Background()))
+	}
 	tt := ui.NewTester(func() { st.WatchUncommitted(run, onScreen.Get) }, 80, 60)
 	defer tt.Close()
 	want := func(when string, folders ...string) {
@@ -57,23 +59,33 @@ func TestUncommittedCountedForTheThreadOnScreen(t *testing.T) {
 	want("back at the window", "/repo")
 	onScreen.Set("b")
 	want("another thread", "/other")
+	onScreen.Set("late")
+	want("a thread that isn't loaded yet")
+	st.Threads = append(st.Threads, protocol.Thread{ID: "late", ProjectID: "p"})
+	st.Projects = []protocol.Project{{ID: "p", RootPath: "/project"}}
+	st.Touch(DomainThreads, DomainData)
+	want("it is there", "/project")
 	for _, id := range []string{"captain", "nowhere", "unknown", ""} {
 		onScreen.Set(id)
 		want("thread " + id)
 	}
 }
 
-func TestNoteUncommitted(t *testing.T) {
+// All threads that work in a folder show its count, also through their project.
+func TestCountReachesTheThreadsOfTheFolder(t *testing.T) {
 	st := NewAppState(nil)
-	st.Threads = []protocol.Thread{{ID: "a", WorktreePath: "/repo"}, {ID: "far", WorktreePath: "/repo", HostID: "sandbox"}}
-	st.CaptainRosters = map[string][]protocol.Thread{"c": {{ID: "a", WorktreePath: "/repo"}}}
-	st.NoteUncommitted("", "/repo", protocol.DiffStat{Additions: 2})
-	for _, th := range []protocol.Thread{st.Threads[0], st.CaptainRosters["c"][0]} {
+	st.Projects = []protocol.Project{{ID: "p", RootPath: "/repo"}}
+	st.Threads = []protocol.Thread{{ID: "own", WorktreePath: "/repo"}, {ID: "project", ProjectID: "p"}, {ID: "far", WorktreePath: "/repo", HostID: "sandbox"}, {ID: "none"}}
+	st.CaptainRosters = map[string][]protocol.Thread{"c": {{ID: "own", WorktreePath: "/repo"}}}
+	st.applyDelta(&protocol.DeltaEvent{Kind: protocol.DeltaGitChange, GitChange: &protocol.GitChangeDelta{WorktreePath: "/repo", DiffStat: &protocol.DiffStat{Additions: 2}}})
+	for _, th := range []protocol.Thread{st.Threads[0], st.Threads[1], st.CaptainRosters["c"][0]} {
 		if th.DiffStat == nil || th.DiffStat.Additions != 2 {
-			t.Errorf("a copy has %+v", th.DiffStat)
+			t.Errorf("%s has %+v", th.ID, th.DiffStat)
 		}
 	}
-	if st.Threads[1].DiffStat != nil {
-		t.Errorf("the same folder on another machine has %+v", st.Threads[1].DiffStat)
+	for _, th := range st.Threads[2:] {
+		if th.DiffStat != nil {
+			t.Errorf("%s has %+v", th.ID, th.DiffStat)
+		}
 	}
 }

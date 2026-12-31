@@ -702,6 +702,7 @@ func New(cfg Config) (*Server, error) {
 		s.push.UseGoogle(cfg.PushGoogle)
 	}
 	engine.SetOnHint(s.sendIssuesSoon)
+	engine.SetOnTurnFiles(s.uncommitted.recount)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)

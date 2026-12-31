@@ -3015,17 +3015,22 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 		return false
 	}
 	found := false
-	s.eachThreadCopy(func(th *protocol.Thread) {
+	s.eachListedThread(func(th *protocol.Thread) {
 		if th.ID == threadID {
 			fn(th)
 			found = true
 		}
 	})
+	if th := s.read.byID[threadID]; th != nil {
+		fn(th)
+		found = true
+	}
 	return found
 }
 
-// eachThreadCopy calls fn for every copy of every thread.
-func (s *AppState) eachThreadCopy(fn func(*protocol.Thread)) {
+// eachListedThread calls fn for every copy of a thread but those that were read
+// on their own.
+func (s *AppState) eachListedThread(fn func(*protocol.Thread)) {
 	for _, list := range [][]protocol.Thread{s.Threads, s.Captains, s.Subagents, s.Archived.List} {
 		for i := range list {
 			fn(&list[i])
@@ -3034,11 +3039,6 @@ func (s *AppState) eachThreadCopy(fn func(*protocol.Thread)) {
 	for _, roster := range s.CaptainRosters {
 		for i := range roster {
 			fn(&roster[i])
-		}
-	}
-	for _, th := range s.read.byID {
-		if th != nil {
-			fn(th)
 		}
 	}
 }
@@ -4095,8 +4095,8 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		gc := d.GitChange
-		s.eachThreadCopy(func(th *protocol.Thread) {
-			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+		show := func(th *protocol.Thread) {
+			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
@@ -4105,7 +4105,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 					th.DiffStat = &ds
 				}
 			}
-		})
+		}
+		s.eachListedThread(show)
+		for _, th := range s.read.byID {
+			if th != nil {
+				show(th)
+			}
+		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)
 		}

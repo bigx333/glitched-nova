@@ -84,6 +84,7 @@ func TestThreadCountsWhatDiffsShows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want("after Diffs loaded", 2)
 	if diff.DiffStat != stat(th.ID) {
 		t.Errorf("Diffs shows %+v, the thread %+v", diff.DiffStat, stat(th.ID))
 	}

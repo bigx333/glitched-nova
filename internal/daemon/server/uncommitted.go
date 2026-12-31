@@ -75,26 +75,23 @@ func (s *Server) recountUncommitted(ctx context.Context) {
 	}
 }
 
+// countUncommitted stores how much is uncommitted in dir, as Diffs shows it, and
+// tells the apps if that is news. Only the one worker calls it, so that an older
+// count never replaces a newer one.
 func (s *Server) countUncommitted(ctx context.Context, dir string) {
 	if s.checkGitDir(dir) != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, recountTimeout)
 	defer cancel()
-	diff, err := s.git.DiffUncommitted(ctx, dir, "")
+	stat, err := s.git.CountUncommitted(ctx, dir)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("count the uncommitted changes", "folder", dir, "err", err)
 		}
 		return
 	}
-	s.noteUncommitted(ctx, dir, diff.DiffStat)
-}
-
-// noteUncommitted stores how much is uncommitted in dir, as Diffs shows it, and tells
-// the apps if that is news.
-func (s *Server) noteUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) {
-	news, err := s.store.SetUncommitted(ctx, dir, "", stat)
+	news, err := s.store.SetUncommitted(ctx, dir, stat)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("store the uncommitted changes", "folder", dir, "err", err)
@@ -109,4 +106,12 @@ func (s *Server) noteUncommitted(ctx context.Context, dir string, stat protocol.
 		Timestamp: time.Now().UTC(),
 		GitChange: &protocol.GitChangeDelta{WorktreePath: dir, Cause: "count", DiffStat: &stat},
 	})
+}
+
+// compareUncommitted has dir counted again if its threads show another number than
+// stat, which Diffs is about to show.
+func (s *Server) compareUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) {
+	if same, err := s.store.UncommittedIs(ctx, dir, stat); err == nil && !same {
+		s.uncommitted.recount(dir)
+	}
 }

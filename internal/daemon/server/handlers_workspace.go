@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -327,7 +326,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if p.ThreadID != "" {
 			s.recordBranch(ctx, p.ThreadID, status)
 		}
-		s.emitGitChange(ctx, p.ThreadID, dir, status, "invocation")
+		s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		return status, nil
 
 	case protocol.MethodGitDiff:
@@ -453,7 +452,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		default:
 			res, err := s.git.DiffUncommitted(ctx, dir, p.Path)
 			if err == nil && p.Path == "" {
-				s.noteUncommitted(ctx, dir, res.DiffStat)
+				s.compareUncommitted(ctx, dir, res.DiffStat)
 			}
 			return res, err
 		}
@@ -529,7 +528,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if status, serr := s.git.Status(ctx, dir); serr == nil {
-			s.emitGitChange(ctx, p.ThreadID, dir, status, "invocation")
+			s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		}
 		return protocol.GitCommitResult{SHA: sha, Signed: p.Sign}, nil
 
@@ -562,7 +561,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		s.search.Invalidate(top)
 		// The folder as the thread has it: git may know it by another name.
 		if status, serr := s.git.Status(ctx, dir); serr == nil {
-			s.emitGitChange(ctx, p.ThreadID, dir, status, "invocation")
+			s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		}
 		return res, nil
 
@@ -606,22 +605,12 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
-func (s *Server) emitGitChange(ctx context.Context, threadID, worktreePath string, status protocol.GitStatus, cause string) {
+func (s *Server) emitGitChange(threadID, worktreePath string, status protocol.GitStatus, cause string) {
 	dirty := make([]string, 0, len(status.Staged)+len(status.Modified)+len(status.Untracked))
 	dirty = append(dirty, status.Staged...)
 	dirty = append(dirty, status.Modified...)
 	dirty = append(dirty, status.Untracked...)
-	var stat protocol.DiffStat
-	if !status.Clean {
-		stat = status.DiffStat
-		// The status doesn't count the lines of untracked files.
-		if diff, err := s.git.DiffUncommitted(ctx, worktreePath, ""); err == nil {
-			stat = diff.DiffStat
-		}
-	}
-	if _, err := s.store.SetUncommitted(ctx, worktreePath, threadID, stat); err != nil {
-		slog.Error("store the uncommitted changes", "folder", worktreePath, "err", err)
-	}
+	s.uncommitted.recount(worktreePath)
 	s.engine.Hub().PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaGitChange,
 		ThreadID:  threadID,
@@ -631,7 +620,6 @@ func (s *Server) emitGitChange(ctx context.Context, threadID, worktreePath strin
 			Branch:       status.Branch,
 			HeadSHA:      status.HeadSHA,
 			Cause:        cause,
-			DiffStat:     &stat,
 			DirtyPaths:   dirty,
 		},
 	})
