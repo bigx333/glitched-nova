@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -132,7 +133,9 @@ func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name 
 	if e.outlives(current) {
 		return
 	}
-	_ = e.closeUnanswered(ctx, current)
+	if err := e.closeUnanswered(ctx, current); errors.Is(err, store.ErrNotFound) {
+		return // answered just now
+	}
 	open, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if err == nil && len(open) == 0 && runID != "" {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, protocol.ThreadStatusWorking, runID, false)

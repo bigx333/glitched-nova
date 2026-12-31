@@ -2472,7 +2472,9 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
-	if err := e.store.DismissRuntimeRequestAs(ctx, requestID, answerState); err != nil {
+	if err := e.store.DismissRuntimeRequestAs(ctx, requestID, answerState); errors.Is(err, store.ErrNotFound) {
+		return e.store.GetRuntimeRequest(ctx, requestID) // Its agent took it back just now.
+	} else if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
 	e.answerAsk(existing, false)
@@ -5690,7 +5692,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
-			_ = e.closeUnanswered(ctx, current)
+			if err := e.closeUnanswered(ctx, current); errors.Is(err, store.ErrNotFound) {
+				continue // answered just now
+			}
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{

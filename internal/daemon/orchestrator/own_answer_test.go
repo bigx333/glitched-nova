@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,6 +204,25 @@ func TestTurnThatEndsAsItsProcessTakesTheAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The agent takes a question back, and its card is about to close as open when the
+// answer comes.
+func TestQuestionTakenBackKeepsAnAnswerThatWasFirst(t *testing.T) {
+	r := newCardRig(t, false, provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "ask", Kind: protocol.RequestKindClarify, Title: "Approve the plan"}}})
+	card := openPlan(t, r.eng, r.st, r.th.ID)
+	as := r.eng.liveSession(r.th.ID)
+	as.mu.Lock()
+	as.requestNames[card.ID] = "taken back"
+	as.mu.Unlock()
+	r.answer(card.ID)
+	if err := r.eng.closeUnanswered(t.Context(), card); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("closing it: %v", err)
+	}
+	if got, err := r.st.GetRuntimeRequest(t.Context(), card.ID); err != nil || got.Status != protocol.RequestStatusResolved {
+		t.Errorf("the card is %s, %v", got.Status, err)
+	}
+	r.waitState(card.ID, store.AnswerOwed)
 }
 
 // Its card can't be closed, so it still looks answered.
