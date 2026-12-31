@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -145,5 +146,200 @@ func TestAFailedLaunchGetsItsFilesFromAnUpdatedHub(t *testing.T) {
 	}
 	if d := st.DismissPendingLaunch("pending-1"); d.Text != "read this" || len(d.Files) != 1 {
 		t.Errorf("draft %+v, want the prompt with its file", d)
+	}
+}
+
+// Stop without a shutdown hook, either before reaching the hub or with its
+// answer still in flight. Only the device file survives.
+func TestLaunchSurvivesAForcedStop(t *testing.T) {
+	for name, calls := range map[string]int{"offline": 1, "lost reply": 2} {
+		t.Run(name, func(t *testing.T) {
+			arrived := calls == 2
+			d := &device{}
+			threads := map[string]protocol.Launch{}
+			hub := &flakyHub{}
+			st := d.open(t, hub)
+			p := protocol.LaunchStartParams{Title: "Go", ProjectName: "Editor", Thread: &protocol.ThreadCreateParams{
+				InitialPrompt: "Fix the parser", ProjectID: "proj", HostID: "machine",
+				WorktreeMode: "existing_worktree", WorktreePath: "/work", BaseBranch: "topic",
+				ProviderID: "provider", ModelID: "m", Effort: protocol.EffortHigh,
+				PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess,
+				AttachmentIDs: []string{"a"},
+			}}
+			file := protocol.Attachment{ID: "a", Filename: "example.txt"}
+			var atStop []byte
+			hub.reply = func(got protocol.LaunchStartParams) (protocol.Launch, error) {
+				if l, ok := threads[got.ID]; ok {
+					return l, nil
+				}
+				l := protocol.NewLaunch(got, time.Now())
+				l.Rev, l.Status, l.Thread = 2, protocol.LaunchDone, &protocol.Thread{ID: "real"}
+				threads[got.ID] = l
+				atStop = d.file // after accepting the ID, before returning the reply
+				return l, nil
+			}
+			if arrived {
+				connect(st)
+			}
+			id := st.StartLaunch(p, file)
+			p.ID = id
+			if arrived {
+				d.file = atStop
+			} else if len(hub.ids) != 0 {
+				t.Fatal("called the hub while disconnected")
+			}
+			st = d.open(t, hub)
+			pl := st.PendingLaunch(id)
+			if pl == nil || pl.Failed || !reflect.DeepEqual(pl.request, &p) || !reflect.DeepEqual(pl.Attachments, []protocol.Attachment{file}) || st.ActivePendingStepLabel(id) != "Waiting for the hub" {
+				t.Fatalf("restored launch = %+v, file %s", pl, d.file)
+			}
+			if _, ok := st.FindThread(id); !ok {
+				t.Fatal("waiting thread missing from the list")
+			}
+			connect(st)
+			if len(threads) != 1 || st.LaunchedThread(id) != "real" || len(st.UnsentMessages) != 0 || len(hub.ids) != calls {
+				t.Fatalf("starts %v, threads %+v, outbox %+v", hub.ids, threads, st.UnsentMessages)
+			}
+			st = d.open(t, hub)
+			connect(st)
+			if len(st.UnsentMessages) != 0 || len(hub.ids) != calls {
+				t.Fatal("replayed a confirmed launch")
+			}
+		})
+	}
+}
+
+func TestRefusedLaunchStaysUntilTakenBackOrRetried(t *testing.T) {
+	hub := &flakyHub{reply: func(p protocol.LaunchStartParams) (protocol.Launch, error) {
+		return protocol.Launch{}, protocol.NewRPCError(protocol.ErrCodeNotFound, "missing project", false)
+	}}
+	d := &device{}
+	st := d.open(t, hub)
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{InitialPrompt: "Try this", ProjectID: "p"}}, protocol.Attachment{ID: "a"})
+	connect(st)
+	st = d.open(t, hub)
+	connect(st)
+	if pl := st.PendingLaunch(id); pl == nil || !pl.Failed || pl.Error != "missing project" || len(hub.ids) != 1 {
+		t.Fatalf("launch %+v, starts %v", pl, hub.ids)
+	}
+	st.RetryLaunch(id)
+	if len(hub.ids) != 2 || hub.ids[1] != id {
+		t.Fatalf("retry %v", hub.ids)
+	}
+	d.err = errors.New("disk full")
+	st.DismissLaunchToDraft(id)
+	if st.PendingLaunch(id) == nil || !st.Draft(NewThreadChat("p")).Empty() {
+		t.Fatal("took back an unsent launch still on disk")
+	}
+	d.err = nil
+	st.DismissLaunchToDraft(id)
+	if draft := st.Draft(NewThreadChat("p")); draft.Text != "Try this" || len(draft.Files) != 1 || len(d.open(t, hub).UnsentMessages) != 0 {
+		t.Fatalf("draft %+v, file %s", draft, d.file)
+	}
+}
+
+func TestWaitingCaptainStaysWithItsHub(t *testing.T) {
+	d := &device{}
+	captain := protocol.CaptainCreateParams{Title: "Review", ProjectID: "p", HostID: "box", ModelID: "m", AutoStart: true}
+	hub := &flakyHub{reply: func(p protocol.LaunchStartParams) (protocol.Launch, error) {
+		if p.Captain == nil || !reflect.DeepEqual(*p.Captain, captain) {
+			t.Fatalf("got %+v", p)
+		}
+		l := protocol.NewLaunch(p, time.Now())
+		l.Rev = 1
+		return l, nil
+	}}
+	st := d.open(t, hub)
+	st.OpenNewCaptainModal()
+	d.err = errors.New("disk full")
+	if id := st.StartLaunch(protocol.LaunchStartParams{Captain: &captain}); id != "" || !st.ShowNewCaptainModal {
+		t.Fatal("closed the Captain form before saving the launch")
+	}
+	d.err = nil
+	id := st.StartLaunch(protocol.LaunchStartParams{Captain: &captain})
+	if st.ShowNewCaptainModal {
+		t.Fatal("kept the Captain form after saving the launch")
+	}
+	st = d.open(t, hub)
+	st.ShowCaptains(nil)
+	if len(st.Captains) != 1 || st.Captains[0].ID != id || !st.PendingLaunch(id).Waiting {
+		t.Fatalf("captains %+v", st.Captains)
+	}
+	st.SwitchToHub(HubProfileView{ID: "b"})
+	connect(st)
+	if st.PendingLaunch(id) != nil || len(hub.ids) != 0 {
+		t.Fatal("another hub got the Captain")
+	}
+	st.SetConnection(ConnReconnecting)
+	st.SwitchToHub(HubProfileView{ID: "a"})
+	connect(st)
+	if len(hub.ids) != 1 || hub.ids[0] != id || len(st.UnsentMessages[id]) != 1 || st.UnsentMessages[id][0].LaunchStatus != protocol.LaunchRunning {
+		t.Fatalf("starts %v, outbox %+v", hub.ids, st.UnsentMessages)
+	}
+}
+
+func TestLaunchKeptThroughSetupAndFailure(t *testing.T) {
+	d := &device{}
+	hub := &flakyHub{reply: func(p protocol.LaunchStartParams) (protocol.Launch, error) {
+		l := protocol.NewLaunch(p, time.Now())
+		l.Rev = 1
+		return l, nil
+	}}
+	st := d.open(t, hub)
+	connect(st)
+	p := protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{
+		InitialPrompt: "read this", ProjectID: "p", AttachmentIDs: []string{"a"},
+	}}
+	id := st.StartLaunch(p, protocol.Attachment{ID: "a"})
+	p.ID = id
+	st = d.open(t, hub)
+	if pl := st.PendingLaunch(id); pl == nil || pl.InitialPrompt != "read this" || len(pl.Attachments) != 1 || pl.Failed {
+		t.Fatalf("offline during setup: %+v", pl)
+	}
+	connect(st)
+	if len(hub.ids) != 1 {
+		t.Fatalf("restarted a known launch: %v", hub.ids)
+	}
+	l := protocol.NewLaunch(p, time.Now())
+	l.Rev, l.Status, l.Error = 2, protocol.LaunchFailed, "worktree gone"
+	st.ApplyLaunch(l)
+	st = d.open(t, hub)
+	st.ApplyLaunches(nil, time.Now().Add(time.Minute))
+	if pl := st.PendingLaunch(id); pl == nil || !pl.CanEditPrompt() || pl.Error != l.Error || len(pl.Attachments) != 1 {
+		t.Fatalf("lost failed setup: %+v", pl)
+	}
+	st.RetryLaunch(id)
+	if len(hub.calls) != 2 || hub.calls[1] != protocol.MethodLaunchRetry {
+		t.Fatalf("calls: %v", hub.calls)
+	}
+	l.Rev, l.Status, l.Thread = 3, protocol.LaunchDone, &protocol.Thread{ID: "real"}
+	st.ApplyLaunch(l)
+	if len(d.open(t, hub).UnsentMessages) != 0 {
+		t.Fatal("copy left after the thread started")
+	}
+}
+
+func TestUnknownLaunchOutcomeExpiresWithoutAnotherStart(t *testing.T) {
+	d := &device{}
+	hub := &flakyHub{lost: 5}
+	st := d.open(t, hub)
+	connect(st)
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{InitialPrompt: "only once"}})
+	msg := st.UnsentMessages[id][0]
+	msg.At = time.Now().Add(-waitingLimit - time.Minute)
+	st.SaveUnsentMessage(id, msg)
+	st = d.open(t, hub)
+	connect(st)
+	for range 2 {
+		pl := st.PendingLaunch(id)
+		if pl == nil || !pl.Failed || pl.InitialPrompt != "only once" || pl.RetryFn != nil {
+			t.Fatalf("expired launch: %+v", pl)
+		}
+		st.RetryLaunch(id)
+		st = d.open(t, hub)
+		connect(st)
+	}
+	if len(hub.ids) != 1 {
+		t.Fatalf("started again after the hub could have forgotten: %v", hub.ids)
 	}
 }

@@ -152,6 +152,12 @@ func galleryScenes() []galleryScene {
 			g.clickAccessPrefix("Plan mode")
 		}},
 		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-access", setup: func(g *gallery) {
+			planScene("", "")(g)
+			g.st.ActiveRequests[galleryChatThread][0].FullAccessProblem = "Claude Code was started without it. It can have it from your next message on."
+			g.settle()
+			g.clickAccessPrefix("Access for this plan")
+		}},
 		{name: "chat-plan-approved", setup: planScene("allow", "")},
 		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
 		{name: "chat-answers", setup: answersScene(false)},
@@ -634,6 +640,7 @@ func planScene(decision, note string) func(*gallery) {
 		tid := galleryChatThread
 		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
 		phase := protocol.TurnPhaseRunning
+		g.st.Hosts = []protocol.Host{{ID: "local", IsLocal: true, Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, Capabilities: []string{protocol.CapabilityPlanAccess}}}
 		g.st.ActiveRequests[tid] = nil
 		if decision == "" {
 			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}

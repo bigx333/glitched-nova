@@ -240,7 +240,7 @@ func (h *History) Ensure() {
 
 	hub := st.PinHub()
 	cache, hasCache := hub.(state.LocalHistoryCache)
-	latest := protocol.MessageListParams{ThreadID: h.threadID, Limit: latestPage}
+	latest := protocol.MessageListParams{ThreadID: h.threadID, Limit: latestPage, PageTurnItems: true}
 	var since int64
 	if hasCache && !h.loaded && !h.ownCopy && len(st.ActiveMessages[h.threadID]) == 0 {
 		h.ownCopy = true

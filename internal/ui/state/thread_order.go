@@ -219,8 +219,8 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
 // next save. The hub shown now gets it, or none if another one is shown before
-// it is sent; done isn't told after such a switch. The worktree folder, the
-// sidebar's order and sandbox sizes are saved separately.
+// it is sent; done isn't told after such a switch. The worktree folder,
+// sidebar order, sandbox sizes and settings text are saved separately.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
@@ -338,6 +338,13 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		}
 		s.Touch(DomainData)
 	case err == nil:
+		// A queued snapshot may predate a confirmed patch. The text is
+		// omitted from ordinary saves, so keep its current values.
+		save.prefs.UserName = s.Preferences.UserName
+		save.prefs.UserEmail = s.Preferences.UserEmail
+		save.prefs.GlobalInstructions = s.Preferences.GlobalInstructions
+		save.prefs.IssuePrefix = s.Preferences.IssuePrefix
+		save.prefs.BackgroundImage = s.Preferences.BackgroundImage
 		if s.hubPrefs != nil {
 			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent, nor is the order
 			save.prefs.SidebarThreadOrder = s.hubPrefs.SidebarThreadOrder

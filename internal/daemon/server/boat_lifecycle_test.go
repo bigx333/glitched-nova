@@ -913,7 +913,7 @@ func TestBoatsAreRenewedAtOnce(t *testing.T) {
 		id := fmt.Sprintf("boat-%d", i)
 		if _, err := hub.Store().UpsertHost(ctx, protocol.Host{
 			ID: id, Name: id, Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true, HTTPURL: box.URL,
-			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, SandboxState: sandbox.StateRunning},
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, SandboxState: sandbox.StateRunning, Managed: true},
 		}); err != nil {
 			t.Fatal(err)
 		}

@@ -52,9 +52,11 @@ func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID, metho
 	if len(ids) == 0 {
 		return ids, nil
 	}
-	if err := s.enterSandbox(ctx, hostID, method); err != nil {
+	leave, err := s.enterSandbox(ctx, hostID, method)
+	if err != nil {
 		return nil, err
 	}
+	defer leave()
 	cli, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
 		return nil, err
@@ -165,6 +167,9 @@ func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method, commandID 
 		}
 		return p, nil
 	}), true)
+	if err == nil {
+		s.noteSandboxUse(ctx, hostID)
+	}
 	var refused *protocol.RPCError
 	if err != nil && !errors.As(err, &refused) {
 		err = fmt.Errorf("%w. "+protocol.MayHaveArrived, err)

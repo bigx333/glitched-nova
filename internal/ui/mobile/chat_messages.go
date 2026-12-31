@@ -244,7 +244,9 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 		return
 	}
 	title := "Setting up workspace…"
-	if pl.Failed {
+	if pl.Waiting {
+		title = state.WaitingForHub
+	} else if pl.Failed {
 		title = "Setup failed"
 	} else if strings.TrimSpace(pl.HostLabel) != "" {
 		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
@@ -361,6 +363,20 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 								mygo.Haptics.Selection()
 								retryFn()
 							})
+					}
+					if pl.CanEditPrompt() {
+						Button("mobile-setup-edit-"+pendingID, ButtonSpec{Label: "Edit"}).
+							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							OnClick(func() { s.dismissLaunch(st, pendingID, false) })
+						Button("mobile-setup-discard-"+pendingID, ButtonSpec{Variant: ButtonDanger, Label: "Discard"}).
+							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							OnClick(func() {
+								st.DismissPendingLaunch(pendingID)
+								if st.PendingLaunch(pendingID) == nil {
+									s.leaveThread(st, pendingID, false)
+								}
+							})
+						return
 					}
 					Button("mobile-setup-dismiss-"+pendingID, ButtonSpec{Variant: ButtonDanger, Label: "Dismiss"}).
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
@@ -494,15 +510,15 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 
 // renderMessageItem shows a message, or the part of a reply that entry says.
 func renderMessageItem(st *state.AppState, s *Shell, threadID, key string, entry func() timeline.Entry) {
-	msg, ok := findMessageByKey(st, threadID, key)
-	if !ok {
-		return
-	}
 	msgFn := func() protocol.Message {
-		_ = st.TrackThreadMessages(threadID)
-		m, _ := findMessageByKey(st, threadID, key)
-		return m
+		st.TrackThreadMessages(threadID)
+		msgs := st.MessagesFor(threadID)
+		if i := entry().MessageIdx; i >= 0 && i < len(msgs) && (msgs[i].ID == key || msgs[i].ID == "") {
+			return msgs[i]
+		}
+		return protocol.Message{} // the row is going away
 	}
+	msg := ui.Untrack(msgFn)
 	ui.DynamicOn(func() timeline.Kind {
 		if kind := timeline.MessageKind(msgFn()); kind != timeline.KindAgentMessage {
 			return kind
@@ -1170,13 +1186,18 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 func renderBackgroundRow(st *state.AppState, threadID string, stop func()) {
 	ui.Column().Key("mobile-background").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-			theme.WaitingSign(state.BackgroundTitle, typeScale[Meta].Size)
+			chat.BackgroundSign(st, threadID, typeScale[Meta].Size)
 			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
-		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+		chat.BackgroundList(st, threadID, func(name, stopID string, took func() string) {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(3, 0, 3, 24)).Children(func() {
-				Label(Meta, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				Label(Meta, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1), mygostyle.Basis(0))
 				theme.Tabular(LabelBind(Meta, took, theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				if stopID != "" {
+					Button("mobile-background-stop-"+stopID, ButtonSpec{Label: "Stop", AccessLabel: "Stop " + name, Compact: true}).OnClick(func() {
+						st.StopBackground(phoneRunCall(st), threadID, stopID)
+					})
+				}
 			})
 		})
 	})

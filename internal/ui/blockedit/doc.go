@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 )
 
@@ -59,12 +60,13 @@ type Doc struct {
 	// closerScans counts the lines parse read looking for a closing fence.
 	closerScans int
 	// composing says an input method composes in the editor (noteSpans).
-	composing bool
+	composing *ui.Signal[bool]
 }
 
 // New returns a draft of markdown, as Restore reads it.
 func New(markdown string) *Doc {
 	d := &Doc{blockOf: map[string]string{}, info: map[string]codeInfo{}, cleared: -1}
+	d.composing = ui.NewSignal(false)
 	d.rt = richtext.NewDocument(d.textOf(markdown))
 	d.rt.IdentifyParagraphs(d.newID)
 	return d

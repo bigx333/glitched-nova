@@ -47,9 +47,9 @@ func (e *Engine) updateRunStatus(ctx context.Context, runID string, status proto
 	if status == protocol.RunStatusRunning { // They go with its next text.
 		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt)
 	}
-	return e.withUnstored(runID, func(texts []protocol.Message) error {
-		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt, texts...)
-	})
+	update := store.RunUpdate{ID: runID, Status: status, ProviderSessionID: providerSessionID, Error: errMsg, Usage: usage, CompletedAt: completedAt}
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{RunUpdate: &update}, e.publishStored)
+	return err
 }
 
 // withUnstored forgets the unstored texts of a run once save has stored them. It
@@ -65,57 +65,82 @@ func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) 
 	return nil
 }
 
-// endUnstored reports whether a turn of the thread is over, but its end can't be
-// stored so far.
-func (e *Engine) endUnstored(threadID string) bool {
+// textUnstored also finds the last text of a removed session, or a message
+// split off earlier in the turn. A fork can only copy what's in the store.
+func (e *Engine) textUnstored(threadID string) bool {
+	e.unstoredMu.Lock()
+	defer e.unstoredMu.Unlock()
+	for _, texts := range e.unstored {
+		if len(texts) > 0 && texts[0].ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) retryingEnd(threadID string) bool {
 	_, ok := e.unstoredEnds.Load(threadID)
 	return ok
 }
 
+// endUnstored includes the checkpoint. Until the turn commits its capture,
+// turnEnding covers it. Then the outbox does, also between attempts and
+// after a restart. New input needn't wait for git, but rollback must.
+func (e *Engine) endUnstored(threadID string) bool {
+	if e.retryingEnd(threadID) {
+		return true
+	}
+	if e.snapshots == nil {
+		return false
+	}
+	if e.turnEnding(threadID) {
+		return true
+	}
+	pending, err := e.store.EventSink().HasUnfinishedEffect(context.Background(), threadID, EffectCheckpointCapture)
+	return err != nil || pending
+}
+
 const (
 	storeRetry     = 100 * time.Millisecond // The first wait. Each is twice the one before.
-	storeRetryMax  = time.Second
+	storeRetryMax  = time.Second            // Until the user hears of it.
+	storeRetrySlow = 5 * time.Second        // From then on.
 	storeTellAfter = 2 * time.Second
 	storeTellAgain = 30 * time.Second // For apps that connect meanwhile. The others show it once.
 )
 
 // untilStored repeats save, which stores the end of a run, until it works: the
 // disk may be full. The user hears of it, and the turn isn't over meanwhile, also
-// if the agent's process is gone: hasActiveRun says so. If
-// it returns false, the session or the daemon had to end first, and the run must
-// not count as finished: the next start of the daemon ends it as cut off.
+// if the agent's process is gone: hasActiveRun says so. Nobody else ends the run,
+// so this goes on as long as the daemon. If it returns false, the daemon had to
+// end first, and the run must not count as finished: the next start ends it as
+// cut off.
 func (e *Engine) untilStored(as *activeSession, runID string, save func() error) bool {
 	stored := func(err error) bool { return err == nil || errors.Is(err, store.ErrNotFound) } // Its thread may be deleted.
 	err := save()
 	if stored(err) {
 		return true
 	}
-	e.unstoredEnds.Store(as.threadID, true)
-	defer e.unstoredEnds.Delete(as.threadID)
-	var canceled <-chan struct{}
-	if as.ctrl != nil {
-		canceled = as.ctrl.Context().Done()
+	if _, held := e.unstoredEnds.LoadOrStore(as.threadID, nil); !held {
+		defer e.unstoredEnds.Delete(as.threadID)
 	}
+	log.Printf("orchestrator: the end of run %s on thread %s was not stored, trying again: %v", runID, as.threadID, err)
+	closing := e.closing
 	began, told, until := time.Now(), time.Time{}, time.Time{}
-	for wait := storeRetry; ; wait = min(2*wait, storeRetryMax) {
-		log.Printf("orchestrator: the end of run %s on thread %s was not stored: %v", runID, as.threadID, err)
-		if until.IsZero() && e.closed.Load() {
-			until = time.Now().Add(e.lastTextLimit)
-		}
+	longest := storeRetryMax
+	for wait := storeRetry; ; wait = min(2*wait, longest) {
 		if errors.Is(err, store.ErrClosed) || !until.IsZero() && time.Now().After(until) {
+			log.Printf("orchestrator: the end of run %s on thread %s was not stored: %v", runID, as.threadID, err)
 			return false
 		}
 		if time.Since(began) >= storeTellAfter && time.Since(told) >= storeTellAgain {
-			told = time.Now()
+			told, longest = time.Now(), storeRetrySlow
 			e.tellOfStoring(as, runID, err)
 		}
 		select {
 		case <-time.After(wait):
-		case <-canceled:
-			canceled = nil
-			if until.IsZero() {
-				until = time.Now().Add(e.lastTextLimit)
-			}
+		case <-closing:
+			closing, wait, longest = nil, storeRetry, storeRetryMax
+			until = time.Now().Add(e.lastTextLimit)
 		}
 		if err = save(); stored(err) {
 			if !told.IsZero() {

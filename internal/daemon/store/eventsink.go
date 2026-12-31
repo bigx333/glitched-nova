@@ -9,6 +9,10 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+// EffectTurnStart starts the turn of a run. Who claims it ends the run, or
+// passes it on to the session that does.
+const EffectTurnStart = "provider_turn.start"
+
 // OutboxStatus tracks lifecycle state of a durable side-effect in effect_outbox.
 type OutboxStatus string
 
@@ -92,9 +96,13 @@ type CommitRequest struct {
 	CommandID            string
 	CommandType          string
 	ThreadID             string
+	RunUpdate            *RunUpdate
 	ProjectionStatements []sqlite.Statement
 	Events               []EventInput
 	Effects              []EffectInput
+	// TakeStart ends a run whose start nobody has claimed yet, and retires that
+	// start. Whoever has claimed it ends the run instead, so then it does nothing.
+	TakeStart *RunUpdate
 	// AcceptedAt is the time of the receipt (default: now).
 	AcceptedAt time.Time
 }
@@ -102,6 +110,7 @@ type CommitRequest struct {
 // CommitResult reports the outcome of EventSink.Commit.
 type CommitResult struct {
 	Duplicate bool
+	TookStart bool // See CommitRequest.TakeStart.
 	Receipt   *CommandReceipt
 	Events    []StoredEvent
 	EffectIDs []int64
@@ -157,6 +166,10 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		return CommitResult{}, ErrClosed
 	}
 
+	return e.commitLocked(ctx, req)
+}
+
+func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	if req.CommandID != "" {
 		existing, err := queryReceiptConn(ctx, e.store.writer, req.CommandID)
 		if err != nil {
@@ -177,6 +190,31 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 	}
 
 	stmts := make([]sqlite.Statement, 0, len(req.ProjectionStatements)+len(req.Events)+len(req.Effects)+1)
+	if req.RunUpdate != nil {
+		updates, err := req.RunUpdate.statements(ctx, e.store.writer, &req)
+		if err != nil {
+			return CommitResult{}, mapSQLiteError(err)
+		}
+		stmts = append(stmts, updates...)
+	}
+	took := false
+	if u := req.TakeStart; u != nil {
+		rows, err := e.store.writer.Query(ctx, `SELECT id FROM effect_outbox
+			WHERE thread_id = ? AND kind = ? AND status = 'pending' AND json_extract(payload_json, '$.runId') = ?`, req.ThreadID, EffectTurnStart, u.ID)
+		if err != nil {
+			return CommitResult{}, mapSQLiteError(err)
+		}
+		if took = len(rows.Values) > 0; took {
+			updates, err := u.statements(ctx, e.store.writer, &req)
+			if err != nil {
+				return CommitResult{}, mapSQLiteError(err)
+			}
+			stmts = append(append(stmts, updates...), sqlite.Statement{
+				SQL:  `UPDATE effect_outbox SET status = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{string(OutboxStatusRetired), timeToInt64(now), rows.Values[0][0]},
+			})
+		}
+	}
 	stmts = append(stmts, req.ProjectionStatements...)
 
 	recorded := false
@@ -295,6 +333,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 
 	out := CommitResult{
 		Duplicate: false,
+		TookStart: took,
 		Events:    preparedEvents,
 		EffectIDs: effectIDs,
 	}
@@ -538,11 +577,20 @@ func (e *EventSink) ClaimOutboxEffects(ctx context.Context, threadID string, lim
 
 // CompleteOutboxEffect marks an outbox effect as completed.
 func (e *EventSink) CompleteOutboxEffect(ctx context.Context, id int64) error {
+	return e.finishOutboxEffect(ctx, id, OutboxStatusCompleted)
+}
+
+// RetireOutboxEffect records a skipped effect that should not be replayed.
+func (e *EventSink) RetireOutboxEffect(ctx context.Context, id int64) error {
+	return e.finishOutboxEffect(ctx, id, OutboxStatusRetired)
+}
+
+func (e *EventSink) finishOutboxEffect(ctx context.Context, id int64, status OutboxStatus) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := e.store.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE effect_outbox SET status = ?, last_error = '', updated_at = ? WHERE id = ?`,
-			Args: []any{string(OutboxStatusCompleted), nowNS, id},
+			Args: []any{string(status), nowNS, id},
 		},
 	})
 	if err != nil {
@@ -620,6 +668,35 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 		return 0, nil
 	}
 	return results[0].Changes, nil
+}
+
+// LatestCheckpointStatus looks up the capture of the newest settled turn,
+// never one for a previous run. The run and its optional capture commit
+// together, so no matching job means none, even after a restart. A wait
+// already stored its turn, though the run can end later.
+func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string) (OutboxStatus, error) {
+	rows, err := e.store.readQuery(ctx, `SELECT COALESCE(
+		(SELECT status FROM effect_outbox WHERE thread_id = r.thread_id AND kind = ?
+		 AND json_extract(payload_json, '$.runId') = r.id ORDER BY id DESC LIMIT 1),
+		(SELECT 'completed' FROM checkpoints WHERE thread_id = r.thread_id AND run_id = r.id LIMIT 1),
+		'retired')
+		FROM runs r WHERE thread_id = ? AND status NOT IN ('starting', 'running')
+		ORDER BY ordinal DESC LIMIT 1`, EffectCheckpointCapture, threadID)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return OutboxStatus(asString(rows.Values[0][0])), nil
+}
+
+// HasUnfinishedEffect checks both states in one read so a claim or a retry
+// can't move the effect out of sight between two queries.
+func (e *EventSink) HasUnfinishedEffect(ctx context.Context, threadID, kind string) (bool, error) {
+	rows, err := e.store.readQuery(ctx, `SELECT 1 FROM effect_outbox
+		WHERE thread_id = ? AND kind = ? AND status IN ('pending', 'claimed') LIMIT 1`, threadID, kind)
+	if err != nil {
+		return false, err
+	}
+	return len(rows.Values) > 0, nil
 }
 
 // ListOutboxEffects returns outbox rows filtered optionally by threadID and status.

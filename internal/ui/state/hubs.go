@@ -128,16 +128,19 @@ func (s *AppState) ActiveHubLabel() string {
 // another epoch in the same step, so that no answer of the last hub counts as
 // one of the next. Use SwitchToHub to drop the last hub's data as well.
 func (s *AppState) SetActiveHub(hub HubProfileView) {
-	if was := s.ActiveHub.ID; was != "" && was != hub.ID { // "" until the hubs are loaded
+	if was := s.ActiveHub.Key(); was != "" && was != hub.Key() { // "" until the hubs are loaded
 		s.beginHubEpoch()
+		s.hideUnsentLaunches()
 	}
 	s.ActiveHub = hub
+	s.restoreUnsentLaunches()
 }
 
 // beginHubEpoch makes the calls under way obsolete, and forgets what reads were
 // compared with, the retries, and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	clear(s.read.refresh)
 	s.Retries.forget()
 	clear(s.sentEditCalls)
 	for _, e := range s.messageEdits { // Views on screen keep theirs.
@@ -214,6 +217,8 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.earlierThan = nil
 	s.afterCopy = nil
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
+	s.EarlierSteps = make(map[string][]protocol.EarlierItems)
+	s.refreshingSteps = nil
 	s.ActiveRequests = make(map[string][]protocol.RuntimeRequest)
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
@@ -323,6 +328,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Tabs = nil
 	s.ActiveTabID = ""
 	s.NewTab(Route{Kind: RouteNew})
+	s.restoreUnsentLaunches()
 	s.Notify()
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // What the phone's contents of a chat share with the desktop's.
@@ -24,10 +25,25 @@ const (
 
 // ContentsItem is a message in the contents of a chat.
 type ContentsItem struct {
-	EntryIdx  int
-	MessageID string
-	Role      ContentsRole
-	Label     string
+	EntryIdx   int
+	messageIdx int
+	MessageID  string
+	Role       ContentsRole
+	Label      string
+}
+
+// CurrentLabel keeps a visible preview up to date without remaking the
+// contents of the whole chat as the agent writes.
+func (it ContentsItem) CurrentLabel(st *state.AppState, threadID string) string {
+	if it.Role == ContentsAgent {
+		st.TrackThreadRows(threadID)
+		msgs := st.MessagesFor(threadID)
+		if i := it.messageIdx; i >= 0 && i < len(msgs) && msgs[i].ID == it.MessageID && msgs[i].Status == "streaming" {
+			st.TrackThreadMessages(threadID)
+			return contentsLabel(msgs[i])
+		}
+	}
+	return it.Label
 }
 
 // ChatContents lists the user and agent messages of the timeline in
@@ -36,9 +52,7 @@ func ChatContents(entries []timelineEntry, msgs []protocol.Message) []ContentsIt
 	return contentsLabels(nil).contents(entries, msgs)
 }
 
-// contentsLabels are the labels made before, by message. Each part of a reply
-// that streams in makes the contents again, and only its own label is new then.
-// nil keeps none.
+// contentsLabels are the labels made before, by message. nil keeps none.
 type contentsLabels map[string]struct{ text, label string }
 
 func (l contentsLabels) of(m protocol.Message) string {
@@ -82,7 +96,7 @@ func (l contentsLabels) contents(entries []timelineEntry, msgs []protocol.Messag
 		if label == "" {
 			label = "Message"
 		}
-		items = append(items, ContentsItem{EntryIdx: i, MessageID: m.ID, Role: role, Label: label})
+		items = append(items, ContentsItem{EntryIdx: i, messageIdx: e.MessageIdx, MessageID: m.ID, Role: role, Label: label})
 	}
 	return items
 }

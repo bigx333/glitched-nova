@@ -37,10 +37,11 @@ import (
 // mockSandboxAdapter implements sandbox.Adapter, sandbox.Forker, and sandbox.Snapshotter
 // for deterministic E2E server tests without external network or Docker dependencies.
 type mockSandboxAdapter struct {
-	edgesMu sync.Mutex
-	edges   map[string]*httptest.Server // the proxies of edgeEndpoint, by the address behind them
-	onFile  atomic.Pointer[func()]      // runs before an attachment goes through one of them
-	onStart atomic.Pointer[func()]      // runs before a sandbox wakes
+	edgesMu  sync.Mutex
+	edges    map[string]*httptest.Server // the proxies of edgeEndpoint, by the address behind them
+	onFile   atomic.Pointer[func()]      // runs before an attachment goes through one of them
+	onStart  atomic.Pointer[func()]      // runs before a sandbox wakes
+	onDelete atomic.Pointer[func()]      // runs when the provider receives a delete
 
 	mu               sync.Mutex
 	providerID       protocol.SandboxProviderID
@@ -282,6 +283,9 @@ func (m *mockSandboxAdapter) Stop(_ context.Context, _ map[string]string, id str
 }
 
 func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id string) error {
+	if f := m.onDelete.Load(); f != nil {
+		(*f)()
+	}
 	if m.failDelete.Load() {
 		return errors.New("provider unavailable")
 	}
@@ -1639,16 +1643,15 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	}
 
 	// The last one takes the sandbox along, so it needs a confirmation.
-	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
-		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
-	}
+	_, refusal := cli.ThreadDelete(ctx, t2.ID)
+	yes := agreedThreadDelete(t, t2.ID, refusal)
 	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("a yes for another sandbox: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true}); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, yes); err != nil {
 		t.Fatalf("ThreadDelete t2: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {
@@ -1708,10 +1711,16 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	// Shut down backing peer so proxying ThreadDelete fails.
 	_ = peerDead.Shutdown(ctx)
 
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
-		t.Fatalf("ThreadDelete on a dead sandbox = %v, want a warning about lost messages", err)
+	_, err = cli.ThreadDelete(ctx, t4.ID)
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 || !ask[0].WorkingUnknown || !ask[0].MayLoseMessages() {
+		t.Fatalf("ThreadDelete on a dead sandbox = %v, want a warning about lost messages and possible work", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true, AllowHistoryLoss: true}); err != nil {
+	_, err = cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true, AllowHistoryLoss: true})
+	if err == nil || len(protocol.SandboxDeletesToConfirm(err)) != 0 || !strings.Contains(err.Error(), "Update the app") {
+		t.Fatalf("an older app should stop asking: %v", err)
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err != nil {
 		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 2 {
@@ -2679,7 +2688,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: cap1.ID, DeleteSandbox: true}); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, agreedThreadDelete(t, cap1.ID, err)); err != nil {
 		t.Fatalf("ThreadDelete cap1: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {

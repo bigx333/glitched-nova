@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ffi"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -40,9 +42,37 @@ func TestUpdateScript(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", novad, "../novad").CombinedOutput(); err != nil {
 		t.Fatalf("build novad: %v\n%s", err, out)
 	}
+	// It finds SQLite beside itself, and in an app only there: an app downloads nothing.
+	lib := sqliteLibrary(t)
+	raw, err := os.ReadFile(lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(novad), filepath.Base(lib)), raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Run("updates", func(t *testing.T) { testUpdates(t, novad) })
 	t.Run("goes back", func(t *testing.T) { testGoesBack(t, novad) })
 	t.Run("changes nothing", func(t *testing.T) { testChangesNothing(t, novad) })
+}
+
+// sqliteLibrary returns the file that MyGo builds into apps, and downloads it if
+// need be.
+func sqliteLibrary(t *testing.T) string {
+	t.Helper()
+	dir, err := exec.Command("go", "list", "-f", "{{.Dir}}", "github.com/egoist/mygo/plugins/sqlite/internal/sqlitecore").Output()
+	if err != nil {
+		t.Fatalf("find the SQLite library: %v", err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "mygo-plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := ffi.New("Sqlitecore", manifest).Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // stubBuildMacOS makes an app whose version differs with the commit. The file
@@ -57,6 +87,7 @@ app="build/darwin-arm64/Glitched Nova.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 bin="$app/MacOS/Glitched Nova"
 rm -f "$bin"
+cp "$(dirname "$TEST_NOVAD")"/libSqlitecore.* "$app/Resources/"
 if [[ "$kind" == good* ]]; then
   { cat "$TEST_NOVAD"; echo "$kind"; } >"$bin"
 else

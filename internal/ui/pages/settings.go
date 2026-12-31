@@ -31,6 +31,9 @@ import (
 type settingsPageState struct {
 	Scroll *ui.ScrollState
 
+	// Text awaiting its own Save survives a change of section on this hub.
+	instructions, userName, userEmail, issuePrefix, backgroundImage prefDraft
+
 	// Appearance / Custom theme editor & Background
 	CustomThemeOpen        *ui.Signal[bool]
 	CustomThemeName        *ui.Signal[string]
@@ -323,13 +326,34 @@ func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] 
 // the preference, but keeps what is typed and not saved yet.
 type prefDraft struct {
 	*ui.Signal[string]
-	pref   func() string
-	synced string // last taken from the preference, or sent
-	onWay  int    // saves without an answer yet
+	pref      func() string
+	synced    string // last taken from the preference, or sent
+	onWay     int    // saves without an answer yet
+	keepDraft bool   // typed after sending, or awaiting the hub's refresh
 }
 
+func (d *prefDraft) typed() {
+	if d.onWay > 0 {
+		d.keepDraft = true
+	}
+}
+
+func (d *prefDraft) inSync() bool { return !d.keepDraft && d.Peek() == d.synced }
+
 func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
-	d := &prefDraft{Signal: ui.NewSignal(get()), pref: get, synced: get()}
+	d := &prefDraft{}
+	d.bind(st, get)
+	return d
+}
+
+// bind watches the preference for as long as the section is on screen. On
+// return the watch runs again with the latest value, keeping any local edit.
+func (d *prefDraft) bind(st *state.AppState, get func() string) *ui.Signal[string] {
+	if d.Signal == nil {
+		d.Signal = ui.NewSignal(get())
+		d.synced = get()
+	}
+	d.pref = get
 	ui.Watch(func() string {
 		st.Track(state.DomainData)
 		return get()
@@ -337,12 +361,79 @@ func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
 		if d.onWay > 0 {
 			return // the last answer brings the preference again, or a refusal
 		}
-		if d.Peek() == d.synced {
+		if d.inSync() {
 			d.Set(v)
+		}
+		if v != d.synced {
+			d.keepDraft = false // the new preference is now the baseline
 		}
 		d.synced = v
 	})
-	return d
+	return d.Signal
+}
+
+func unsavedText(st *state.AppState, drafts ...*prefDraft) {
+	ui.Show(func() bool {
+		st.Track(state.DomainData)
+		for _, d := range drafts {
+			if d.Get() != d.pref() || d.keepDraft {
+				return true
+			}
+		}
+		return false
+	}, func() {
+		theme.Small.Apply(ui.Text("Unsaved changes")).
+			Style(style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneWarning).Ink }))
+	})
+}
+
+type textEdit struct {
+	key   string
+	draft *prefDraft
+	value string // what to send, e.g. an uppercased prefix
+}
+
+// saveText keeps even a refused edit in the field. A later keystroke wins
+// over the answer to a save, including when the user typed the old value.
+func saveText(st *state.AppState, title, body string, edits ...textEdit) {
+	patch := make(map[string]any)
+	for _, edit := range edits {
+		d := edit.draft
+		if d.inSync() {
+			continue
+		}
+		d.synced = d.Peek()
+		d.keepDraft = false
+		d.onWay++
+		patch[edit.key] = edit.value
+	}
+	if len(patch) == 0 {
+		return
+	}
+	st.SavePreferencesPatch(patch, func(err error) {
+		for _, edit := range edits {
+			if _, sent := patch[edit.key]; !sent {
+				continue
+			}
+			d := edit.draft
+			d.onWay--
+			if d.onWay == 0 {
+				if err == nil && d.inSync() {
+					d.Set(edit.value)
+				}
+				d.synced = d.pref()
+				// A queued save can succeed before the cache catches up.
+				// Typing the cached text is still an edit until the refresh.
+				d.keepDraft = err == nil && d.synced != edit.value
+				if d.keepDraft {
+					title = ""
+				}
+			}
+		}
+		if err == nil && title != "" {
+			st.PushToast(state.ToastSuccess, title, body)
+		}
+	})
 }
 
 // edited reports whether the text is neither the preference nor sent already.
@@ -1296,7 +1387,10 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			query := q()
 			return query != "" && matchesQuery(query, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
 		}
-		bgImgSig := prefStringSignal(st, func() string { return st.Preferences.BackgroundImage })
+		bgImgSig := ss.backgroundImage.bind(st, func() string { return st.Preferences.BackgroundImage })
+		saveImage := func(title string) {
+			saveText(st, title, bgImgSig.Peek(), textEdit{"backgroundImage", &ss.backgroundImage, bgImgSig.Peek()})
+		}
 
 		ui.Column().Key("set-row-app-bg").
 			Style(
@@ -1342,11 +1436,8 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 							setLine(theme.Space8).Children(func() {
 								setMonoField(bgImgSig).
 									Placeholder("/path/to/wallpaper.png").
-									OnChange(func() { st.Preferences.BackgroundImage = bgImgSig.Peek() }).
-									OnSubmit(func() {
-										st.Preferences.BackgroundImage = bgImgSig.Peek()
-										persistPrefs(st)
-									}).
+									OnSubmit(func() { saveImage("") }).
+									OnChange(ss.backgroundImage.typed).
 									Key("set-bg-image-path").
 									Label("Background image path").
 									Style(style.Grow(1))
@@ -1357,14 +1448,14 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 											pickFn = p.OnBrowseFile
 										}
 										if pickFn != nil {
+											epoch := st.HubEpoch()
 											pickFn(func(picked string) {
 												picked = strings.TrimSpace(picked)
-												if picked == "" {
+												if picked == "" || st.HubEpoch() != epoch {
 													return
 												}
 												bgImgSig.Set(picked)
-												st.Preferences.BackgroundImage = picked
-												savePrefsSaying(st, state.ToastSuccess, "Background updated", picked)
+												saveImage("Background updated")
 											})
 										} else {
 											st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
@@ -1373,11 +1464,11 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								}
 								setButton("set-bg-image-clear", "xmark", "Clear", false, func() {
 									bgImgSig.Set("")
-									st.Preferences.BackgroundImage = ""
-									persistPrefs(st)
+									saveImage("")
 								})
 							})
 
+							unsavedText(st, &ss.backgroundImage)
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
 								theme.SmallStrong.Apply(ui.Text("Opacity")).
 									Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
@@ -1548,31 +1639,33 @@ func themeMiniature(appearance func() string, bgCol, surfCol, accCol func() styl
 // --- 3. Profile ---
 
 func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
-	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
+	ss := p.Settings
+	nameSig := ss.userName.bind(st, func() string { return st.Preferences.UserName })
+	emailSig := ss.userEmail.bind(st, func() string { return st.Preferences.UserEmail })
 
 	setGroupTitle("Local author identity", nil)
 	setCard("set-prof-card", func() {
 		settingRowItem("prof-name", "Display / Git Name", "For comments on issues, and for commits Nova makes where git knows no author of its own.", "profile name author", q, pal, func() {
 			setField(nameSig).
 				Placeholder("Local Developer").
-				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
+				OnChange(ss.userName.typed).
 				Key("set-prof-name").
 				Style(style.Width(240))
 		})
 		settingRowItem("prof-email", "Git Email", "For commits Nova makes where git knows no author of its own.", "profile email author", q, pal, func() {
 			setField(emailSig).
 				Placeholder("dev@localhost").
-				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
+				OnChange(ss.userEmail.typed).
 				Key("set-prof-email").
 				Style(style.Width(240))
 			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
-				st.Preferences.UserName = nameSig.Peek()
-				st.Preferences.UserEmail = emailSig.Peek()
-				savePrefsSaying(st, state.ToastSuccess, "Profile saved", st.Preferences.UserName)
+				saveText(st, "Profile saved", nameSig.Peek(),
+					textEdit{"userName", &ss.userName, nameSig.Peek()},
+					textEdit{"userEmail", &ss.userEmail, emailSig.Peek()})
 			})
 		})
 	})
+	unsavedText(st, &ss.userName, &ss.userEmail)
 }
 
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
@@ -2637,22 +2730,23 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		}
 	})
 
-	globalInstSig := prefStringSignal(st, func() string { return st.Preferences.GlobalInstructions })
+	globalInstSig := ss.instructions.bind(st, func() string { return st.Preferences.GlobalInstructions })
 
 	setBoxGap()
 	setBox("inst-editor-card").Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
 			setPrimaryButton("inst-save", "checkmark", "Save", func() {
-				st.Preferences.GlobalInstructions = globalInstSig.Peek()
-				savePrefsSaying(st, state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
+				saveText(st, "Instructions saved", "Loaded before first message in every thread",
+					textEdit{"globalInstructions", &ss.instructions, globalInstSig.Peek()})
 			})
 		})
 		setTextArea(globalInstSig, 150).
 			Placeholder("Write global workspace instructions...").
-			OnChange(func() { st.Preferences.GlobalInstructions = globalInstSig.Peek() }).
+			OnChange(ss.instructions.typed).
 			Key("inst-body").
 			Label("Global instructions")
+		unsavedText(st, &ss.instructions)
 		theme.Divider()
 		setFieldLabel("Live Context Preview")
 		markdown.View(func() string {
@@ -2897,23 +2991,22 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 
 func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
-	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
+	prefixSig := ss.issuePrefix.bind(st, func() string { return st.Preferences.IssuePrefix })
 
 	setBoxGap()
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
 		setField(prefixSig).
 			Placeholder("CAP").
-			OnChange(func() { st.Preferences.IssuePrefix = prefixSig.Peek() }).
+			OnChange(ss.issuePrefix.typed).
 			Key("set-iss-prefix").
 			Style(style.Width(110))
 		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
 			next := strings.ToUpper(strings.TrimSpace(prefixSig.Peek()))
-			st.Preferences.IssuePrefix = next
-			prefixSig.Set(next)
-			savePrefsSaying(st, state.ToastSuccess, "Prefix updated", next)
+			saveText(st, "Prefix updated", next, textEdit{"issuePrefix", &ss.issuePrefix, next})
 		})
 	})
 
+	unsavedText(st, &ss.issuePrefix)
 	setBoxGap()
 	setBox("iss-states-crud").Children(func() {
 		setBoxHeader("Kanban Workflow States", "", nil)

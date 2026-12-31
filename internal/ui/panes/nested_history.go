@@ -45,7 +45,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 			h.loading.Set(false)
 			return
 		}
-		params := protocol.MessageListParams{ThreadID: src.threadID, Limit: 200}
+		params := protocol.MessageListParams{ThreadID: src.threadID, Limit: 200, PageTurnItems: true}
 		cache, hasCache := st.Backend.(state.LocalHistoryCache)
 		if hasCache && len(st.MessagesFor(src.threadID)) == 0 {
 			if cached, ok := cache.LoadCachedMessages(params); ok && hasHistory(cached) {

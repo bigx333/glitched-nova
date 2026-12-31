@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -298,11 +299,14 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 									})
 							}
 						}
-						if len(items) > 0 {
+						if len(items) > 0 || len(st.EarlierSteps[targetID]) > 0 {
 							ui.Column().Key("nitems-"+key).
 								Style(style.Width(style.Fill), style.Gap(4)).
 								Children(func() {
 									theme.Label(theme.SmallStrong, "Tool activity", style.Color{})
+									for _, gap := range st.EarlierSteps[targetID] {
+										chat.EarlierItemsButton(st, targetID, gap.FirstID, theme.RowHeight, nil)
+									}
 									for _, it := range items {
 										ui.Row().Key("nit-"+key+"-"+it.ID).
 											Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).

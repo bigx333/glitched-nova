@@ -243,16 +243,12 @@ func renderTouchComposer(
 
 				renderDraftFiles(st, s)
 				renderSendWait(s)
-				s.watchSendWait()
 
 				inputW := ui.NewSignal(float32(0))
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					if pl := st.PendingLaunch(threadID); pl != nil {
-						if pl.Failed {
-							return "Setup failed — retry or dismiss above"
-						}
-						return "Setting up environment…"
+						return pl.ComposerPlaceholder()
 					}
 					if st.Track(state.DomainNav); st.EditedMessage(threadID) != "" {
 						return "Message"
@@ -276,6 +272,7 @@ func renderTouchComposer(
 				clip := ui.Current().Clipboard()
 				field := ui.TextArea(s.draftTextSig)
 				s.composerText = field
+				s.watchSendWait()
 				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).
@@ -808,7 +805,9 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	c := ui.Current()
 	draftedFn := func() bool {
 		_ = s.track()
-		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0 || st.EditKeepsFiles(threadID)
+		// The keyboard's marked word is visible before it reaches the
+		// draft. Offer Send even when that word is the whole message.
+		return s.composerText.Composing() || strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0 || st.EditKeepsFiles(threadID)
 	}
 	editsFn := func() bool {
 		_ = st.Track(state.DomainNav)
@@ -831,6 +830,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
 			mygo.Haptics.Light()
+			// Blur commits any marked text to draftTextSig before send reads it.
 			// Without the focus, a keyboard's Enter can't press it again.
 			c.Blur()
 			send(delivery)
@@ -1122,9 +1122,6 @@ func sendMobileMessage(
 	atts := s.draftAttachments()
 
 	if threadID == "" {
-		s.clearDraft()
-		s.touch()
-		// Create new thread immediately with a live PendingLaunch chat view.
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		// It has no title: the hub makes one, and keeps a given one as it is.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
@@ -1144,7 +1141,12 @@ func sendMobileMessage(
 		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
 			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
 		}
-		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		id := st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...)
+		if id != "" {
+			s.clearDraft()
+			s.touch()
+			s.openSent(st, id)
+		}
 		return
 	}
 	th, ok := chatThread(st, threadID)

@@ -2122,6 +2122,10 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	advanceFrames(ttChat, 600*time.Millisecond)
 
 	tapByLabel(t, ttChat, "Host Docker")
+	if shChat.DraftHostID != "" {
+		t.Fatal("browsing Docker changed the composer before choosing a project")
+	}
+	tapByLabel(t, ttChat, "capy-swarm, /srv/repos/capy-swarm")
 	ttChat.Frame()
 	if shChat.DraftHostID != "cloud:docker" {
 		t.Fatalf("expected DraftHostID=cloud:docker, got %q", shChat.DraftHostID)

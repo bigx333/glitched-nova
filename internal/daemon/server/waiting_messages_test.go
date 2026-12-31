@@ -615,6 +615,7 @@ type silentLink struct {
 	down    atomic.Bool // takes no new connections
 	noFiles atomic.Bool // breaks when the hub sends a file
 	files   atomic.Int32
+	noPlans atomic.Bool // the machine doesn't say that it knows of CapabilityPlanAccess
 	conns   sync.Map
 }
 
@@ -659,6 +660,9 @@ func (l *silentLink) serve(addr string) {
 			buf := make([]byte, 32<<10)
 			for {
 				n, err := out.Read(buf)
+				if l.noPlans.Load() {
+					copy(buf, bytes.ReplaceAll(buf[:n], []byte(protocol.CapabilityPlanAccess), []byte("plan-nothing")[:len(protocol.CapabilityPlanAccess)]))
+				}
 				l.hold.RLock()
 				_, werr := in.Write(buf[:n])
 				l.hold.RUnlock()
