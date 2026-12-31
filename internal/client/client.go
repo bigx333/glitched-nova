@@ -117,17 +117,42 @@ type Options struct {
 	// Incoming and Outgoing may change each message, which is JSON as
 	// encoding/json writes it.
 	Incoming, Outgoing func([]byte) []byte
-	// Unreached returns the error that callers get in place of err, for a call or
-	// an HTTP request that failed on the way and not by the daemon's answer.
-	Unreached func(err error) error
+	// Unreached puts a failure on the way to the daemon into words for callers. It
+	// never gets the daemon's answer. dial says that err is of a dial, which
+	// callers get from Connect, RedialNow and DialPath alone.
+	Unreached func(err error, dial bool) error
 }
 
-func (c *Client) unreached(err error) error {
-	var answer *protocol.RPCError
-	if c.opts.Unreached == nil || errors.As(err, &answer) || WhyUnreached(err) == "" {
+// unreached is err, a failure on the way to the daemon, for callers.
+func (c *Client) unreached(err error, dial bool) error {
+	if err == nil || c.opts.Unreached == nil {
 		return err
 	}
-	return c.opts.Unreached(err)
+	return c.opts.Unreached(err, dial)
+}
+
+// do sends req to the daemon. What fails on the way is for callers, also while
+// they read the answer.
+func (c *Client) do(h *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := h.Do(req)
+	if err != nil {
+		return nil, c.unreached(HubRequestError(err), false)
+	}
+	resp.Body = &answerBody{resp.Body, c}
+	return resp, nil
+}
+
+type answerBody struct {
+	io.ReadCloser
+	client *Client
+}
+
+func (b *answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = b.client.unreached(err, false)
+	}
+	return n, err
 }
 
 type pendingOp struct {
@@ -380,7 +405,7 @@ func (c *Client) RedialNow(ctx context.Context) error {
 	case err := <-result:
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		return c.unreached(ctx.Err(), true)
 	case <-c.closeCh:
 		return ErrClientClosed
 	}
@@ -419,7 +444,7 @@ func (c *Client) Close() error {
 	}
 
 	c.wg.Wait()
-	c.failAllPending(ErrClientClosed)
+	c.failAllPending(c.unreached(ErrClientClosed, true))
 	c.setState(StateDisconnected)
 	return nil
 }
@@ -472,10 +497,9 @@ func NotSent(err error) error { return notSentError{err} }
 
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
 // idempotence commandId.
-func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) (err error) {
-	defer func() { err = c.unreached(err) }()
+func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
 	if err := ctx.Err(); err != nil {
-		return NotSent(err)
+		return c.unreached(NotSent(err), false)
 	}
 	ctx, done := c.patient(ctx, method, params)
 	defer done()
@@ -493,7 +517,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 	c.pendingMu.Lock()
 	if c.isClosed() {
 		c.pendingMu.Unlock()
-		return NotSent(ErrClientClosed)
+		return c.unreached(NotSent(ErrClientClosed), false)
 	}
 	c.pending[id] = op
 	c.pendingMu.Unlock()
@@ -526,10 +550,10 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 	case <-ctx.Done():
 		c.removePending(id)
 		_ = c.post(protocol.NewCancel(id))
-		return ctx.Err()
+		return c.unreached(ctx.Err(), false)
 	case <-c.closeCh:
 		c.removePending(id)
-		return ErrClientClosed
+		return c.unreached(ErrClientClosed, false)
 	}
 }
 
@@ -543,10 +567,9 @@ type Stream struct {
 }
 
 // Subscribe initiates a streaming NDJSON RPC method and returns a Stream handle.
-func (c *Client) Subscribe(ctx context.Context, method string, params any) (_ *Stream, err error) {
-	defer func() { err = c.unreached(err) }()
+func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Stream, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, NotSent(err)
+		return nil, c.unreached(NotSent(err), false)
 	}
 	rawParams, err := protocol.MarshalParams(params)
 	if err != nil {
@@ -564,7 +587,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (_ *S
 	c.pendingMu.Lock()
 	if c.isClosed() {
 		c.pendingMu.Unlock()
-		return nil, NotSent(ErrClientClosed)
+		return nil, c.unreached(NotSent(ErrClientClosed), false)
 	}
 	c.pending[id] = op
 	c.pendingMu.Unlock()
@@ -714,9 +737,9 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	if uploader.Timeout > 0 {
 		uploader.Timeout += uploadTime(req.ContentLength)
 	}
-	resp, err := uploader.Do(req)
+	resp, err := c.do(&uploader, req)
 	if err != nil {
-		return nil, c.unreached(HubRequestError(err))
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -799,9 +822,9 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 			req.Header.Set(hdr, v)
 		}
 	}
-	resp, err := c.streamHTTPClient().Do(req)
+	resp, err := c.do(c.streamHTTPClient(), req)
 	if err != nil {
-		return c.unreached(HubRequestError(err))
+		return err
 	}
 	defer resp.Body.Close()
 	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
@@ -837,9 +860,9 @@ func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := httpClient.Do(req)
+	resp, err := c.do(httpClient, req)
 	if err != nil {
-		return nil, "", c.unreached(HubRequestError(err))
+		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
@@ -957,7 +980,7 @@ func (c *Client) dialWS(ctx context.Context, path string, header http.Header) (*
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		err = fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		err = c.unreached(fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err)), true)
 		if resp != nil {
 			err = &DialRefusedError{err, resp}
 		}
@@ -1112,7 +1135,7 @@ func (c *Client) supervisorLoop(errCh <-chan error) {
 				return
 			}
 			c.teardownCurrentConn()
-			c.failAllPending(fmt.Errorf("%w: %v", ErrConnectionLost, readErr))
+			c.failAllPending(c.unreached(fmt.Errorf("%w: %v", ErrConnectionLost, readErr), false))
 			c.setState(StateReconnecting)
 
 			nextErrCh, ok := c.reconnectLoop()
@@ -1235,7 +1258,7 @@ func (c *Client) sendRequest(ctx context.Context, req protocol.Request) error {
 	if err != nil {
 		c.removePending(req.ID)
 	}
-	return err
+	return c.unreached(err, false)
 }
 
 // post sends v without waiting until it is out.

@@ -361,9 +361,8 @@ func whyNotReached(err error) (reason string, temporary bool) {
 	return notReached, true
 }
 
-// whyHostFailed is what the apps show for a sandbox instead of err, which it logs.
-func whyHostFailed(hostID string, err error) string {
-	slog.Warn("sandbox not reached", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+// whyHostFailed is what the apps show for a sandbox instead of err.
+func whyHostFailed(err error) string {
 	reason, _ := whyNotReached(err)
 	return reason
 }

@@ -88,9 +88,9 @@ func (c *Client) VisualDownload(ctx context.Context, id string, version int) ([]
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := c.do(c.opts.HTTPClient, req)
 	if err != nil {
-		return nil, "", c.unreached(HubRequestError(err))
+		return nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
