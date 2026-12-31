@@ -48,6 +48,9 @@ type Changes struct {
 	Busy      *ui.Signal[bool]
 	BusyLabel *ui.Signal[string]
 	ActionErr *ui.Signal[string]
+	// onScreen counts the views that show ActionErr, so that a toast says it
+	// only where none does.
+	onScreen *int
 
 	CommitMsg *ui.Signal[string]
 	PRTitle   *ui.Signal[string]
@@ -67,6 +70,7 @@ func NewChanges() *Changes {
 		Busy:      ui.NewSignal(false),
 		BusyLabel: ui.NewSignal(""),
 		ActionErr: ui.NewSignal(""),
+		onScreen:  new(int),
 		CommitMsg: ui.NewSignal(""),
 		PRTitle:   ui.NewSignal(""),
 		PRBody:    ui.NewSignal(""),
@@ -133,12 +137,16 @@ func (s *Changes) Show(scope protocol.DiffScope, turn int) {
 func (s *Changes) OnlyDrafts() *Changes {
 	next := NewChanges()
 	next.CommitMsg, next.PRTitle, next.PRBody, next.PRDraft = s.CommitMsg, s.PRTitle, s.PRBody, s.PRDraft
-	next.Busy, next.BusyLabel, next.ActionErr = s.Busy, s.BusyLabel, s.ActionErr
+	next.Busy, next.BusyLabel, next.ActionErr, next.onScreen = s.Busy, s.BusyLabel, s.ActionErr, s.onScreen
 	if title := s.PRTitle.Peek(); title == s.suggested && !s.Busy.Peek() {
 		s.PRTitle.Set("") // The thread may have another name by then.
 	}
 	return next
 }
+
+// TurnName names the turn at i of Turns. It counts them, as the TurnIndex is that
+// of the run, and a run can have several turns.
+func TurnName(i int) string { return fmt.Sprintf("Turn #%d", i+1) }
 
 // ScopeLabel names what is shown.
 func (s *Changes) ScopeLabel() string {
@@ -147,7 +155,7 @@ func (s *Changes) ScopeLabel() string {
 		return "PR Preview"
 	case protocol.DiffScopeTurn:
 		if s.TurnIdx >= 0 && s.TurnIdx < len(s.Turns) {
-			return fmt.Sprintf("Turn #%d", s.Turns[s.TurnIdx].TurnIndex)
+			return TurnName(s.TurnIdx)
 		}
 		return "Turn"
 	}
@@ -281,6 +289,23 @@ func (s *Changes) start(label string) bool {
 	return true
 }
 
+// ShowsErrors notes that a view shows ActionErr from now on, until the function
+// that it returns is called.
+func (s *Changes) ShowsErrors() (gone func()) {
+	n := s.onScreen
+	*n++
+	return func() { *n-- }
+}
+
+// fail tells once that a call failed: where the changes are on screen, or else
+// in a toast. why is what ActionErr says, told what the toast does.
+func (s *Changes) fail(tell func(kind state.ToastKind, title, body string), title, why, told string) {
+	s.ActionErr.Set(why)
+	if *s.onScreen == 0 {
+		tell(state.ToastError, title, told)
+	}
+}
+
 func (s *Changes) end() {
 	s.Busy.Set(false)
 	s.BusyLabel.Set("")
@@ -326,8 +351,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 	}, func(err error) {
 		s.end()
 		if err != nil {
-			s.ActionErr.Set(err.Error())
-			tell(state.ToastError, "Commit failed", err.Error())
+			s.fail(tell, "Commit failed", err.Error(), err.Error())
 			return
 		}
 		s.CommitMsg.Set("")
@@ -337,8 +361,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 			if sha != "" {
 				what = "Committed " + sha
 			}
-			s.ActionErr.Set(fmt.Sprintf("%s, push failed: %v", what, pushErr))
-			tell(state.ToastError, "Push failed", pushErr.Error())
+			s.fail(tell, "Push failed", fmt.Sprintf("%s, push failed: %v", what, pushErr), pushErr.Error())
 		} else {
 			ok()
 			if res.Unsigned {
@@ -375,8 +398,7 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 	run(changesTimeout, func(ctx context.Context) error { return target.push(ctx, hub) }, func(err error) {
 		s.end()
 		if err != nil {
-			s.ActionErr.Set(err.Error())
-			tell(state.ToastError, "Push failed", err.Error())
+			s.fail(tell, "Push failed", err.Error(), err.Error())
 			return
 		}
 		body := "Pushed current branch to origin"
@@ -428,8 +450,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 	}, func(err error) {
 		s.end()
 		if err != nil {
-			s.ActionErr.Set(err.Error())
-			tell(state.ToastError, "Create PR failed", err.Error())
+			s.fail(tell, "Create PR failed", err.Error(), err.Error())
 			return
 		}
 		s.PRTitle.Set("")

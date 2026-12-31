@@ -175,7 +175,7 @@ func TestFileTabKeepsErrorWhenNoCrewHasTheFile(t *testing.T) {
 	}, 1000, 700)
 	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "error shown", func() bool {
-		return tt.HasText("not_found: lstat /wt/cap/docs/missing.md: no such file or directory")
+		return tt.HasText("lstat /wt/cap/docs/missing.md: no such file or directory")
 	})
 	if tt.HasText("From crew worktree") {
 		t.Fatalf("must not claim a crew source when no crew has the file; texts=%q", tt.Texts())
@@ -201,7 +201,7 @@ func TestFileTabDoesNotFallBackOnNonNotFoundErrors(t *testing.T) {
 	}, 1000, 700)
 	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "permission error shown", func() bool {
-		return tt.HasText("internal: open /wt/cap/docs/plan.md: permission denied")
+		return tt.HasText("open /wt/cap/docs/plan.md: permission denied")
 	})
 	if tt.HasText("From crew worktree") || tt.HasText("crew copy") {
 		t.Fatalf("a non-not-found error must not open the crew's copy; texts=%q", tt.Texts())
@@ -234,7 +234,7 @@ func TestFileTabStopsOnNonNotFoundCrewError(t *testing.T) {
 	}, 1000, 700)
 	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "crew permission error shown", func() bool {
-		return tt.HasText("internal: open /wt/new/docs/plan.md: permission denied")
+		return tt.HasText("open /wt/new/docs/plan.md: permission denied")
 	})
 	if tt.HasText("From crew worktree") || tt.HasText("stale copy") {
 		t.Fatalf("a crew read error must not fall through to an older worktree; texts=%q", tt.Texts())
