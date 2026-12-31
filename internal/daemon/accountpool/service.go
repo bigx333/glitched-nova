@@ -402,6 +402,22 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 	return env, nil, signature, false
 }
 
+// PoolOf tells the pool that a session of the thread uses apart from others: this
+// daemon's own, or the one that it borrows. It is empty for a direct session.
+func (s *Service) PoolOf(ctx context.Context, providerID, threadID, hostID, hubBaseURL string) string {
+	if _, _, _, routed := s.SessionRouting(ctx, providerID, threadID, hostID, hubBaseURL); !routed {
+		return ""
+	}
+	switch parent := s.parentFor(ctx, protocol.PoolProvider(providerID)); parent {
+	case nil:
+		return "pool"
+	case &s.relay.pool: // That of the hub, which is always the same.
+		return "pool:hub"
+	default:
+		return "pool:" + shortHash(parent.BaseURL+"#"+parent.Token)
+	}
+}
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", store.ErrInvalidInput, fmt.Sprintf(format, args...))
 }

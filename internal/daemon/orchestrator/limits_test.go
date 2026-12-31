@@ -1,0 +1,402 @@
+package orchestrator
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+const limitError = "You've hit your session limit"
+
+func usedUp(resets *time.Time) *provider.RateLimitUpdate {
+	used := 100.0
+	return &provider.RateLimitUpdate{ProviderID: provider.MockDriverID, Windows: []protocol.RateLimitWindow{{
+		ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: resets, Status: protocol.RateLimitStatusRejected,
+	}}}
+}
+
+// limitRig is a thread whose run ended at a usage limit that resets in an hour, on a
+// daemon whose clock the test moves.
+type limitRig struct {
+	*cardRig
+	clock *testClock
+	reset time.Time
+}
+
+type testClock struct {
+	start time.Time
+	ahead chan time.Duration
+}
+
+func newTestClock() *testClock {
+	c := &testClock{start: time.Now(), ahead: make(chan time.Duration, 1)}
+	c.ahead <- 0
+	return c
+}
+
+func (c *testClock) now() time.Time {
+	d := <-c.ahead
+	c.ahead <- d
+	return time.Now().Add(d)
+}
+
+func (c *testClock) move(d time.Duration) { c.ahead <- <-c.ahead + d }
+
+func newLimitRig(t *testing.T, scripts ...provider.MockTurnScript) *limitRig {
+	t.Helper()
+	clock := newTestClock()
+	reset := clock.now().Add(time.Hour).Truncate(time.Second)
+	if len(scripts) == 0 {
+		scripts = []provider.MockTurnScript{{Error: limitError, Limits: usedUp(&reset)}}
+	}
+	mock := provider.NewMockAdapter(append(scripts, provider.MockTurnScript{WaitUntilStopped: true})...)
+	st := openTestStore(t)
+	r := &limitRig{&cardRig{t: t, st: st, mock: mock, eng: newCardEngineAt(t, st, mock, clock.now)}, clock, reset}
+	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Limits", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.th = th
+	r.eng.StartEffectWorkers(context.Background())
+	return r
+}
+
+func (r *limitRig) thread() protocol.Thread {
+	r.t.Helper()
+	th, err := r.st.GetThread(context.Background(), r.th.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return th
+}
+
+func (r *limitRig) hit() protocol.RunLimit {
+	r.t.Helper()
+	r.start()
+	waitUntil(r.t, 5*time.Second, func() bool { return r.thread().LastRunStatus == protocol.RunStatusFailed }, "the run didn't fail")
+	limit := r.thread().LastRunLimit
+	if limit == nil {
+		r.t.Fatal("the thread doesn't say that a limit ended its run")
+	}
+	return *limit
+}
+
+// pass moves the clock past the reset.
+func (r *limitRig) pass() {
+	r.clock.move(time.Hour + 2*limitGrace)
+	r.eng.wakeAtLimitReset()
+}
+
+func (r *limitRig) runs() []protocol.Run {
+	r.t.Helper()
+	runs, err := r.st.ListRuns(context.Background(), r.th.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return runs
+}
+
+func (r *limitRig) goesOn(why string) {
+	r.t.Helper()
+	waitUntil(r.t, 5*time.Second, func() bool { return len(r.runs()) == 2 }, why)
+	waitUntil(r.t, 5*time.Second, func() bool {
+		turns, _ := r.received()
+		return len(turns) > 0 && turns[len(turns)-1] == protocol.LimitContinuePrompt
+	}, "the agent wasn't told to go on")
+}
+
+func (r *limitRig) rests(then protocol.LimitThen) {
+	r.t.Helper()
+	time.Sleep(250 * time.Millisecond)
+	limit := r.thread().LastRunLimit
+	if n := len(r.runs()); n != 1 || limit == nil || limit.Then != then {
+		r.t.Errorf("%d runs, want 1, and the limit is %+v, want %q", n, limit, then)
+	}
+}
+
+func TestLimitedRunGoesOnAtReset(t *testing.T) {
+	r := newLimitRig(t)
+	limit := r.hit()
+	if limit.Then != protocol.LimitContinues || limit.ResetsAt == nil || !limit.ResetsAt.Equal(r.reset) || limit.RunID != r.runs()[0].ID {
+		t.Fatalf("the limit is %+v", limit)
+	}
+	r.clock.move(time.Hour) // Clocks differ, so not yet.
+	r.eng.wakeAtLimitReset()
+	r.rests(protocol.LimitContinues)
+	r.clock.move(limitGrace)
+	r.eng.wakeAtLimitReset()
+	r.goesOn("it didn't go on after the reset")
+	if th := r.thread(); th.LastRunLimit != nil {
+		t.Errorf("at work it still has the limit %+v", th.LastRunLimit)
+	}
+	// The button of an app that is behind.
+	if _, err := r.eng.SendMessage(t.Context(), protocol.ContinueID(limit.RunID), protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.LimitContinuePrompt}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.runs()); n != 2 {
+		t.Errorf("%d runs, want 2", n)
+	}
+}
+
+func TestLimitedRunGoesOnAfterRestart(t *testing.T) {
+	r := newLimitRig(t)
+	r.hit()
+	_ = r.eng.Shutdown(t.Context())
+	r.clock.move(3 * time.Hour)
+	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng = newCardEngineAt(t, r.st, r.mock, r.clock.now)
+	if _, err := r.eng.RecoverOnBoot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(context.Background())
+	r.goesOn("it didn't go on after the restart")
+}
+
+// The user decides until the reset, for one run or with their setting.
+func TestLimitedRunGoesByTheUser(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setting string
+		do      func(*limitRig, protocol.RunLimit)
+		then    protocol.LimitThen
+	}{
+		"canceled": {"", func(r *limitRig, l protocol.RunLimit) { r.choose(l, false) }, protocol.LimitWaits},
+		"canceled and taken back": {"", func(r *limitRig, l protocol.RunLimit) {
+			r.choose(l, false)
+			r.choose(l, true)
+		}, protocol.LimitContinues},
+		"off":            {`{"autoResumeAfterLimit":false}`, nil, protocol.LimitWaits},
+		"off but chosen": {`{"autoResumeAfterLimit":false}`, func(r *limitRig, l protocol.RunLimit) { r.choose(l, true) }, protocol.LimitContinues},
+		"turned off": {"", func(r *limitRig, _ protocol.RunLimit) {
+			r.set(`{"autoResumeAfterLimit":false}`)
+		}, protocol.LimitWaits},
+		"stopped": {"", func(r *limitRig, _ protocol.RunLimit) {
+			if err := r.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+				r.t.Fatal(err)
+			}
+		}, protocol.LimitWaits},
+		"archived": {"", func(r *limitRig, _ protocol.RunLimit) {
+			if _, err := r.st.SetThreadArchived(context.Background(), r.th.ID, true); err != nil {
+				r.t.Fatal(err)
+			}
+		}, protocol.LimitForUser},
+		"another model": {"", func(r *limitRig, _ protocol.RunLimit) {
+			model := "mock-smart"
+			if _, err := r.st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: r.th.ID, ModelID: &model}); err != nil {
+				r.t.Fatal(err)
+			}
+		}, protocol.LimitForUser},
+		"another login": {"", func(r *limitRig, _ protocol.RunLimit) { r.signIn("second") }, protocol.LimitOtherLogin},
+		"a pool since":  {"", func(r *limitRig, _ protocol.RunLimit) { r.eng.SetAccountPoolRouter(&fakePoolRouter{signature: "s"}) }, protocol.LimitOtherLogin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t)
+			if tc.setting != "" {
+				r.set(tc.setting)
+			}
+			limit := r.hit()
+			if tc.do != nil {
+				tc.do(r, limit)
+			}
+			r.pass()
+			if tc.then == protocol.LimitContinues {
+				r.goesOn("it didn't go on")
+			} else {
+				r.rests(tc.then)
+			}
+		})
+	}
+}
+
+func (r *limitRig) choose(l protocol.RunLimit, goOn bool) {
+	r.t.Helper()
+	if err := r.eng.ChooseAtLimitReset(context.Background(), protocol.ThreadAtLimitResetParams{ThreadID: r.th.ID, RunID: l.RunID, Continue: goOn}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *limitRig) set(patch string) {
+	r.t.Helper()
+	if _, err := r.st.UpdatePreferences(context.Background(), []byte(patch)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *limitRig) signIn(login string) {
+	r.t.Helper()
+	signIn(r.t, r.st, r.th.ID, login)
+}
+
+func signIn(t *testing.T, st *store.Store, threadID, login string) {
+	t.Helper()
+	if _, err := st.SetEnvVar(context.Background(), protocol.ProjectEnvSetParams{Scope: protocol.EnvScopeThread, ScopeID: threadID, Key: provider.MockLoginEnv, Value: login}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the provider leaves out isn't guessed: the thread waits for the user.
+func TestLimitedRunWaitsWithoutTheFacts(t *testing.T) {
+	soon := func() *time.Time { at := time.Now().Add(time.Hour); return &at }
+	for name, tc := range map[string]struct {
+		script provider.MockTurnScript
+		login  string
+		resets bool
+		then   protocol.LimitThen
+	}{
+		"no reset":      {provider.MockTurnScript{Error: limitError, Limits: usedUp(nil)}, "one", false, protocol.LimitContinues},
+		"only an error": {provider.MockTurnScript{Error: limitError}, "one", false, protocol.LimitContinues},
+		"unknown login": {provider.MockTurnScript{Error: limitError, Limits: usedUp(soon())}, "", true, protocol.LimitOtherLogin},
+		"told late":     {provider.MockTurnScript{Error: limitError, LateLimits: usedUp(soon())}, "", true, protocol.LimitOtherLogin},
+		"in a month": {provider.MockTurnScript{Error: limitError, Limits: usedUp(func() *time.Time {
+			at := time.Now().Add(30 * 24 * time.Hour)
+			return &at
+		}())}, "one", true, protocol.LimitWaits},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t, tc.script)
+			r.signIn(tc.login)
+			r.hit()
+			waitUntil(t, 5*time.Second, func() bool { return (r.thread().LastRunLimit.ResetsAt != nil) == tc.resets }, "the reset is wrong")
+			r.clock.move(40 * 24 * time.Hour)
+			r.eng.wakeAtLimitReset()
+			r.rests(tc.then)
+		})
+	}
+}
+
+// A failure is no limit because an earlier run met one.
+func TestOtherFailureIsNoLimit(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	r := newLimitRig(t, provider.MockTurnScript{Error: limitError, Limits: usedUp(&later)}, provider.MockTurnScript{Error: "tool crashed"})
+	r.hit()
+	if _, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		runs := r.runs()
+		return len(runs) == 2 && runs[1].Status == protocol.RunStatusFailed
+	}, "the second run didn't fail")
+	if limit := r.thread().LastRunLimit; limit != nil {
+		t.Errorf("it counts as a limit: %+v", limit)
+	}
+}
+
+// A run that meets the limit again waits for the next reset, and for the user if that
+// is right away: it must not try in a loop.
+func TestLimitedAgainWaitsForTheNextReset(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next time.Duration
+		then protocol.LimitThen
+	}{"in hours": {8 * time.Hour, protocol.LimitContinues}, "right away": {time.Hour + 3*limitGrace, protocol.LimitWaits}} {
+		t.Run(name, func(t *testing.T) {
+			first, next := time.Now().Add(time.Hour), time.Now().Add(tc.next)
+			r := newLimitRig(t, provider.MockTurnScript{Error: limitError, Limits: usedUp(&first)}, provider.MockTurnScript{Error: limitError, Limits: usedUp(&next)})
+			r.hit()
+			r.pass()
+			waitUntil(t, 5*time.Second, func() bool {
+				runs := r.runs()
+				return len(runs) == 2 && runs[1].Status == protocol.RunStatusFailed
+			}, "it didn't try again")
+			time.Sleep(250 * time.Millisecond)
+			if limit := r.thread().LastRunLimit; len(r.runs()) != 2 || limit == nil || limit.Then != tc.then {
+				t.Fatalf("%d runs, the limit is %+v", len(r.runs()), limit)
+			}
+			r.clock.move(tc.next)
+			r.eng.wakeAtLimitReset()
+			want := 2
+			if tc.then == protocol.LimitContinues {
+				want = 3
+				waitUntil(t, 5*time.Second, func() bool { return len(r.runs()) == want }, "it didn't go on at the next reset")
+			}
+			time.Sleep(150 * time.Millisecond)
+			if n := len(r.runs()); n != want {
+				t.Errorf("%d runs, want %d", n, want)
+			}
+		})
+	}
+}
+
+// limitedThreads has a thread per script end at its limit, each with a login.
+func limitedThreads(t *testing.T, clock *testClock, resets map[string]time.Time) (*store.Store, *Engine, map[string]string) {
+	t.Helper()
+	st, mock := openTestStore(t), provider.NewMockAdapter()
+	eng := newCardEngineAt(t, st, mock, clock.now)
+	eng.StartEffectWorkers(context.Background())
+	ids := map[string]string{}
+	for login, reset := range resets {
+		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: login, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signIn(t, st, th.ID, login)
+		mock.SetScripts(provider.MockTurnScript{Error: limitError, Limits: usedUp(&reset)}, provider.MockTurnScript{WaitUntilStopped: true})
+		if _, err := eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: "work"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			got, err := st.GetThread(t.Context(), th.ID)
+			return err == nil && got.LastRunLimit != nil
+		}, "the run of "+login+" didn't end at a limit")
+		ids[login] = th.ID
+	}
+	return st, eng, ids
+}
+
+// Two threads with an account each go by their own limit, whichever was told last.
+func TestLimitsOfTwoAccounts(t *testing.T) {
+	clock := newTestClock()
+	early, late := clock.now().Add(time.Hour).Truncate(time.Second), clock.now().Add(5*time.Hour).Truncate(time.Second)
+	st, eng, ids := limitedThreads(t, clock, map[string]time.Time{"first": early, "second": late})
+	runs := func(login string) []protocol.Run {
+		got, err := st.ListRuns(t.Context(), ids[login])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	first, second := runs("first")[0], runs("second")[0]
+	if first.LimitLogin == second.LimitLogin || !first.LimitResetsAt.Equal(early) || !second.LimitResetsAt.Equal(late) {
+		t.Fatalf("the limits are %q at %v and %q at %v", first.LimitLogin, first.LimitResetsAt, second.LimitLogin, second.LimitResetsAt)
+	}
+	clock.move(2 * time.Hour)
+	eng.wakeAtLimitReset()
+	waitUntil(t, 5*time.Second, func() bool { return len(runs("first")) == 2 }, "the first didn't go on at its reset")
+	time.Sleep(200 * time.Millisecond)
+	if n := len(runs("second")); n != 1 {
+		t.Errorf("the second has %d runs before its reset", n)
+	}
+	clock.move(4 * time.Hour)
+	eng.wakeAtLimitReset()
+	waitUntil(t, 5*time.Second, func() bool { return len(runs("second")) == 2 }, "the second didn't go on at its reset")
+}
+
+// Many threads at one reset go on a few at a time, and no more than the user allows.
+func TestLimitedRunsGoOnAFewAtATime(t *testing.T) {
+	was := continuePause
+	continuePause = 400 * time.Millisecond
+	t.Cleanup(func() { continuePause = was })
+	clock := newTestClock()
+	reset := clock.now().Add(time.Hour)
+	st, eng, _ := limitedThreads(t, clock, map[string]time.Time{"a": reset, "b": reset, "c": reset, "d": reset, "e": reset})
+	if _, err := st.UpdatePreferences(t.Context(), []byte(`{"maxConcurrentAgents":4}`)); err != nil {
+		t.Fatal(err)
+	}
+	clock.move(2 * time.Hour)
+	eng.wakeAtLimitReset()
+	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() > 0 }, "none goes on")
+	time.Sleep(150 * time.Millisecond)
+	if n := eng.ActiveRunCount(); n != continuedAtOnce {
+		t.Errorf("%d go on at once, want %d", n, continuedAtOnce)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 4 }, "the fourth doesn't go on")
+	time.Sleep(3 * continuePause)
+	if n := eng.ActiveRunCount(); n != 4 {
+		t.Errorf("%d go on, though the user allows 4", n)
+	}
+	if left, err := st.RunsAtLimitReset(t.Context()); err != nil || len(left) != 1 {
+		t.Errorf("%d are left to go on, want 1, %v", len(left), err)
+	}
+}

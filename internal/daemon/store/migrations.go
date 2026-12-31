@@ -1434,6 +1434,16 @@ var schemaMigrations = []Migration{
 			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
 		},
 	},
+	{
+		Version: 43,
+		Name:    "run_limits",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN limit_login TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN limit_resets_at INTEGER`,
+			`ALTER TABLE runs ADD COLUMN limit_choice TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX idx_runs_limit ON runs(limit_resets_at) WHERE limit_login <> ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

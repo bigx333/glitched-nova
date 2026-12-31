@@ -496,8 +496,8 @@ func TestProbeClearsStaleRejection(t *testing.T) {
 	if rl, _ := st.Get(ClaudeDriverID); !rl.Windows[0].Rejected() {
 		t.Fatalf("setup: want rejected, got %+v", rl.Windows[0])
 	}
-	if st.LastRejectedAt(ClaudeDriverID).IsZero() {
-		t.Fatal("a rejected update must record when it happened")
+	if !u.Rejected() {
+		t.Fatal("a rejected update must say so, for the run that it ends")
 	}
 
 	// A probe still at 100% before the reset keeps the rejection.
@@ -672,12 +672,12 @@ func TestRateLimitsNameTheirAccount(t *testing.T) {
 		{"pooled", "sess-1", pooled, "pool-codex", "pool-claude"},
 		{"pooled, account not known", "sess-2", pooled, "", ""},
 	} {
-		cx := &codexSession{adapter: codex, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
+		cx := &codexSession{events: make(chan AgentEvent, 1), adapter: codex, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
 		cx.handleNotification("account/rateLimits/updated", json.RawMessage(`{"rateLimits":{"primary":{"usedPercent":64,"windowDurationMins":300}}}`), nil)
 		if rl, _ := st.Get(CodexDriverID); len(rl.Windows) != 1 || rl.AccountKey != tc.codex {
 			t.Errorf("%s: codex usage = %+v, want account %q", tc.name, rl, tc.codex)
 		}
-		cl := &claudeSession{adapter: claude, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
+		cl := &claudeSession{events: make(chan AgentEvent, 1), adapter: claude, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
 		cl.handleLine([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.4}}`))
 		if rl, _ := st.Get(ClaudeDriverID); len(rl.Windows) != 1 || rl.AccountKey != tc.claude {
 			t.Errorf("%s: claude usage = %+v, want account %q", tc.name, rl, tc.claude)

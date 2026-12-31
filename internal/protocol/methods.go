@@ -64,6 +64,7 @@ const (
 	MethodThreadChildren        = "thread.children"
 	MethodThreadStop            = "thread.stop"
 	MethodThreadCompact         = "thread.compact"
+	MethodThreadAtLimitReset    = "thread.atLimitReset"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
 	MethodThreadRollback        = "thread.rollback"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
@@ -862,6 +863,14 @@ type ThreadChildrenResult struct {
 type ThreadStopParams struct {
 	ThreadID string `json:"threadId"`
 	Teardown bool   `json:"teardown,omitempty"` // false = TurnControl.StopTurn, true = full runtime kill
+}
+
+// ThreadAtLimitResetParams choose whether a run that ended at a usage limit goes on
+// by itself when that resets. See Thread.LastRunLimit.
+type ThreadAtLimitResetParams struct {
+	ThreadID string `json:"threadId"`
+	RunID    string `json:"runId"`
+	Continue bool   `json:"continue"`
 }
 
 type ThreadCompactParams struct {

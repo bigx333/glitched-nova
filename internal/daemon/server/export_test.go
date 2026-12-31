@@ -106,17 +106,6 @@ func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {
 	s.sandboxActivityMu.Unlock()
 }
 
-// SetLimitResumeTimingForTest shortens the auto-resume settle and grace
-// delays and returns a restore function.
-func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
-	origSettle, origGrace := limitResumeSettle, limitResumeGrace
-	limitResumeSettle, limitResumeGrace = settle, grace
-	return func() { limitResumeSettle, limitResumeGrace = origSettle, origGrace }
-}
-
-// LimitResumePrompt is the message auto-resume sends.
-const LimitResumePrompt = limitResumePrompt
-
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 

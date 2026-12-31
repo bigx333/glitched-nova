@@ -39,6 +39,7 @@ type AgentSettings struct {
 type NovaChoices struct {
 	CompactBeforeExpire *bool `json:"compactBeforeExpire,omitempty"`
 	WrittenTitles       *bool `json:"writtenTitles,omitempty"`
+	ContinueAfterLimit  *bool `json:"continueAfterLimit,omitempty"`
 }
 
 // ClaudeChoices are settings of Claude Code, by their names there.

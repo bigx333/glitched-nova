@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -53,8 +55,8 @@ func (h *hubSettings) current() provider.AgentSettings {
 func (s *Server) agentSettingsHere(ctx context.Context, ask hubSettingsAsk) provider.AgentSettings {
 	a := s.readAgentSettings().Answer(ask.Models)
 	if prefs, err := s.store.GetPreferences(ctx); err == nil {
-		compact, titles := prefs.CompactBeforeExpireEnabled(), prefs.WrittenTitlesEnabled()
-		a.Nova = &provider.NovaChoices{CompactBeforeExpire: &compact, WrittenTitles: &titles}
+		compact, titles, goOn := prefs.CompactBeforeExpireEnabled(), prefs.WrittenTitlesEnabled(), prefs.AutoResumeAfterLimitEnabled()
+		a.Nova = &provider.NovaChoices{CompactBeforeExpire: &compact, WrittenTitles: &titles, ContinueAfterLimit: &goOn}
 	}
 	return a
 }
@@ -95,7 +97,22 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	if n := s.fromHub.last.Nova; n != nil && n.CompactBeforeExpire != nil {
 		s.engine.SetIdleCompaction(*n.CompactBeforeExpire)
 	}
+	if n := s.fromHub.last.Nova; n != nil && n.ContinueAfterLimit != nil {
+		s.keepContinueAfterLimit(ctx, *n.ContinueAfterLimit)
+	}
 	return s.fromHub.last
+}
+
+// keepContinueAfterLimit makes the hub's setting this sandbox's own, by which the runs
+// here go that wait for a usage limit to reset.
+func (s *Server) keepContinueAfterLimit(ctx context.Context, on bool) {
+	prefs, err := s.store.GetPreferences(ctx)
+	if err == nil && prefs.AutoResumeAfterLimitEnabled() != on {
+		_, err = s.store.UpdatePreferences(ctx, fmt.Appendf(nil, `{"autoResumeAfterLimit":%t}`, on))
+	}
+	if err != nil {
+		log.Printf("server: keep the hub's setting for usage limits: %v", err)
+	}
 }
 
 // setIdleCompaction goes by the hub on a sandbox, and else by prefs.

@@ -2239,6 +2239,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
 		u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 		s.adapter.rateLimits.apply(u)
+		s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: &u})
 	}
 }
 
@@ -3996,10 +3997,13 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 	}
 }
 
+// claudeLoginEnv are the variables that give Claude Code a login.
+var claudeLoginEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
+
 // loginAccountKey identifies the account the CLI is signed in to. It is
 // unknown when the environment supplies other credentials.
 func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
-	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+	for _, key := range claudeLoginEnv {
 		if strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" {
 			return ""
 		}
@@ -4010,6 +4014,22 @@ func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
 		return ""
 	}
 	return accountpool.ClaudeLoginKey(raw)
+}
+
+// LoginID implements LoginTeller.
+func (a *ClaudeAdapter) LoginID(env map[string]string) string {
+	if key := a.loginAccountKey(env); key != "" {
+		return key
+	}
+	parts, given := []string{lookupEnvLayer("ANTHROPIC_BASE_URL", a.cfg.Env, env)}, false
+	for _, key := range claudeLoginEnv {
+		v := strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, env))
+		parts, given = append(parts, v), given || v != ""
+	}
+	if !given {
+		return ""
+	}
+	return loginHash(parts...)
 }
 
 func (a *ClaudeAdapter) loginKey() string { return a.loginAccountKey(nil) }

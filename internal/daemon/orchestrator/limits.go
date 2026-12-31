@@ -1,0 +1,244 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+const (
+	// limitCheck is the longest that the wait for a limit's reset goes without a look
+	// at the clock, which stands still for a timer while the machine sleeps.
+	limitCheck = time.Minute
+	// lateLimit is how long after a run's end the provider may still say why.
+	lateLimit = 10 * time.Second
+	// limitAgain is how far off the next reset has to be for a run to go on by itself
+	// then if it went on by itself after a limit already.
+	limitAgain = 15 * time.Minute
+	// limitGrace is added to a reset, as clocks differ.
+	limitGrace = 90 * time.Second
+)
+
+// sessionLimits is what the provider told one session of its account's usage.
+// Another thread's account can have other limits.
+type sessionLimits struct {
+	login      string // whose, as the turn began
+	usage      protocol.ProviderRateLimits
+	rejectedAt time.Time
+	failedRun  string // that ended last, if it failed
+	failedAt   time.Time
+}
+
+// noteUsage takes in what the provider says of the limits. It can come just after
+// the end of the run that it explains.
+func (e *Engine) noteUsage(ctx context.Context, as *activeSession, u *provider.RateLimitUpdate) {
+	if u == nil {
+		return
+	}
+	now := e.nowFn()
+	as.mu.Lock()
+	as.limits.usage = provider.MergeRateLimits(as.limits.usage, *u, now)
+	if u.Rejected() {
+		as.limits.rejectedAt = now
+	}
+	late := ""
+	if as.activeRunID == "" && now.Sub(as.limits.failedAt) < lateLimit {
+		late = as.limits.failedRun
+	}
+	as.mu.Unlock()
+	if late != "" && e.noteRunLimit(ctx, as, late, "") {
+		e.threadChanged(ctx, as.threadID)
+		e.wakeAtLimitReset()
+	}
+}
+
+// noteRunLimit stores that a run which failed did so at a usage limit, if it did:
+// the provider refused a request during the run, or the error says so. It comes before
+// the end of the run is stored, so that no app sees that without it.
+func (e *Engine) noteRunLimit(ctx context.Context, as *activeSession, runID, errMsg string) bool {
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil {
+		return false
+	}
+	now := e.nowFn()
+	as.mu.Lock()
+	if as.limits.failedRun != runID {
+		as.limits.failedRun, as.limits.failedAt = runID, now
+	}
+	limits := as.limits
+	as.mu.Unlock()
+
+	asOf := now
+	during := !limits.rejectedAt.IsZero() && !limits.rejectedAt.Before(run.StartedAt)
+	if during {
+		asOf = time.Time{} // The limit counts, also if it has reset since.
+	}
+	window, rejected := limits.usage.RejectedWindow(asOf, run.ModelID)
+	if !(during && rejected) && !protocol.IsUsageLimitError(errMsg) {
+		return false
+	}
+	var resetsAt *time.Time
+	if rejected {
+		resetsAt = window.ResetsAt
+	}
+	login := protocol.LimitLoginUnknown
+	if thread, err := e.store.GetThread(ctx, as.threadID); err == nil && limits.login != "" {
+		// The user may have signed in to another account while it worked.
+		if e.loginOf(ctx, thread, run.ProviderID) == limits.login {
+			login = limits.login
+		}
+	}
+	waits := false
+	if resetsAt != nil {
+		left := resetsAt.Sub(now)
+		waits = left > protocol.LimitResumeMaxWait
+		if before, err := e.store.GetRun(ctx, run.Continues); err == nil && before.LimitLogin != "" && left < limitAgain {
+			waits = true
+		}
+	}
+	noted, err := e.store.NoteRunLimit(ctx, runID, login, resetsAt, waits)
+	if err != nil {
+		log.Printf("orchestrator: note the usage limit of run %s: %v", runID, err)
+	}
+	return noted
+}
+
+// loginOf tells apart the accounts that the thread's agent can have: the account
+// pool, which chooses one by itself, or the login of the agent's own CLI. It is no
+// secret, and LimitLoginUnknown if nothing tells that login from another.
+func (e *Engine) loginOf(ctx context.Context, thread protocol.Thread, providerID string) string {
+	e.poolRouterMu.RLock()
+	r := e.poolRouter
+	e.poolRouterMu.RUnlock()
+	if r != nil {
+		if pool := r.PoolOf(ctx, providerID, thread.ID); pool != "" {
+			return pool
+		}
+	}
+	adapter, err := e.registry.Get(providerID)
+	if err != nil {
+		return protocol.LimitLoginUnknown
+	}
+	if a, ok := adapter.(provider.LoginTeller); ok {
+		if login := a.LoginID(e.agentEnv(ctx, thread)); login != "" {
+			return "login:" + login
+		}
+	}
+	return protocol.LimitLoginUnknown
+}
+
+// ChooseAtLimitReset has a run that ended at a usage limit go on by itself when that
+// resets, or not.
+func (e *Engine) ChooseAtLimitReset(ctx context.Context, p protocol.ThreadAtLimitResetParams) error {
+	if err := e.store.ChooseAtLimitReset(ctx, p.ThreadID, p.RunID, p.Continue); err != nil {
+		return err
+	}
+	e.threadChanged(ctx, p.ThreadID)
+	e.wakeAtLimitReset()
+	return nil
+}
+
+func (e *Engine) threadChanged(ctx context.Context, threadID string) {
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, threadID, protocol.HintScopes{ThreadID: threadID})
+}
+
+// SetLimitGrace is for tests, which can't wait for limitGrace.
+func (e *Engine) SetLimitGrace(d time.Duration) {
+	e.limitGrace.Store(int64(d))
+	e.wakeAtLimitReset()
+}
+
+func (e *Engine) wakeAtLimitReset() {
+	select {
+	case e.limitWake <- struct{}{}:
+	default:
+	}
+}
+
+// continueAtLimitResets has the runs that ended at a usage limit go on once it has
+// reset, a few at a time as after a restart. Each does so once: if it meets the limit
+// again, it waits for the next reset. What they wait for is stored, so a restart
+// changes nothing. Threads on other machines are left to the daemon there.
+func (e *Engine) continueAtLimitResets(ctx context.Context) {
+	defer e.workersWG.Done()
+	for ctx.Err() == nil {
+		runs, err := e.store.RunsAtLimitReset(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("orchestrator: read the runs that wait for a usage limit: %v", err)
+		}
+		wait, now := limitCheck, e.nowFn()
+		for i, run := range runs {
+			if left := run.LimitResetsAt.Add(time.Duration(e.limitGrace.Load())).Sub(now); left > 0 {
+				wait = min(wait, left)
+				break
+			}
+			wait = continuePause
+			if i == continuedAtOnce {
+				break
+			}
+			e.continueLimited(ctx, run)
+		}
+		select {
+		case <-ctx.Done():
+		case <-e.limitWake:
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (e *Engine) continueLimited(ctx context.Context, run protocol.Run) {
+	adapter, err := e.registry.Get(run.ProviderID)
+	if err != nil {
+		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
+		return
+	}
+	// On a sandbox it is the hub that knows the accounts and the user's setting.
+	if err := e.waitForAccounts(ctx, adapter, run.ThreadID); err != nil {
+		return
+	}
+	_ = e.askHubSettings(ctx, adapter, run.ModelID)
+	if may, err := e.store.MayContinue(ctx, run.ID); err != nil || !may {
+		return // As many agents work as the user allows, or the thread waits no more.
+	}
+	_, err = e.SendMessage(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{
+		ThreadID: run.ThreadID, Text: protocol.LimitContinuePrompt, StartedBy: run.StartedBy, Continues: run.ID,
+	})
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, errOtherLogin) {
+		e.leaveLimited(ctx, run, protocol.LimitOtherLogin, err)
+	} else if may, still := e.store.MayContinue(ctx, run.ID); still == nil && may { // Nothing else came first.
+		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
+	}
+}
+
+func (e *Engine) leaveLimited(ctx context.Context, run protocol.Run, why protocol.LimitThen, err error) {
+	log.Printf("orchestrator: continue thread %s after a usage limit: %v", run.ThreadID, err)
+	_ = e.store.LeaveLimited(ctx, run.ID, why)
+	e.threadChanged(ctx, run.ThreadID)
+}
+
+var errOtherLogin = errors.New("the login may not be the one that met the usage limit")
+
+// sameAsLimited refuses to have a run go on by itself after a usage limit with another
+// account, or on another model, than it had. The caller holds the thread's lock.
+func (e *Engine) sameAsLimited(ctx context.Context, thread protocol.Thread, runID, providerID, modelID string) error {
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil || run.LimitLogin == "" {
+		return err
+	}
+	if providerID != run.ProviderID || modelID != run.ModelID {
+		return fmt.Errorf("%w: thread %s has another model now", store.ErrInvalidInput, thread.ID)
+	}
+	if run.LimitLogin == protocol.LimitLoginUnknown || e.loginOf(ctx, thread, providerID) != run.LimitLogin {
+		return errOtherLogin
+	}
+	return nil
+}

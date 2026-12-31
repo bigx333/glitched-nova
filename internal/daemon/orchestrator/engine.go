@@ -157,6 +157,8 @@ func (kl *KeyedLock) TryLock(key string) (unlock func(), ok bool) {
 type Engine struct {
 	store      *store.Store
 	registry   *provider.Registry
+	limitWake  chan struct{} // See continueAtLimitResets.
+	limitGrace atomic.Int64
 	git        *git.Runner
 	snapshots  *git.SnapshotManager
 	worktrees  *git.WorktreeManager
@@ -402,6 +404,7 @@ type activeSession struct {
 	lastProviderMsgID   string
 	activeMsgItems      int
 	lastSettledRunID    string
+	limits              sessionLimits
 	followUp            *followUpTurn
 	reopenBaseUsage     *protocol.TokenUsage
 	// turnUnsent is set while the agent hasn't been given the active turn yet.
@@ -504,6 +507,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	eng := &Engine{
 		store:              cfg.Store,
 		registry:           cfg.Registry,
+		limitWake:          make(chan struct{}, 1),
 		git:                cfg.Git,
 		snapshots:          cfg.Snapshots,
 		worktrees:          cfg.Worktrees,
@@ -542,6 +546,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		promptSugFallbacks: make(map[string]*promptSugFallback),
 		promptSugEpochs:    make(map[string]uint64),
 	}
+	eng.limitGrace.Store(int64(limitGrace))
 	eng.AddOnThreadRunEnd(eng.subagentRunEnded)
 	eng.enqueueMessage = cfg.Store.EnqueueMessage
 	eng.enqueueMessageForRun = cfg.Store.EnqueueMessageForRun
@@ -597,6 +602,9 @@ type AccountPoolRouter interface {
 	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
 	// WaitForAccounts returns once a session can start, or with why it can't.
 	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
+	// PoolOf tells the pool that serves the thread apart from others, and is empty if
+	// none does.
+	PoolOf(ctx context.Context, providerID, threadID string) string
 }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
@@ -729,6 +737,9 @@ func (e *Engine) notifyThreadStop(threadID string) string {
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	e.turnModes.Delete(runID)
 	e.newsRuns.Delete(runID)
+	if status == protocol.RunStatusFailed {
+		e.wakeAtLimitReset()
+	}
 	e.onThreadRunEndMu.RLock()
 	hook := e.onThreadRunEnd
 	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
@@ -934,8 +945,9 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	e.workersCan = cancel
 	e.lanesMu.Unlock()
 
-	e.workersWG.Add(4)
+	e.workersWG.Add(5)
 	go e.deliverOwedAnswers(wctx)
+	go e.continueAtLimitResets(wctx)
 	go e.outboxPoller(wctx)
 	go e.restLoop(wctx)
 	go e.compactLoop(wctx)
@@ -1321,6 +1333,11 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if speed == "" {
 			speed = thread.Speed
+		}
+	}
+	if p.Continues != "" {
+		if err := e.sameAsLimited(ctx, thread, p.Continues, providerID, modelID); err != nil {
+			return protocol.MessageSendResult{}, err
 		}
 	}
 	upd := settingsNamedIn(p, providerID, modelID)
@@ -3806,6 +3823,29 @@ func (e *Engine) CleanupThreadMCPConfig(threadID string) {
 	_ = os.Remove(filepath.Join(dataDir, "mcp-configs", safeName+".json"))
 }
 
+// agentEnv is the environment that the thread's agent gets beside the daemon's own.
+func (e *Engine) agentEnv(ctx context.Context, thread protocol.Thread) map[string]string {
+	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	if e.vault != nil {
+		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
+		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
+			for k := range e.vault.RedactValues(thread.ID) {
+				delete(envVars, k)
+			}
+			if envVars == nil {
+				envVars = make(map[string]string, 2)
+			}
+			if claudeEnv := e.vault.ClaudeEnvPath(thread.ID); claudeEnv != "" {
+				envVars["CLAUDE_ENV_FILE"] = claudeEnv
+			}
+			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
+				envVars["NOVA_SECRETS_ENV"] = envScript
+			}
+		}
+	}
+	return envVars
+}
+
 func (e *Engine) ensureSession(
 	ctx context.Context,
 	thread protocol.Thread,
@@ -3839,6 +3879,7 @@ func (e *Engine) ensureSessionAttempt(
 		return nil, err
 	}
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	login := e.loginOf(ctx, thread, adapter.DriverID())
 	hub := e.askHubSettings(ctx, adapter, modelID)
 	hubSignature := hub.Signature(adapter.DriverID())
 
@@ -3875,6 +3916,7 @@ func (e *Engine) ensureSessionAttempt(
 		if reusable {
 			existing.speed = speed
 			existing.effort = effort
+			existing.limits.login = login
 		}
 		existing.mu.Unlock()
 		if reusable {
@@ -3904,24 +3946,7 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 
-	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
-	if e.vault != nil {
-		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
-		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
-			for k := range e.vault.RedactValues(thread.ID) {
-				delete(envVars, k)
-			}
-			if envVars == nil {
-				envVars = make(map[string]string, 2)
-			}
-			if claudeEnv := e.vault.ClaudeEnvPath(thread.ID); claudeEnv != "" {
-				envVars["CLAUDE_ENV_FILE"] = claudeEnv
-			}
-			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
-				envVars["NOVA_SECRETS_ENV"] = envScript
-			}
-		}
-	}
+	envVars := e.agentEnv(ctx, thread)
 	var systemPrompt string
 	if isolated {
 		prefs, _ := e.store.GetPreferences(ctx)
@@ -4008,6 +4033,7 @@ func (e *Engine) ensureSessionAttempt(
 		skillsOff:         runSkills.Off,
 		poolSignature:     poolSignature,
 		hubSignature:      hubSignature,
+		limits:            sessionLimits{login: login},
 		resumedFrom:       resumeID,
 		secondResume:      attempt.resume != "",
 		replaces:          attempt.replaces,
@@ -4542,7 +4568,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
 	// Each part of a tool call's input has all that came before it, so a long one
 	// would fill the journal with copies.
-	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits {
 		journal(ev)
 	}
 
@@ -5068,6 +5094,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventPromptSuggestion:
 		e.handleProviderPromptSuggestion(ctx, as, ev)
 
+	case provider.EventUsageLimits:
+		e.noteUsage(ctx, as, ev.UsageLimits)
+
 	case provider.EventHeartbeat:
 		// Liveness signal only — never triggers a stall timeout.
 	}
@@ -5484,6 +5513,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	if said := answerFrom(textSnap, answerAt); said != "" {
 		_ = e.store.SetRunAnswer(ctx, runID, said)
 	}
+	if storedStatus == protocol.RunStatusFailed {
+		e.noteRunLimit(ctx, as, runID, errMsg)
+	}
 	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
@@ -5642,6 +5674,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
 				if outcome == "interrupted" {
 					outcome, runStatus = "aborted", protocol.RunStatusInterrupted
+				}
+				if runStatus == protocol.RunStatusFailed {
+					e.noteRunLimit(ctx, as, runID, errMsg)
 				}
 				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
 				journalDone(outcome)

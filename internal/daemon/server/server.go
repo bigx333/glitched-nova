@@ -451,12 +451,6 @@ type Server struct {
 	bgCancel context.CancelFunc
 	launches *launchManager
 	serveWG  sync.WaitGroup
-
-	limitResumeMu     sync.Mutex
-	limitResumeTimers map[string]*limitResumeTimer // threadID -> pending auto-resume
-	limitResumeCtx    context.Context
-	limitResumeCancel context.CancelFunc
-	limitResumeWG     sync.WaitGroup
 }
 
 type newbornCaptainWatch struct {
@@ -727,7 +721,6 @@ func New(cfg Config) (*Server, error) {
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
-	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
 	engine.AddOnThreadRunEnd(s.collectRunArtifacts)
 	s.wireRateLimits(cfg.DataDir)
 
@@ -828,6 +821,10 @@ type poolRouter struct{ s *Server }
 func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
 	env, args, signature, _ := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
 	return env, args, signature
+}
+
+func (r poolRouter) PoolOf(ctx context.Context, providerID, threadID string) string {
+	return r.s.pool.PoolOf(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
 }
 
 // hubAccountsWait is longer than a hub takes to find a machine that works, see
@@ -1303,7 +1300,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = tsLn.Close()
 	}
 	s.pool.Stop(ctx)
-	s.stopLimitResumes()
 	if srv != nil {
 		_ = srv.Shutdown(ctx)
 	}

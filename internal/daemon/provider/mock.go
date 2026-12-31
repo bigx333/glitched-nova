@@ -55,6 +55,8 @@ type MockTurnScript struct {
 	Usage            *protocol.TokenUsage
 	Outcome          string // defaults to "settled"
 	Error            string
+	Limits           *RateLimitUpdate   // told before the turn ends
+	LateLimits       *RateLimitUpdate   // told just after
 	PromptSuggestion string             // optional suggestion emitted after a settled turn
 	Background       []BackgroundWork   // left running when the turn ends
 	Plans            []PlanUpdatedEvent // told before the turn ends
@@ -84,6 +86,18 @@ type MockAdapter struct {
 	probeErr     error
 	scripts      []MockTurnScript
 	sessions     []*MockSession
+}
+
+// MockLoginEnv is the variable that names the login of a MockAdapter's session.
+const MockLoginEnv = "MOCK_LOGIN"
+
+// LoginID implements LoginTeller. An empty variable is a login that nothing tells
+// from others.
+func (a *MockAdapter) LoginID(env map[string]string) string {
+	if login, ok := env[MockLoginEnv]; ok {
+		return login
+	}
+	return "mock"
 }
 
 // NewMockAdapter creates a MockAdapter preconfigured with sensible defaults and
@@ -727,7 +741,13 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 	if script.Error != "" && outcome == "settled" {
 		outcome = "error"
 	}
+	if script.Limits != nil {
+		s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: script.Limits})
+	}
 	s.emitTurnEnd(finish, turnID, msgID, outcome, script.Usage, script.Error)
+	if script.LateLimits != nil {
+		s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: script.LateLimits})
+	}
 	if outcome == "settled" && script.PromptSuggestion != "" && s.promptSuggestionsEnabled.Load() {
 		s.emit(AgentEvent{
 			Kind:  EventPromptSuggestion,

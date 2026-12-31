@@ -43,6 +43,15 @@ func (r *fakePoolRouter) WaitForAccounts(context.Context, provider.ProviderAdapt
 	return r.noAccounts
 }
 
+func (r *fakePoolRouter) PoolOf(context.Context, string, string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.signature == "direct" {
+		return ""
+	}
+	return "pool"
+}
+
 func (r *fakePoolRouter) SessionRouting(_ context.Context, providerID, threadID string) (map[string]string, []string, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
