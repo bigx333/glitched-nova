@@ -465,9 +465,10 @@ func (s *Service) summaries(ctx context.Context, names map[string]string) ([]pro
 		if !ok {
 			q = protocol.PoolQuota{AccountID: a.ID, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
 		}
+		inFlight, failure := s.hub.accountActivity(a.ID)
 		out = append(out, protocol.PoolAccountSummary{
 			PoolAccount: a, LastUsedHostName: names[a.LastUsedHostID], PoolQuotaState: q.PoolQuotaState,
-			InFlight: s.hub.inFlightFor(a.ID), Status: AccountStatus(a, q, now),
+			InFlight: inFlight, UsageFailure: failure, Status: AccountStatus(a, q, now),
 		})
 	}
 	return out, nil

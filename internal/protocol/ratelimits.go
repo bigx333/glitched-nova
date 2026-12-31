@@ -161,8 +161,10 @@ type ProviderRateLimits struct {
 	// Unavailable explains why the last probe returned no usage (for example
 	// an API-key account without subscription limits). Empty when the last
 	// probe succeeded or none ran.
-	Unavailable string     `json:"unavailable,omitempty"`
-	ProbedAt    *time.Time `json:"probedAt,omitempty"`
+	Unavailable string `json:"unavailable,omitempty"`
+	// UnavailableSince is the first failure since the last successful reading.
+	UnavailableSince *time.Time `json:"unavailableSince,omitempty"`
+	ProbedAt         *time.Time `json:"probedAt,omitempty"`
 }
 
 // Window returns the window with id.

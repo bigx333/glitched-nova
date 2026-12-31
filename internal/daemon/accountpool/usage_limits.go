@@ -21,7 +21,7 @@ const limitsRefreshIntervalMS = int64(60 * 1000)
 // and when to ask again if not at the next chance.
 type usageProblem struct {
 	text    string
-	at      int64
+	since   int64
 	retryAt int64
 }
 
@@ -65,7 +65,10 @@ func (h *Hub) noteUsageProblem(id string, p usageProblem) {
 	if p == (usageProblem{}) {
 		delete(h.usageProblems, id)
 	} else {
-		p.at = h.now()
+		p.since = before.since
+		if before.text == "" {
+			p.since = h.now()
+		}
 		h.usageProblems[id] = p
 	}
 	h.mu.Unlock()
@@ -176,6 +179,10 @@ func (s *Service) usageLimits(a protocol.PoolAccount, q protocol.PoolQuota) prot
 		at := time.UnixMilli(*q.ObservedAt).UTC()
 		rl.UpdatedAt = &at
 	}
+	if problem.text != "" {
+		since := time.UnixMilli(problem.since).UTC()
+		rl.UnavailableSince = &since
+	}
 	apiKey := a.Kind == protocol.PoolAccountKindAPIKey
 	_, err := s.secrets.ReadAccount(a.ID)
 	switch {
@@ -185,8 +192,8 @@ func (s *Service) usageLimits(a protocol.PoolAccount, q protocol.PoolQuota) prot
 		rl.Unavailable = "The hub has no login for this account any more. " + signInAgain
 	case q.Error != "":
 		rl.Unavailable = loginProblem(s.hub.adapters[a.Provider], errors.New(q.Error)).text
-	case problem.text != "" && (q.ObservedAt == nil || *q.ObservedAt <= problem.at):
-		rl.Unavailable = problem.text // No answer to a request has told the usage since.
+	case problem.text != "":
+		rl.Unavailable = problem.text
 	case apiKey && len(rl.Windows) == 0:
 		rl.Unavailable = "This is an API key. It is billed by use and has no subscription limits."
 	}

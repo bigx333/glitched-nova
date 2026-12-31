@@ -159,8 +159,51 @@ func TestUsageLimitsSayWhyTheyAreNotKnown(t *testing.T) {
 	if list := f.limits("claude"); list[0].Unavailable != "" {
 		t.Errorf("after a request told the usage: %+v", list)
 	}
+	refresh(500, "")
+	if rl := f.limits("claude")[0]; rl.UnavailableSince == nil || rl.UnavailableSince.UnixMilli() != f.now.Load() {
+		t.Errorf("first failure after fresh headers: %+v", rl)
+	}
 	f.svc.hub.markError(f.ctx, id, "OAuth refresh failed with HTTP 400.")
 	why("no longer accepts this account's login")
+}
+
+func TestUsageFailureSurvivesRoutingOff(t *testing.T) {
+	up, tweak := newUsageUpstream(t)
+	f := usageFixture(t, tweak)
+	id := f.addOAuth(protocol.PoolProviderClaude, "token").ID
+	seen := f.now.Load()
+	refresh := func(status int64) {
+		t.Helper()
+		up.status.Store(status)
+		if _, err := f.svc.RefreshUsage(f.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := f.now.Add(usageRefreshIntervalMS)
+	refresh(500)
+	if rl := f.limits("claude")[0]; rl.UnavailableSince == nil || rl.UnavailableSince.UnixMilli() != first || !strings.Contains(rl.Unavailable, "HTTP 500") {
+		t.Fatalf("first failure: %+v", rl)
+	}
+	if _, err := f.svc.SetRouting(f.ctx, protocol.PoolProviderClaude, false); err != nil {
+		t.Fatal(err)
+	}
+	f.now.Add(2000)
+	refresh(503)
+	status, err := f.svc.Status(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := status.Accounts[0]
+	if len(f.limits("claude")) != 0 || a.UsageFailure == nil || a.UsageFailure.Since != first || !strings.Contains(a.UsageFailure.Reason, "HTTP 503") {
+		t.Errorf("failure with routing off: %+v", a.UsageFailure)
+	}
+	if a.ObservedAt == nil || *a.ObservedAt != seen || a.Error != "" || a.Status != protocol.PoolStatusReady {
+		t.Errorf("failed refresh changed quota or routing status: %+v", a)
+	}
+	refresh(200)
+	if status, err := f.svc.Status(f.ctx); err != nil || status.Accounts[0].UsageFailure != nil {
+		t.Fatalf("after recovery: %+v, %v", status.Accounts, err)
+	}
 }
 
 // Older apps keep the last entry of a provider.

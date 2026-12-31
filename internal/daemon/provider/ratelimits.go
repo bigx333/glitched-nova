@@ -315,6 +315,11 @@ func MergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 		// Live usage proves the account reports limits after all.
 		next.Unavailable = ""
 	}
+	if next.Unavailable == "" {
+		next.UnavailableSince = nil
+	} else if prev.Unavailable == "" {
+		next.UnavailableSince = next.ProbedAt
+	}
 	if u.Probe && u.Unavailable != "" && len(u.Windows) == 0 {
 		// Keep last good windows after a failed probe; the UI shows them with
 		// their last-seen time. Not those of an account signed out since.

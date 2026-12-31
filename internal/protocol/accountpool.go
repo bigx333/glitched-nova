@@ -328,13 +328,20 @@ type PoolQuota struct {
 	PoolQuotaState
 }
 
+// PoolUsageFailure describes a failed usage refresh without changing routing.
+type PoolUsageFailure struct {
+	Reason string `json:"reason"`
+	Since  int64  `json:"since"` // first consecutive failure, Unix milliseconds
+}
+
 // PoolAccountSummary is an account joined with its quota and live router state.
 type PoolAccountSummary struct {
 	PoolAccount
 	LastUsedHostName string `json:"lastUsedHostName,omitempty"`
 	PoolQuotaState
-	InFlight int               `json:"inFlight"`
-	Status   PoolAccountStatus `json:"status"`
+	UsageFailure *PoolUsageFailure `json:"usageFailure,omitempty"`
+	InFlight     int               `json:"inFlight"`
+	Status       PoolAccountStatus `json:"status"`
 }
 
 // PoolHubTokenSummary describes the token a host uses to reach this pool.
