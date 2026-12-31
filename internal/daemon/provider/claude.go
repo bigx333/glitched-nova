@@ -1652,6 +1652,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 
 	decision := strings.ToLower(strings.TrimSpace(asString(resolution["decision"])))
 	respBody := map[string]any{}
+	picked := false // Its plan goes on with an access that the user picked for it.
 
 	switch pending.Request.Kind {
 	case protocol.RequestKindClarify:
@@ -1710,7 +1711,8 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			if plan {
 				mode := claudePermissionMode(after)
 				full := after == protocol.PermissionFullAccess
-				if full && !s.req.MayHaveFull() {
+				picked = asString(resolution["access"]) != ""
+				if full && !s.req.MayHaveFull() && !picked {
 					// Access was raised while it planned. It asks until it is
 					// started again, for the next turn.
 					full, mode = false, claudePermissionMode(protocol.PermissionAutoEdit)
@@ -1719,6 +1721,12 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				s.wantsFull = full
 				s.grantedMode = "" // The mode is the thread's own, not one more right.
 				s.stateMu.Unlock()
+				if picked {
+					// While the plan still waits, so that it can't begin with another access.
+					if err := s.setMode(ctx, mode); err != nil {
+						return err
+					}
+				}
 				respBody["updatedPermissions"] = []map[string]any{
 					{
 						"type":        "setMode",
@@ -1762,6 +1770,9 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		},
 	}
 	if err := s.writeJSON(frame); err != nil {
+		if picked {
+			return ErrPlanAccess // Its mode has changed already.
+		}
 		return fmt.Errorf("claude respond request: %w", err)
 	}
 	return nil
@@ -2388,6 +2399,14 @@ func (s *claudeSession) noticeFullAccess(raw []byte) (told bool) {
 		s.emit(AgentEvent{Kind: EventNotice, Notice: FullAccessOff})
 	}
 	return true
+}
+
+// PlanAccessProblem implements PlanAccessSession.
+func (s *claudeSession) PlanAccessProblem(access protocol.PermissionMode) string {
+	if access == protocol.PermissionFullAccess && !s.req.MayHaveFull() {
+		return "Claude Code was started without it. It can have it from your next message on."
+	}
+	return ""
 }
 
 func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tools []string, steerID, text string, raw []byte) {
@@ -4144,6 +4163,23 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 	}
 	u.AccountKey = s.accountKey()
 	return u, nil
+}
+
+// setMode changes the permission mode of the running process. Only the mode
+// that its answer names counts; manual is another name of default.
+func (s *claudeSession) setMode(ctx context.Context, mode string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	id := "mode_" + uuid.NewString()
+	reply, err := s.controlRequest(ctx, id, map[string]any{
+		"type": "control_request", "request_id": id,
+		"request": map[string]any{"subtype": "set_permission_mode", "mode": mode},
+	})
+	var got struct{ Mode string }
+	if err != nil || reply.Subtype != "success" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
+		return ErrPlanAccess
+	}
+	return nil
 }
 
 func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error {

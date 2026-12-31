@@ -95,6 +95,14 @@ func (s *AppState) AnswerParams(threadID, reqID string, res protocol.RuntimeRequ
 	return protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, HostID: s.threadHostID(threadID), Resolution: res}
 }
 
+// waits reports whether req still waits: an answer from another chat or device
+// can arrive before this press.
+func (s *AppState) waits(req protocol.RuntimeRequest) bool {
+	return slices.ContainsFunc(s.ActiveRequests[req.ThreadID], func(r protocol.RuntimeRequest) bool {
+		return r.ID == req.ID && r.Status == protocol.RequestStatusPending
+	})
+}
+
 // ResolveRequest shows the answer to a request and sends it. The card comes
 // back if the hub doesn't get it. "later" and "dismiss" close a card without
 // an answer.
@@ -102,10 +110,7 @@ func (s *AppState) ResolveRequest(req protocol.RuntimeRequest, res protocol.Runt
 	if s == nil || req.ID == "" {
 		return
 	}
-	// An answer from another chat or device can arrive before this press.
-	if !slices.ContainsFunc(s.ActiveRequests[req.ThreadID], func(r protocol.RuntimeRequest) bool {
-		return r.ID == req.ID && r.Status == protocol.RequestStatusPending
-	}) {
+	if !s.waits(req) {
 		return
 	}
 	status := protocol.RequestStatusResolved
