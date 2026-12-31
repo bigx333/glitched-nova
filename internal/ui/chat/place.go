@@ -1,0 +1,201 @@
+package chat
+
+import (
+	"slices"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+)
+
+// RoomKey is the key of the last row of a chat's list while a message sent from
+// here has room below it for its reply.
+const RoomKey = "room-for-the-reply"
+
+// Place decides where a chat's list is scrolled. It knows the rows only by their
+// keys and boxes, whatever they show.
+//
+// A message sent from here goes to the top of the view: the list follows its
+// end, and the empty last row is as high as what the reply doesn't fill yet. Once
+// the reply is longer than that, the list follows the reply. A list that is
+// scrolled up follows nothing.
+//
+// A chat that was left scrolled up opens there again.
+type Place struct {
+	Thread string
+	// Prompt returns the key of a message's row.
+	Prompt func(messageID string) string
+	// Keys returns the keys of all rows of the list.
+	Keys func() []string
+	// Top and Bottom are the list's padding, and Gap is between its rows.
+	Top, Bottom, Gap float32
+
+	st      *state.AppState
+	rows    map[string]ui.Element
+	heights map[string]float32 // of the rows, as last laid out
+	room    *ui.Signal[float32]
+	back    *state.ChatPlaceRow // where the list is to go
+	shown   state.ChatPlace     // the rows in view
+}
+
+// HasRoom reports whether the thread's list ends with the row of RoomKey.
+func HasRoom(st *state.AppState, threadID string) bool {
+	st.TrackThreadMessages(threadID)
+	return st.PromptSentHere(threadID) != ""
+}
+
+// Row draws the row of key with fn.
+func (p *Place) Row(key string, fn func()) {
+	el := ui.Column().Style(style.Width(style.Fill))
+	if key == RoomKey {
+		el.Style(style.Dynamic(func() style.Attr { return style.Height(p.room.Get()) }))
+	} else {
+		el.Children(fn)
+	}
+	rows := p.rows
+	rows[key] = el
+	ui.OnCleanup(func() {
+		if rows[key] == el {
+			delete(rows, key)
+		}
+	})
+}
+
+// WatchPlace has p place the list, which follows its end. Call it as the list is
+// made.
+func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
+	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
+	p.room, p.back, p.shown = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil
+	if st.PendingMessageJumpFor(p.Thread) == "" {
+		keys := ui.Untrack(p.Keys)
+		for _, row := range st.ChatPlaceOf(p.Thread) {
+			if i := slices.Index(keys, row.Key); i >= 0 {
+				p.back = &row
+				list.HoldPlace()
+				list.ScrollTo(i, style.Start)
+				break
+			}
+		}
+	}
+	// The list asks for these rows each time it has placed its rows. What changes
+	// here is placed before the frame shows, if the list is asked to do so again.
+	var placed func() []int
+	placed = func() []int {
+		first, last := list.Visible()
+		view := p.view(list.LayoutBounds())
+		again := p.measure()
+		if back := p.back; back != nil {
+			if el := p.rows[back.Key]; el.Valid() {
+				p.back = nil
+				box := el.LayoutBounds()
+				list.ScrollBy(box.Y - view.Y - back.At(box))
+				again = true
+			}
+		}
+		if p.look(view, first, last); again {
+			p.shown = nil // The rows are about to move: hold none where it is.
+		}
+		if p.fit(view.H) || again {
+			list.Keep(placed)
+		}
+		return nil
+	}
+	list.Keep(placed)
+	// What is read stays as rows above it change, and as the view gets wider or
+	// narrower: the same part of the top row then, not as many points of it.
+	list.HoldRow(func() (int, float32, bool) {
+		view := p.view(list.LayoutBounds())
+		p.fit(view.H) // rows may have gone
+		if len(p.shown) == 0 {
+			return 0, 0, false
+		}
+		top := p.shown[0]
+		i, el := slices.Index(ui.Untrack(p.Keys), top.Key), p.rows[top.Key]
+		if i < 0 || !el.Valid() {
+			return 0, 0, false
+		}
+		box := ui.Rect{W: view.W}
+		if view.W != top.Width {
+			_, box.H = el.MeasureWithin(view.W, 1e30)
+		}
+		return i, max(-top.At(box), 0), true
+	})
+	ui.AfterFrame(func() {
+		switch {
+		case p.back != nil || len(p.shown) == 0:
+		case ui.Untrack(list.AtEnd):
+			st.KeepChatPlace(p.Thread, nil)
+		default:
+			st.KeepChatPlace(p.Thread, p.shown)
+		}
+	})
+}
+
+// view returns the part of the list's box that shows rows.
+func (p *Place) view(box ui.Rect) ui.Rect {
+	box.Y += p.Top
+	box.H -= p.Top + p.Bottom
+	return box
+}
+
+// measure notes how high the rows are, and reports whether one is new.
+func (p *Place) measure() (isNew bool) {
+	for key, el := range p.rows {
+		if h := el.LayoutBounds().H; key != RoomKey && h > 0 {
+			if _, ok := p.heights[key]; !ok {
+				isNew = true
+			}
+			p.heights[key] = h
+		}
+	}
+	return isNew
+}
+
+// look notes the rows in view.
+func (p *Place) look(view ui.Rect, first, last int) {
+	keys := ui.Untrack(p.Keys)
+	p.shown = nil // Not the same slice: the app's state has it.
+	for _, key := range keys[min(first, len(keys)):min(last, len(keys))] {
+		if el := p.rows[key]; key != RoomKey && el.Valid() {
+			box := el.LayoutBounds()
+			p.shown = append(p.shown, state.ChatPlaceRow{Key: key, Y: box.Y - view.Y, Width: box.W, Height: box.H})
+		}
+	}
+}
+
+// fit makes the last row as high as the room below the reply in a view of height
+// h, and reports whether that changed.
+func (p *Place) fit(h float32) bool {
+	room := max(h-p.used(h), 0)
+	if room == p.room.Peek() {
+		return false
+	}
+	p.room.Set(room)
+	return true
+}
+
+// used returns how much of h the prompt sent from here and what follows it take:
+// all of it if that isn't known, so that the list makes the rows.
+func (p *Place) used(h float32) (sum float32) {
+	prompt := p.st.PromptSentHere(p.Thread)
+	if prompt == "" {
+		return h
+	}
+	keys := ui.Untrack(p.Keys)
+	i := slices.Index(keys, p.Prompt(prompt))
+	if i < 0 {
+		return h
+	}
+	for _, key := range keys[i:] {
+		if key == RoomKey {
+			continue
+		}
+		row, ok := p.heights[key]
+		if !ok {
+			return h
+		}
+		sum += row + p.Gap
+	}
+	return sum
+}

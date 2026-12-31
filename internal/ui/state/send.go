@@ -120,6 +120,7 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 // SendQueuedNow sends a queued message without waiting for the turn to end. It
 // goes back in the queue if the hub still has it there after failing.
 func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
+	s.noteSend(threadID)
 	s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(x protocol.QueuedMessage) bool {
 		return x.ID == qm.ID
 	})
@@ -265,6 +266,7 @@ func (s *AppState) SendUnsentAgain(params protocol.MessageSendParams, commandID 
 
 func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack, mayHaveArrived bool) {
 	threadID, text := params.ThreadID, params.Text
+	s.noteSend(threadID)
 	again := params.CommandID != ""
 	if !again {
 		params.CommandID = uuid.NewString()

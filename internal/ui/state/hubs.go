@@ -207,6 +207,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.boatWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
+	s.chatPlaces, s.promptsBefore = nil, nil
 	s.turnEndedMessages = nil
 	s.sendingMessages = nil
 	s.earlierThan = nil
