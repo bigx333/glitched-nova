@@ -120,6 +120,7 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 	as.activeMessageID = newMsg.ID
 	as.activeMsgItems = 0
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.lastFlush = now
 	as.mu.Unlock()

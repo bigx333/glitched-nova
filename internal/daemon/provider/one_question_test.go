@@ -39,7 +39,7 @@ func TestClaudeOneQuestionArgs(t *testing.T) {
 		return "(none)"
 	}
 	if after("--permission-mode") != "dontAsk" || after("--tools") != "" || after("--system-prompt") != "Write a title." ||
-		!slices.Contains(args, "--no-session-persistence") || slices.Contains(args, "--append-system-prompt") || after("--settings") != `{"disableAllHooks":true}` {
+		!slices.Contains(args, "--no-session-persistence") || slices.Contains(args, "--append-system-prompt") || after("--settings") != `{"alwaysThinkingEnabled":false,"disableAllHooks":true}` {
 		t.Fatalf("args %q", args)
 	}
 }

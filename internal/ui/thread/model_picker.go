@@ -73,14 +73,23 @@ func familySubtitle(g providerModelGroup) string {
 	}
 }
 
-func unauthenticatedProviderHint(st *state.AppState, hostID, providerID string) string {
+// signInNote builds the note that a provider has yet to be signed in on hostID.
+// It reports whether there is one.
+func signInNote(st *state.AppState, p theme.Palette, keyPrefix, hostID, providerID string) bool {
 	if !strings.EqualFold(strings.TrimSpace(providerID), "antigravity") {
-		return ""
+		return false
 	}
-	if st != nil && st.IsSandboxHost(hostID) {
-		return "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
+	title, body, missing := st.AntigravitySignIn(hostID)
+	if !missing {
+		return false
 	}
-	return "Set GEMINI_API_KEY or run agy acp --login to enable Gemini models."
+	theme.CardSurface(ui.Column().Key(keyPrefix+"-mod-auth-hint-"+providerID), p).
+		Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
+		Children(func() {
+			theme.Label(theme.BodyStrong, title, p.Text)
+			theme.Label(theme.Small, body, p.TextSecondary).Style(style.LineHeight(1.45))
+		})
+	return true
 }
 
 func filterValidSpeeds(raw []protocol.ModelSpeed) []protocol.ModelSpeed {
@@ -452,6 +461,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 											}
 											curProv := cs.ProviderID.Get()
 											curMod := cs.ModelID.Get()
+											noted := signInNote(st, p, keyPrefix, s.hostID, g.ProviderID)
 											if len(g.Models) == 0 {
 												if g.Available && g.Authenticated {
 													selected := curProv == g.ProviderID && curMod == ""
@@ -471,14 +481,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 														}
 													})
 												} else if g.Available && !g.Authenticated {
-													if hint := unauthenticatedProviderHint(st, s.hostID, g.ProviderID); hint != "" {
-														theme.CardSurface(ui.Column().Key(keyPrefix+"-mod-auth-hint-"+g.ProviderID), p).
-															Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
-															Children(func() {
-																theme.Label(theme.BodyStrong, "Sign in to enable Gemini", p.Text)
-																theme.Label(theme.Small, hint, p.TextSecondary).Style(style.LineHeight(1.45))
-															})
-													} else {
+													if !noted {
 														theme.Label(theme.Small, "No models available", p.TextMuted).Style(style.Padding(theme.Space8))
 													}
 												} else {

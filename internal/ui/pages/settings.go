@@ -516,7 +516,7 @@ func settingsSectionSubtitle(section string) string {
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
 	case "threads":
-		return "Automatic title generation, idle archival policy, and subagent concurrency."
+		return "How threads open and get their titles."
 	case "git":
 		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
@@ -1585,7 +1585,7 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 
 	setGroupTitle("Alerts & sound", nil)
 	setCard("set-notif-card", func() {
-		settingRowItem("notif-sys", "System notifications", "Send system notifications when agent turns finish or need approval.", "notifications alerts macos", q, pal, func() {
+		settingRowItem("notif-sys", "System notifications", "Say so when work that you started is finished, and when an agent fails or needs an answer.", "notifications alerts macos", q, pal, func() {
 			if k := phoneKit(); k != nil {
 				k.Notifications()
 				return

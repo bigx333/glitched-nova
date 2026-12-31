@@ -84,10 +84,6 @@ func (e *Engine) retitle(ctx context.Context, thread protocol.Thread, title stri
 // writeTitle has a small model of the thread's provider write its title. The one
 // that the thread has stays if that fails, or if someone renames it meanwhile.
 func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt string) {
-	prefs, err := e.store.GetPreferences(ctx)
-	if err != nil || !prefs.WrittenTitlesEnabled() {
-		return
-	}
 	_, prompt = protocol.SplitMessageLinkedThreads(prompt)
 	if strings.TrimSpace(prompt) == "" {
 		return // Only links: "Linked: …" says it.
@@ -97,6 +93,9 @@ func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt 
 		return
 	}
 	if _, ok := adapter.(provider.QuestionAdapter); !ok {
+		return
+	}
+	if !e.writesTitles(ctx, adapter, thread) {
 		return
 	}
 	models, err := e.registry.Models(ctx, thread.ProviderID)
@@ -118,6 +117,15 @@ func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt 
 		return
 	}
 	_, _ = e.retitle(ctx, thread, title)
+}
+
+// writesTitles goes by the hub's switch on a sandbox, and else by this machine's.
+func (e *Engine) writesTitles(ctx context.Context, adapter provider.ProviderAdapter, thread protocol.Thread) bool {
+	if n := e.askHubSettings(ctx, adapter, thread.ModelID).Nova; n != nil && n.WrittenTitles != nil {
+		return *n.WrittenTitles
+	}
+	prefs, err := e.store.GetPreferences(ctx)
+	return err == nil && prefs.WrittenTitlesEnabled()
 }
 
 // untitled reports whether the thread still has no title but a placeholder.

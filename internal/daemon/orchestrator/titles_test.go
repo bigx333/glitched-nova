@@ -160,6 +160,27 @@ func TestLocalTitleStaysWithoutAModel(t *testing.T) {
 	}
 }
 
+func TestTitlesGoByTheHubOnASandbox(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	mock := provider.NewMockAdapter()
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(mock)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+	if !eng.writesTitles(ctx, mock, protocol.Thread{}) {
+		t.Fatal("off without a choice")
+	}
+	off := false
+	eng.SetHubSettings(func(context.Context, string, string) provider.AgentSettings {
+		return provider.AgentSettings{Nova: &provider.NovaChoices{WrittenTitles: &off}}
+	})
+	if eng.writesTitles(ctx, mock, protocol.Thread{}) {
+		t.Fatal("on, though the hub's switch is off")
+	}
+}
+
 func TestSmallModel(t *testing.T) {
 	list := func(ids ...string) (out []protocol.ModelInfo) {
 		for _, id := range ids {
