@@ -22,10 +22,14 @@ const (
 	// AntigravityCacheTTL is how long Antigravity keeps a Gemini session's prompt
 	// cache warm after its last turn ends (1 hour).
 	AntigravityCacheTTL = time.Hour
-	// CompactLapse is how late an idle compaction may start after its 90% window
-	// opens. Past this lapse (for example after waking from sleep), compaction is
-	// skipped so we never cold-read an expired cache.
-	CompactLapse = time.Minute
+	// CompactReserve is how long before the cache expires an idle compaction must
+	// have begun, so that it never reads an expired one. Claude Code 2.1.358 took 43
+	// to 50 seconds for one of 370k tokens.
+	CompactReserve = 2 * time.Minute
+
+	// compactClockCheck is how often the clock is looked at. A timer alone comes
+	// late: it stands still while the machine sleeps.
+	compactClockCheck = 30 * time.Second
 
 	maxIdleCompactions = 2
 )
@@ -54,7 +58,7 @@ type IdleCompactLastTurn struct {
 // IdleCompactWindow reports the [start, end) window in which thread t may run
 // automatic silent /compact while idle, or ok=false when t is ineligible.
 // The window opens at 90% of cache TTL (54m for 1h caches) and closes
-// CompactLapse (1m) later so waking from sleep past expiry skips compaction.
+// CompactReserve before the cache expires (58m), also for a machine that slept.
 func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time.Time) (start, end time.Time, ok bool) {
 	if strings.TrimSpace(t.ID) == "" || t.Archived {
 		return time.Time{}, time.Time{}, false
@@ -117,7 +121,7 @@ func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time
 	}
 
 	start = expires.Add(-ttl / 10)
-	end = start.Add(CompactLapse)
+	end = expires.Add(-CompactReserve)
 	if t.Disposition == protocol.DispositionSnoozed && t.SnoozedUntil != nil && t.SnoozedUntil.After(start) {
 		start = t.SnoozedUntil.UTC()
 	}
@@ -403,6 +407,9 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		}
 	}
 
+	clock := time.NewTicker(e.compactClock)
+	defer clock.Stop()
+
 	rescan()
 	dispatch()
 
@@ -410,6 +417,14 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-clock.C:
+			now := e.nowFn()
+			for id, ct := range timers {
+				if !now.Before(ct.start) {
+					stopOne(id)
+					due[id] = compactDue{threadID: id, afterRun: ct.afterRun}
+				}
+			}
 		case <-e.compactRescan:
 			rescan()
 		case id := <-e.compactCheck:
