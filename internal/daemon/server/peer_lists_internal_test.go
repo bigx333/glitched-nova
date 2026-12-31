@@ -501,3 +501,121 @@ func TestUnanswered(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
+
+// The hub can page an old machine's full reply. Reading the missing rows
+// must not replace the saved chat with an item-only reply.
+func TestLongRunOnOlderMachine(t *testing.T) {
+	ctx := t.Context()
+	hub, cli := startInternalHub(t)
+	whole := protocol.MessageListResult{HighSeq: 1, Messages: []protocol.Message{{ID: "m", ThreadID: "far", RunID: "r", Role: protocol.RoleAssistant, Text: "Done"}}}
+	for i := range 300 {
+		whole.TurnItems = append(whole.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("i%d", i), ThreadID: "far", RunID: "r", MessageID: "m", Ordinal: i, Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone})
+	}
+	url, tok := startFakePeerWS(t, "peer", func(_ context.Context, req protocol.Request) (any, error) {
+		switch req.Method {
+		case protocol.MethodThreadGet:
+			return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}, nil
+		case protocol.MethodMessageList:
+			p, err := decodeParams[protocol.MessageListParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+			// A machine without step paging only understands BeforeID.
+			// Another message has arrived since we loaded "m".
+			if p.BeforeItems != nil && p.BeforeID == "" {
+				return protocol.MessageListResult{Messages: []protocol.Message{{ID: "arrival", ThreadID: "far", RunID: "next"}}, HasMore: true}, nil
+			}
+			if p.BeforeID == "m" && p.Limit == 1 {
+				before := protocol.MessageListResult{Messages: []protocol.Message{{ID: "past", ThreadID: "far", RunID: "past-run", Role: protocol.RoleAssistant, Text: "Earlier"}}, HighSeq: 1}
+				for i := range 300 {
+					before.TurnItems = append(before.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("old%d", i), ThreadID: "far", RunID: "past-run", MessageID: "past", Ordinal: i, Phase: protocol.TurnPhaseDone})
+				}
+				return before, nil
+			}
+			return whole, nil
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	host := connectFakePeer(t, cli, "peer", url, tok)
+	if !hub.rememberRemoteThread("far", host) {
+		t.Fatal("thread not on record")
+	}
+	p := protocol.MessageListParams{ThreadID: "far", Limit: 200, PageTurnItems: true}
+	first, err := cli.MessageList(ctx, p)
+	if err != nil || len(first.TurnItems) == 0 || len(first.TurnItems) >= 300 || len(first.Earlier) != 1 {
+		t.Fatalf("expected a partial run, err=%v", err)
+	}
+	p.BeforeItems = &first.Earlier[0].TurnItemCursor
+	older, err := cli.MessageList(ctx, p)
+	if err != nil || len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].Ordinal != first.TurnItems[0].Ordinal-1 {
+		t.Fatalf("bad tool-only page, err=%v", err)
+	}
+	p.BeforeItems, p.PageTurnItems, p.CacheOnly = nil, false, true
+	old, err := cli.MessageList(ctx, p)
+	if err != nil || len(old.Messages) != 1 || len(old.TurnItems) != 300 || len(old.Earlier) != 0 {
+		t.Fatalf("old app lost the complete copy, err=%v", err)
+	}
+
+	// This machine ignores BeforeItems. Unless the hub also sends the
+	// original message position, it returns the unrelated newest run.
+	p = protocol.MessageListParams{ThreadID: "far", BeforeID: "m", Limit: 1, PageTurnItems: true}
+	past, err := cli.MessageList(ctx, p)
+	if err != nil || len(past.Earlier) != 1 {
+		t.Fatalf("earlier message: %+v, %v", past, err)
+	}
+	next, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: "far", BeforeItems: &past.Earlier[0].TurnItemCursor})
+	if err != nil || !past.Earlier[0].AdvancedBy(*next) || next.TurnItems[0].RunID != "past-run" {
+		t.Fatalf("older peer lost the position: %+v, %v", next, err)
+	}
+}
+
+func TestOlderPeerDoesNotHideUnlinkedCallTwice(t *testing.T) {
+	ctx := t.Context()
+	hub, cli := startInternalHub(t)
+	url, tok := startFakePeerWS(t, "peer", func(_ context.Context, req protocol.Request) (any, error) {
+		switch req.Method {
+		case protocol.MethodThreadGet:
+			return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}, nil
+		case protocol.MethodMessageList:
+			p, err := decodeParams[protocol.MessageListParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+			m := protocol.Message{ID: "m2", ThreadID: "far", RunID: "r", Role: protocol.RoleAssistant}
+			row := protocol.TurnItem{ID: "unlinked", RunID: "r", ThreadID: "far", Phase: protocol.TurnPhaseDone}
+			items := []protocol.TurnItem{row}
+			if p.BeforeID == "m2" {
+				m.ID = "m1"
+				for i := range 150 {
+					row.ID, row.MessageID, row.Ordinal = fmt.Sprintf("step%03d", i), m.ID, i+1
+					items = append(items, row)
+				}
+			}
+			return protocol.MessageListResult{Messages: []protocol.Message{m}, TurnItems: items, HighSeq: 1}, nil
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	host := connectFakePeer(t, cli, "peer", url, tok)
+	if !hub.rememberRemoteThread("far", host) {
+		t.Fatal("thread not on record")
+	}
+	p := protocol.MessageListParams{ThreadID: "far", Limit: 1, PageTurnItems: true}
+	latest, err := cli.MessageList(ctx, p)
+	if err != nil || len(latest.TurnItems) != 1 {
+		t.Fatalf("newer page: %+v, %v", latest, err)
+	}
+	p.BeforeID = "m2"
+	older, err := cli.MessageList(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.MergeSteps(latest.TurnItems, latest.Earlier)
+	if len(older.Earlier) != 1 || older.Earlier[0].FirstID != "step000" || older.Earlier[0].Rows+len(older.TurnItems) != 151 {
+		t.Fatalf("missing earlier calls: %+v", older.Earlier)
+	}
+	p.BeforeItems = &older.Earlier[0].TurnItemCursor
+	next, err := cli.MessageList(ctx, p)
+	if err != nil || !older.Earlier[0].AdvancedBy(*next) {
+		t.Fatalf("earlier steps did not advance: %v", err)
+	}
+}

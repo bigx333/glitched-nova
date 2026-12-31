@@ -1099,6 +1099,16 @@ type MessageListParams struct {
 	// ItemsByPage has each page bring only its own turn items. A client that
 	// doesn't ask for it expects those of the whole thread with every page.
 	ItemsByPage bool `json:"itemsByPage,omitempty"`
+	// PageTurnItems opts into summaries of older calls within a message page.
+	// BeforeItems asks for the preceding steps of a single run on that page.
+	PageTurnItems bool            `json:"pageTurnItems,omitempty"`
+	BeforeItems   *TurnItemCursor `json:"beforeItems,omitempty"`
+	// A hub paging an older machine's reply may not have the message
+	// named by BeforeID in its replica yet.
+	BeforeRunID string `json:"beforeRunId,omitempty"`
+	// When scrolling across a run with a prefix still unopened, extend
+	// that prefix instead of leaving a second hole between loaded calls.
+	ExtendSteps *EarlierItems `json:"extendSteps,omitempty"`
 	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
 	AllTurnItems bool `json:"-"`
 }
@@ -1106,6 +1116,7 @@ type MessageListParams struct {
 type MessageListResult struct {
 	Messages  []Message        `json:"messages"`
 	TurnItems []TurnItem       `json:"turnItems,omitempty"`
+	Earlier   []EarlierItems   `json:"earlier,omitempty"`
 	Requests  []RuntimeRequest `json:"requests,omitempty"`
 	Queue     []QueuedMessage  `json:"queue,omitempty"`
 	// ReplyActions holds every reply action of the thread, including ones

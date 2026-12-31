@@ -204,3 +204,54 @@ func TestStoppedCallShowsItsReasonOnce(t *testing.T) {
 		}
 	}
 }
+
+type earlierCallsHub struct {
+	state.BaseBackend
+	asked *protocol.TurnItemCursor
+	items []protocol.TurnItem
+}
+
+func (h *earlierCallsHub) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if p.BeforeItems == nil {
+		return protocol.MessageListResult{Unchanged: true}, nil
+	}
+	h.asked = p.BeforeItems
+	return protocol.MessageListResult{TurnItems: h.items}, nil
+}
+
+func TestLoadEarlierSteps(t *testing.T) {
+	hub := &earlierCallsHub{}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a1", BeforeItemID: "a3"}, MessageID: "a", Rows: 2, Calls: 2, Failed: 1}
+	st, tt := toolRowChat(t, hub, 720,
+		protocol.TurnItem{ID: "a3", Kind: protocol.TurnItemCommand, Title: "Step three", Phase: protocol.TurnPhaseRunning})
+	st.Dispatch(func() {
+		st.EarlierSteps["thr-rows"] = []protocol.EarlierItems{gap}
+		st.Touch(state.DomainMessages, state.DomainData)
+	})
+	tt.Frame()
+	first := st.ActiveTurnItems["thr-rows"][0]
+	first.ID, first.Title, first.Phase, first.Ordinal = "a1", "Step one", protocol.TurnPhaseFailed, 0
+	second := first
+	second.ID, second.Title, second.Phase = "a2", "Step two", protocol.TurnPhaseDone
+	hub.items = []protocol.TurnItem{first, second}
+	clickText(t, tt, "3 tool calls · 1 failed · 1 running")
+	if hub.asked != nil {
+		t.Fatal("opening the group loaded older calls")
+	}
+	clickText(t, tt, "Load earlier steps")
+	tt.Frame()
+	if hub.asked == nil || *hub.asked != gap.TurnItemCursor {
+		t.Fatalf("requested %+v", hub.asked)
+	}
+	if len(st.ActiveMessages["thr-rows"]) != 2 || !tt.HasText("Ran 3 commands · 1 failed · 1 running") || tt.HasText("Load earlier steps") {
+		t.Fatalf("after loading: %q", tt.Texts())
+	}
+	var y float32
+	for _, label := range []string{"Step one", "Step two", "Step three"} {
+		box, ok := tt.Find(label)
+		if !ok || box.Y <= y {
+			t.Fatalf("missing or misplaced %q: %q", label, tt.Texts())
+		}
+		y = box.Y
+	}
+}

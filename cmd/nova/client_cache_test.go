@@ -238,3 +238,37 @@ func TestSlowChatLoadKeepsNewerCachedMessages(t *testing.T) {
 		t.Fatalf("without the hub: %d messages, cached %v, %v; want the 2 newer ones", len(got.Messages), got.Cached, err)
 	}
 }
+
+func TestBackendCachesEarlierSteps(t *testing.T) {
+	step := protocol.TurnItem{ID: "a", RunID: "r", MessageID: "m", ThreadID: "t", Title: "first", Phase: protocol.TurnPhaseDone}
+	last := step
+	last.ID, last.Title = "b", "last"
+	var gap protocol.EarlierItems
+	gap.Add(step)
+	gap.BeforeItemID = last.ID
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		if method != protocol.MethodMessageList {
+			return nil, nil
+		}
+		if n == 2 {
+			return protocol.MessageListResult{TurnItems: []protocol.TurnItem{step}}, nil
+		}
+		return protocol.MessageListResult{HighSeq: 42, Messages: []protocol.Message{{ID: "m", ThreadID: "t", RunID: "r", Text: "hello"}}, TurnItems: []protocol.TurnItem{last}, Earlier: []protocol.EarlierItems{gap}}, nil
+	})
+	b, _, _ := hub.dial(t)
+	b.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+	b.SetActiveHubKey("hub")
+	defer b.CloseClientCache()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true}
+	for _, cur := range []*protocol.TurnItemCursor{nil, &gap.TurnItemCursor, nil} {
+		p.BeforeItems = cur
+		if _, err := b.ListMessages(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.SetClient(nil)
+	got, err := b.ListMessages(t.Context(), p)
+	if err != nil || !got.Cached || len(got.Messages) != 1 || got.HighSeq != 42 || len(got.TurnItems) != 2 || got.TurnItems[0].Title != "first" || len(got.Earlier) != 0 {
+		t.Fatalf("offline after loading: %+v, %v", got, err)
+	}
+}

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -723,6 +724,17 @@ const ToolStopped = "Stopped"
 // the user's words follow.
 const DeniedWithReason = DeniedByUser + ". The user's own words:"
 
+// CompareTurnItems is the order of message.list, including timestamp ties.
+func CompareTurnItems(a, b TurnItem) int {
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
 // JSONL journal at JournalOffset.
@@ -751,6 +763,7 @@ type TurnItem struct {
 	Meta          json.RawMessage `json:"meta,omitempty"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
+	ReceivedAt    time.Time       `json:"-"` // Local arrival of a live update, never a version.
 }
 
 // RuntimeRequestKind distinguishes interactive takeover cards shown above the composer.
