@@ -236,8 +236,9 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 		if got := callsOf(calls, method); len(got) != 1 || !strings.Contains(got[0], `"systemPrompt":{"append":"`) || !strings.Contains(got[0], "New role.") {
 			t.Errorf("%s with %s", method, got)
 		}
-		if got := callsOf(calls, "session/prompt"); len(got) != 1 || strings.Contains(got[0], "New role.") {
-			t.Errorf("%s: the message has the instructions too: %s", method, got)
+		// It has said for no conversation it already has that it takes them.
+		if got := callsOf(calls, "session/prompt"); len(got) != 1 || strings.Contains(got[0], "New role.") != (method == "session/load") {
+			t.Errorf("%s: the message was %s", method, got)
 		}
 		if len(told) != 1 {
 			t.Errorf("%s: said %d times that it was told", method, len(told))
@@ -259,11 +260,13 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 	}
 
 	// A message that failed didn't bring them, so the next one does again.
-	a, log = fakeAgy(t, `{}`, `*'"method":"session/prompt"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"no"}}\n' "$id" ;;`)
-	calls, told = instructionsRun(t, a, log, resume, hi, hi)
-	prompts = callsOf(calls, "session/prompt")
-	if len(prompts) != 2 || !strings.Contains(prompts[1], "New role.") || len(told) != 0 {
-		t.Errorf("after a failure it was told %d times, with %s", len(told), prompts)
+	for _, answer := range []string{`"error":{"code":-32603,"message":"no"}`, `"result":{"stopReason":"cancelled"}`} {
+		a, log = fakeAgy(t, `{}`, `*'"method":"session/prompt"'*) printf '{"jsonrpc":"2.0","id":%s,'`+"'"+answer+"'"+`'}\n' "$id" ;;`)
+		calls, told = instructionsRun(t, a, log, resume, hi, hi)
+		prompts = callsOf(calls, "session/prompt")
+		if len(prompts) != 2 || !strings.Contains(prompts[1], "New role.") || len(told) != 0 {
+			t.Errorf("after %s it was told %d times, with %s", answer, len(told), prompts)
+		}
 	}
 
 	resume.InstructionsTold = FingerprintInstructions(now)
@@ -271,5 +274,13 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 	calls, told = instructionsRun(t, a, log, resume, hi)
 	if got := strings.Join(callsOf(calls, "session/prompt"), ""); strings.Contains(got, "role.") || len(told) != 0 {
 		t.Errorf("nothing changed, but it was told %d times, with %s", len(told), got)
+	}
+}
+
+// What went with a message isn't the user's when Nova imports the conversation.
+func TestImportLeavesOutInstructions(t *testing.T) {
+	raw, _ := json.Marshal([]map[string]string{{"type": "input_text", "text": asInstructions("New role.")}, {"type": "input_text", "text": "hi"}})
+	if got := extractCodexMessageContent(raw, true); got != "hi" {
+		t.Errorf("the user said %q", got)
 	}
 }

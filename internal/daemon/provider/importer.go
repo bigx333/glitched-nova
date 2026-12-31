@@ -953,7 +953,7 @@ func extractCodexMessageContent(raw json.RawMessage, user bool) string {
 	if err := json.Unmarshal(raw, &parts); err == nil {
 		var sb strings.Builder
 		for _, p := range parts {
-			if p.Text != "" {
+			if p.Text != "" && !(user && isInstructions(p.Text)) {
 				if !user {
 					sb.WriteString(protocol.ParagraphGap(sb.String(), p.Text))
 				} else if sb.Len() > 0 {

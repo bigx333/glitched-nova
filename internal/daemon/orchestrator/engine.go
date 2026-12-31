@@ -7357,6 +7357,15 @@ func formatCrewRolePrompt(captain *protocol.Thread, prefs protocol.AppPreference
 	)
 }
 
+// roleHeading is the heading of a role that the user wrote as custom. Nova's own
+// have one.
+func roleHeading(custom string) string {
+	if strings.TrimSpace(custom) != "" {
+		return "Your role"
+	}
+	return ""
+}
+
 // instructionSections returns what Nova tells the agent of thread, by sections.
 func (e *Engine) instructionSections(
 	ctx context.Context,
@@ -7366,45 +7375,48 @@ func (e *Engine) instructionSections(
 	memories []protocol.MemoryTopic,
 	isolated bool,
 ) (sections []provider.InstructionSection) {
+	// add gives text the heading name, or with "" keeps the one it begins with.
 	add := func(name, text string) {
 		if text = strings.TrimSpace(text); text == "" {
 			return
+		}
+		if name == "" {
+			name, text, _ = strings.Cut(strings.TrimPrefix(text, "## "), "\n")
 		}
 		// Files of one name can be in several places.
 		unique := name
 		for n := 2; slices.ContainsFunc(sections, func(s provider.InstructionSection) bool { return s.Name == unique }); n++ {
 			unique = fmt.Sprintf("%s (%d)", name, n)
 		}
-		sections = append(sections, provider.InstructionSection{Name: unique, Text: text})
+		sections = append(sections, provider.InstructionSection{Name: unique, Text: "## " + unique + "\n" + text})
 	}
-	add("Glitched Nova", formatNovaBasePromptOptions(thread, isolated))
+	add("", formatNovaBasePromptOptions(thread, isolated))
 	if !isolated {
-		add("Nova Drive", e.drivePrompt(ctx, thread))
+		add("", e.drivePrompt(ctx, thread))
 	}
 
 	if thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == "" {
-		add("Your role", formatSubagentRolePrompt(thread))
+		add(roleHeading(""), formatSubagentRolePrompt(thread))
 	} else if thread.Kind == protocol.ThreadKindCaptain {
-		add("Your role", formatCaptainRolePrompt(thread, prefs))
+		add(roleHeading(prefs.CaptainPrompt), formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
-			add("Your role", formatCrewRolePrompt(&capThread, prefs))
+			add(roleHeading(prefs.CrewPrompt), formatCrewRolePrompt(&capThread, prefs))
 		} else if c, err := e.store.CrewCaptain(ctx, thread.ID); err == nil {
 			captain := protocol.Thread{ID: c.CaptainID, Title: c.Title, CaptainMeta: &protocol.CaptainMeta{Alias: c.Alias}}
-			add("Your role", formatCrewRolePrompt(&captain, prefs))
+			add(roleHeading(prefs.CrewPrompt), formatCrewRolePrompt(&captain, prefs))
 			add("Your Captain's machine", captainElsewhereNote)
 		}
 	}
 
 	add("The user's instructions", prefs.GlobalInstructions)
 	for _, text := range instrSections {
-		heading, _, _ := strings.Cut(text, "\n")
-		add(strings.TrimSpace(strings.TrimLeft(heading, "#")), text)
+		add("", text)
 	}
 	if thread.CaptainMeta != nil {
 		add("Note of the Captain", thread.CaptainMeta.SystemNote)
 	}
-	add("Memory", formatMemoryAppendix(memories))
+	add("", formatMemoryAppendix(memories))
 	return sections
 }
 

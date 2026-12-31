@@ -1784,7 +1784,7 @@ func (s *Store) SetInstructionsTold(ctx context.Context, threadID, runID string,
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `UPDATE runs SET instructions_told = ? WHERE id = COALESCE(NULLIF(?, ''),
-			(SELECT id FROM runs WHERE thread_id = ? AND provider_session_id = ? ORDER BY ordinal DESC LIMIT 1))`,
+			(SELECT id FROM runs WHERE thread_id = ? AND ? IN (provider_session_id, instructions_told ->> '$.session') ORDER BY ordinal DESC LIMIT 1))`,
 		Args: []any{string(raw), runID, threadID, told.Session},
 	}})
 	return err

@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// InstructionSection is a part of what Nova tells an agent. Its name says to the
-// agent which one changed, so it stays the same when the text does.
+// InstructionSection is a part of what Nova tells an agent. Its name is the heading
+// that its text begins with, by which the agent knows which one changed.
 type InstructionSection struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
@@ -69,7 +69,15 @@ func (r SessionRequest) instructionsUpdate() string {
 	return "Glitched Nova's instructions have changed. Each section here replaces the earlier one of that name, and the others still apply." + b.String()
 }
 
-// asInstructions marks text, in a message, as Nova's rather than the user's.
+// asInstructions marks text, in a message, as Nova's rather than the user's. It is
+// for agents that take instructions into a conversation in no other way.
 func asInstructions(text string) string {
-	return "[System Instructions]\n" + text + "\n[/System Instructions]"
+	return instructionsStart + text + instructionsEnd
+}
+
+const instructionsStart, instructionsEnd = "[System Instructions]\n", "\n[/System Instructions]"
+
+// isInstructions says whether text is one that asInstructions made.
+func isInstructions(text string) bool {
+	return strings.HasPrefix(text, instructionsStart) && strings.HasSuffix(text, instructionsEnd)
 }

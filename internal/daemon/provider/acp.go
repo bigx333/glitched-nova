@@ -1401,13 +1401,15 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	s.providerSessionID = sid
 	if !s.req.ResumeOnly && instructions != "" {
 		switch {
-		case appends:
-			s.untold = !resumed || s.req.instructionsUpdate() != ""
-		case !resumed:
-			s.tellInstructions, s.untold = instructions, true
-		default:
+		case resumed:
+			// In the message too if it appends: nothing says that a conversation it
+			// already has takes the new ones.
 			s.tellInstructions = s.req.instructionsUpdate()
 			s.untold = s.tellInstructions != ""
+		case appends:
+			s.untold = true
+		default:
+			s.tellInstructions, s.untold = instructions, true
 		}
 	}
 	s.cost = newCostMeter(s.adapter.DriverID(), map[bool]string{true: sid}[resumed])
@@ -2314,16 +2316,9 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	held := s.failure.held
 	s.failure.held = nil
 	stopped := s.ctrl.StopRequested()
-	told := s.tells && rpcErr == nil
-	if told {
-		s.tellInstructions, s.untold, s.tells = "", false, false
-	}
 	s.stateMu.Unlock()
 
 	defer s.ctrl.EndTurn()
-	if told {
-		s.emit(AgentEvent{Kind: EventInstructionsTold})
-	}
 
 	var p struct {
 		StopReason string           `json:"stopReason"`
@@ -2412,6 +2407,18 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 		})
 	}
 
+	// After any other end the model may not have seen the message.
+	if outcome == "settled" {
+		s.stateMu.Lock()
+		told := s.tells
+		if told {
+			s.tellInstructions, s.untold, s.tells = "", false, false
+		}
+		s.stateMu.Unlock()
+		if told {
+			s.emit(AgentEvent{Kind: EventInstructionsTold})
+		}
+	}
 	s.emit(AgentEvent{
 		Kind: EventTurnCompleted,
 		Raw:  append(json.RawMessage(nil), rawLine...),

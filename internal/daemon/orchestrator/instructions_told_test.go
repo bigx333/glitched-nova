@@ -131,9 +131,71 @@ func TestInstructionsAConversationWasTold(t *testing.T) {
 		t.Errorf("with nothing new it was told %v", fifth.InstructionsTold)
 	}
 
+	// A compaction with others leaves open which of them the conversation has.
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+	compact := func() map[string]string {
+		t.Helper()
+		if _, err := eng.compactConversation(ctx, provider.NewMockAdapter(endsSoon), th, second.ProviderSessionID, "model-0", "", true, func() bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		told, err := st.InstructionsTold(ctx, th.ID, second.ProviderSessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return told
+	}
+	if told := compact(); !same(told, provider.FingerprintInstructions(third.Instructions)) {
+		t.Errorf("after a compaction with the same it was told %v", told)
+	}
+	instruct("Be kind.")
+	if told := compact(); told != nil {
+		t.Errorf("after a compaction with others it was told %v", told)
+	}
+
 	for thread, session := range map[string]string{th.ID: "another", "another": second.ProviderSessionID} {
 		if told, err := st.InstructionsTold(ctx, thread, session); err != nil || told != nil {
 			t.Errorf("conversation %s of thread %s was told %v, %v", session, thread, told, err)
+		}
+	}
+}
+
+// Each section begins with its name, which no other has, so that the agent can tell
+// which one changed.
+func TestInstructionSectionsHaveTheirNames(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+	proj, err := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captain, err := st.CreateCaptain(ctx, protocol.CaptainCreateParams{Title: "Owner", ProjectID: proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captain.CaptainMeta.SystemNote = "Mind the budget."
+	crew := protocol.Thread{ID: "crew", CaptainID: captain.ID}
+	files := []string{"## Workspace Instructions (AGENTS.md)\nOne", "## Workspace Instructions (AGENTS.md)\nTwo"}
+	for _, th := range []protocol.Thread{{ID: "plain"}, {ID: "sub", Kind: protocol.ThreadKindSubagent}, captain, crew} {
+		for _, prefs := range []protocol.AppPreferences{{}, {GlobalInstructions: "## Style\nBe brief.", CaptainPrompt: "Lead.", CrewPrompt: "Work."}} {
+			names := map[string]bool{}
+			for _, s := range eng.instructionSections(ctx, th, prefs, files, []protocol.MemoryTopic{{Title: "Tea"}}, false) {
+				if s.Name == "" || names[s.Name] || !strings.HasPrefix(s.Text, "## "+s.Name+"\n") {
+					t.Errorf("%s has a section %q with %.80q", th.ID, s.Name, s.Text)
+				}
+				names[s.Name] = true
+			}
+			if names["The user's instructions"] != (prefs.GlobalInstructions != "") || names["Note of the Captain"] != (th.ID == captain.ID) || !names["Workspace Instructions (AGENTS.md) (2)"] {
+				t.Errorf("%s has %v", th.ID, names)
+			}
 		}
 	}
 }
