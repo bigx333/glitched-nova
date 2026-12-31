@@ -27,7 +27,7 @@ func TestCutOffNotice(t *testing.T) {
 	h := &continueHub{}
 	st := state.NewAppState(h)
 	st.Connection = state.ConnConnected
-	th := protocol.Thread{ID: tid, Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: true, PermissionMode: protocol.PermissionSupervised}
+	th := protocol.Thread{ID: tid, Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: "r1", PermissionMode: protocol.PermissionSupervised}
 	show := func(th protocol.Thread) {
 		st.ShowThreads([]protocol.Thread{th})
 		st.Touch(state.DomainThreads)
@@ -53,7 +53,7 @@ func TestCutOffNotice(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(*protocol.Thread){
-		"stopped by the user": func(th *protocol.Thread) { th.LastRunCutOff = false },
+		"stopped by the user": func(th *protocol.Thread) { th.LastRunCutOff = "" },
 		"at work again":       func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" },
 		"done since":          func(th *protocol.Thread) { th.LastRunStatus = protocol.RunStatusCompleted },
 		"with a card":         func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWaiting },
@@ -79,5 +79,25 @@ func TestCutOffNotice(t *testing.T) {
 	ContinueCutOff(st, run, tid)
 	if len(h.sent) != 2 || h.sent[1].ThreadID != tid || h.sent[1].Text == "" || h.sent[1].PermissionMode != "" {
 		t.Errorf("sent %+v", h.sent)
+	}
+	if id := protocol.ContinueID("r1"); h.sent[0].CommandID != id || h.sent[1].CommandID != id {
+		t.Errorf("the hub can't tell that these are the same: %q, %q", h.sent[0].CommandID, h.sent[1].CommandID)
+	}
+	shows(false, "sent, but waiting in the queue")
+	ContinueCutOff(st, run, tid)
+	if len(h.sent) != 2 {
+		t.Error("it was sent once more")
+	}
+}
+
+func TestStoppedLabel(t *testing.T) {
+	for want, m := range map[string]protocol.Message{
+		"":                     {Status: "complete"},
+		"Stopped":              {Status: "aborted"},
+		"Cut off by a restart": {Status: "aborted", CutOff: true},
+	} {
+		if got := StoppedLabel(m); got != want {
+			t.Errorf("%+v: %q, want %q", m, got, want)
+		}
 	}
 }

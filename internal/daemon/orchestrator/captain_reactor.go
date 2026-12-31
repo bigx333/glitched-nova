@@ -521,6 +521,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		Attachments: attachments,
 		Mode:        mode,
 		CreatedAt:   now,
+		StartedBy:   starterOf(ctx, mode == queuedMessageModeNotification),
 	}
 
 	hint := protocol.HintEvent{
@@ -537,9 +538,9 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ThreadID:    thread.ID,
 		ProjectionStatements: append([]sqlite.Statement{
 			{
-				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
-				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano()},
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, started_by)
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), string(qm.StartedBy)},
 			},
 		}, projections...),
 		Events: []store.EventInput{
@@ -575,6 +576,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		Notification:  notification,
 		News:          len(news) > 0,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
+		StartedBy:     starterOf(ctx, notification),
 	})
 	if len(news) > 0 {
 		e.steeredNews.Store(steerID, news)
@@ -587,6 +589,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 				SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
+			joins(starterOf(ctx, notification), thread.ActiveRunID),
 		}, projections...),
 		Effects: []store.EffectInput{
 			{
@@ -645,6 +648,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  starterOf(ctx, notification),
 	}
 
 	e.turnModes.Store(run.ID, permMode)
@@ -693,11 +697,11 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+					status, error, usage_json, started_at, completed_at, started_by
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(),
+					string(run.Status), now.UnixNano(), string(run.StartedBy),
 				},
 			},
 			{

@@ -20,7 +20,7 @@ func TestPhoneOffersToContinueAfterARestart(t *testing.T) {
 	wantNoTexts(t, tt, text)
 	changeChat(st, tt, func() {
 		st.UpdateThreadCopies(toolsThread, func(th *protocol.Thread) {
-			th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff = protocol.ThreadStatusIdle, "", protocol.RunStatusAborted, true
+			th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff = protocol.ThreadStatusIdle, "", protocol.RunStatusAborted, "r1"
 		})
 	})
 	advanceFrames(tt, 200*time.Millisecond)

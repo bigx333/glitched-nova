@@ -25,6 +25,7 @@ type PushEvent struct {
 	ThreadID  string
 	RequestID string
 	RunStatus protocol.RunStatus
+	StartedBy protocol.RunStarter // of the run
 	At        time.Time
 }
 
@@ -144,9 +145,9 @@ func (s *Store) PushPhones(ctx context.Context) ([]PushPhone, error) {
 // once.
 func (s *Store) AddPush(ctx context.Context, ev PushEvent, since time.Time) error {
 	at := timeToInt64(ev.At)
-	return s.pushWrite(ctx, `INSERT INTO push_outbox (phone_id, event_key, host_id, thread_id, request_id, run_status, happened_at, next_at)
-		SELECT id, ?, ?, ?, ?, ?, ?, ? FROM push_devices WHERE created_at <= ? ON CONFLICT DO NOTHING`,
-		ev.Key, ev.HostID, ev.ThreadID, ev.RequestID, string(ev.RunStatus), at, at, timeToInt64(since))
+	return s.pushWrite(ctx, `INSERT INTO push_outbox (phone_id, event_key, host_id, thread_id, request_id, run_status, started_by, happened_at, next_at)
+		SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM push_devices WHERE created_at <= ? ON CONFLICT DO NOTHING`,
+		ev.Key, ev.HostID, ev.ThreadID, ev.RequestID, string(ev.RunStatus), string(ev.StartedBy), at, at, timeToInt64(since))
 }
 
 // DropPush ends what is on its way for a request, as it is settled.
@@ -165,7 +166,7 @@ func dropPush(threadID, requestID string) sqlite.Statement {
 // NextPush returns the oldest notification that is due by now, or
 // ErrNotFound. Otherwise, wait is when the next one is, if there is any.
 func (s *Store) NextPush(ctx context.Context, now time.Time) (p Push, wait time.Time, err error) {
-	rows, err := s.readQuery(ctx, `SELECT o.id, o.event_key, o.thread_id, o.request_id, o.run_status, o.happened_at, o.attempts, o.next_at, o.host_id, `+pushPhoneColumns+`
+	rows, err := s.readQuery(ctx, `SELECT o.id, o.event_key, o.thread_id, o.request_id, o.run_status, o.happened_at, o.attempts, o.next_at, o.host_id, o.started_by, `+pushPhoneColumns+`
 		FROM push_outbox o JOIN push_devices d ON d.id = o.phone_id WHERE o.done_at IS NULL ORDER BY o.next_at > ?, CASE WHEN o.next_at > ? THEN o.next_at ELSE o.id END LIMIT 1`,
 		timeToInt64(now), timeToInt64(now))
 	if err != nil {
@@ -179,8 +180,8 @@ func (s *Store) NextPush(ctx context.Context, now time.Time) (p Push, wait time.
 		return p, next, ErrNotFound
 	}
 	return Push{
-		ID: asInt64(r[0]), Attempts: asInt(r[6]), Phone: scanPushPhone(r[9:]),
-		PushEvent: PushEvent{Key: asString(r[1]), HostID: asString(r[8]), ThreadID: asString(r[2]), RequestID: asString(r[3]), RunStatus: protocol.RunStatus(asString(r[4])), At: asTime(r[5])},
+		ID: asInt64(r[0]), Attempts: asInt(r[6]), Phone: scanPushPhone(r[10:]),
+		PushEvent: PushEvent{Key: asString(r[1]), HostID: asString(r[8]), ThreadID: asString(r[2]), RequestID: asString(r[3]), RunStatus: protocol.RunStatus(asString(r[4])), StartedBy: protocol.RunStarter(asString(r[9])), At: asTime(r[5])},
 	}, wait, nil
 }
 

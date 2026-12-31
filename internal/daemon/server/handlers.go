@@ -569,7 +569,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodLaunchList,
 		protocol.MethodLaunchRetry,
 		protocol.MethodLaunchDismiss:
-		return s.handleLaunchRPC(req)
+		return s.handleLaunchRPC(ctx, req)
 
 	// --- 29. visual.* ---
 	case protocol.MethodArtifactList, protocol.MethodArtifactGet, protocol.MethodArtifactScan,

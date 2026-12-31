@@ -276,6 +276,13 @@ const (
 // RunErrorRestarted is the error of a run that was aborted because Nova ended.
 const RunErrorRestarted = "daemon restarted before run completed"
 
+// ContinueID is the command ID of the message that has a run which was cut off go
+// on. Whoever sends it, the hub or an app, it goes on once.
+func ContinueID(runID string) string { return "continue-" + runID }
+
+// ContinuePrompt has the agent go on after its run was cut off.
+const ContinuePrompt = "Nova restarted while you were working, so your last turn was cut off. Check what is already done, then continue from there."
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -471,9 +478,9 @@ type Thread struct {
 	// LastRunStatus is that of the latest run, also while it goes on. It is blank
 	// for a thread that never ran, or if the hub can't tell.
 	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
-	// LastRunCutOff says that Nova restarted on the thread's machine during that
-	// run, which was over by it.
-	LastRunCutOff bool `json:"lastRunCutOff,omitempty"`
+	// LastRunCutOff is the ID of that run if it was over because Nova restarted on
+	// the thread's machine, which the user can have it go on from. See ContinueID.
+	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
@@ -521,6 +528,17 @@ type TokenUsage struct {
 	EstimatedCostUSD float64 `json:"estimatedCostUsd,omitempty"`
 }
 
+// RunStarter says what a run is about, for its notification. It is empty if that
+// isn't known, as for a run of an older version.
+type RunStarter string
+
+const (
+	// RunByUser: the user's message started the run, or joined it.
+	RunByUser RunStarter = "user"
+	// RunByItself: a report, an agent's message or a schedule started it.
+	RunByItself RunStarter = "automatic"
+)
+
 // Run tracks one execution attempt against a provider adapter inside a thread.
 type Run struct {
 	ID                string      `json:"id"`
@@ -534,6 +552,11 @@ type Run struct {
 	Usage             *TokenUsage `json:"usage,omitempty"`
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
+	StartedBy         RunStarter  `json:"startedBy,omitempty"`
+	// Continues is the run that was cut off and that this one goes on with by itself.
+	Continues string `json:"-"`
+	// Answer is how the agent's last words begin: those after its last tool call.
+	Answer string `json:"answer,omitempty"`
 }
 
 // MessageRole identifies the author of a timeline message.
@@ -573,6 +596,7 @@ type Message struct {
 	RunID           string           `json:"runId,omitempty"`
 	Role            MessageRole      `json:"role"`
 	Status          string           `json:"status"` // "streaming" | "complete" | "aborted" | "error"
+	CutOff          bool             `json:"cutOff,omitempty"` // Aborted because Nova restarted, not by the user.
 	Text            string           `json:"text"`
 	Reasoning       string           `json:"reasoning,omitempty"`
 	Parts           []ContentPart    `json:"parts,omitempty"`
@@ -792,6 +816,8 @@ type QueuedMessage struct {
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
+	// StartedBy is for the run that the message starts.
+	StartedBy RunStarter `json:"-"`
 }
 
 // QueuedSettings are those that a queued message was sent with. ProviderID,

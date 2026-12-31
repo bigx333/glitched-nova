@@ -588,8 +588,10 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 			renderMobileReplyActions(st, s, "a-actions-"+key, threadID, func() []protocol.ReplyAction {
 				return st.ReplyActionsForMessage(threadID, msgFn().ID)
 			})
-			ui.Show(func() bool { return msgFn().Status == "aborted" }, func() {
-				Label(Meta, "Stopped.", mygostyle.Color{})
+			ui.Dynamic(func() {
+				if why := chat.StoppedLabel(msgFn()); why != "" {
+					Label(Meta, why+".", mygostyle.Color{})
+				}
 			})
 			renderMessageFoot(st, mygostyle.Start, key, func() string {
 				if id := msgFn().ModelID; id != "" {

@@ -521,6 +521,8 @@ func TestQuestionIsToldOfOnce(t *testing.T) {
 				switch method {
 				case protocol.MethodRequestList:
 					return protocol.RequestListResult{Requests: open}, nil
+				case protocol.MethodThreadList:
+					return protocol.ThreadListResult{Threads: []protocol.Thread{{ID: "th", Title: "T"}}}, nil
 				case protocol.MethodSettingsGet:
 					return protocol.AppPreferences{SystemNotifications: true}, nil
 				}

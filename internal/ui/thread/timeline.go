@@ -1913,8 +1913,8 @@ func renderAgentMessage(
 					}
 					p := pFn()
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-						if m.Status == "aborted" {
-							theme.TonalChip(theme.ToneWarning, "Stopped")
+						if why := chat.StoppedLabel(*m); why != "" {
+							theme.TonalChip(theme.ToneWarning, why)
 						}
 						if m.ModelID != "" {
 							theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))

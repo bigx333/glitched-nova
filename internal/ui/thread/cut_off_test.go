@@ -30,7 +30,7 @@ func (b *continueBackend) SendMessage(_ context.Context, p protocol.MessageSendP
 func TestChatOffersToContinueAfterARestart(t *testing.T) {
 	b := &continueBackend{mockBackend: &mockBackend{}}
 	st := state.NewAppState(b)
-	st.UpsertThread(protocol.Thread{ID: "t", Title: "Work", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: true})
+	st.UpsertThread(protocol.Thread{ID: "t", Title: "Work", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: "r1"})
 	dark := ui.NewSignal(true)
 	tt := ui.NewTester(func() {
 		theme.ApplyTheme(true, s.Color{})
