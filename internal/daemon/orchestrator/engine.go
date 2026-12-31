@@ -2000,10 +2000,13 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if err != nil {
 		return err
 	}
+	var backgroundErr error
 	if !p.Teardown && (target.Status == protocol.ThreadStatusBackground || target.Status == protocol.ThreadStatusIdle) {
-		// A refused individual request must not prevent the original
-		// interrupt, which can still stop the group (including helpers).
-		_ = e.stopBackground(ctx, p.ThreadID, "")
+		backgroundErr = e.stopBackground(ctx, p.ThreadID, "")
+		if backgroundErr != nil && target.Status == protocol.ThreadStatusIdle {
+			return backgroundErr // No turn remains to interrupt.
+		}
+		// Still interrupt a held turn even if an individual request failed.
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
 	// After it, as a thread that waits no more may hear from its subagents.
@@ -2063,7 +2066,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
 	}
-	return nil
+	return backgroundErr
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover

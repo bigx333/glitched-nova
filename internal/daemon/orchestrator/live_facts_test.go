@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -94,7 +96,16 @@ func TestThreadNamesItsBackgroundWork(t *testing.T) {
 	if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
 		t.Fatal(err)
 	}
-	if work := liveFacts(c.eng, c.id).Background; len(work) != 0 {
-		t.Errorf("after a stop, the thread still waits for %+v", work)
+	if left := liveFacts(c.eng, c.id).Background; len(left) != 1 || left[0] != work[0] {
+		t.Fatalf("lost the live task before confirmation: %+v", left)
 	}
+	// The remaining button still works after the wait ended.
+	if err := c.eng.StopBackground(t.Context(), protocol.ThreadStopBackgroundParams{ThreadID: c.id, StopID: work[0].StopID}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(c.dir, "stops")); err != nil || string(raw) != "suite\nsuite\n" {
+		t.Fatalf("stops = %q, %v", raw, err)
+	}
+	c.cue("drop suite")
+	waitUntil(t, 5*time.Second, func() bool { return len(liveFacts(c.eng, c.id).Background) == 0 }, "the finished task is still listed")
 }

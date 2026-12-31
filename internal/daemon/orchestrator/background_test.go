@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // runFakeClaudeBackground mimics CLI 2.1.358 with background work. A message
@@ -750,8 +752,9 @@ func TestGroupStopStillInterruptsClaude(t *testing.T) {
 			if len(work) != 1 || (work[0].StopID == "") != legacy {
 				t.Fatalf("unexpected availability of row Stop: %+v", work)
 			}
-			if err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
-				t.Fatal(err)
+			err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id})
+			if legacy && err != nil || !legacy && (err == nil || !strings.Contains(err.Error(), "helper refused")) {
+				t.Fatalf("group stop error = %v, legacy = %t", err, legacy)
 			}
 			waitUntil(t, 5*time.Second, func() bool {
 				_, err := os.Stat(filepath.Join(c.dir, "interrupted"))
@@ -760,4 +763,58 @@ func TestGroupStopStillInterruptsClaude(t *testing.T) {
 			c.awaitStatus(protocol.ThreadStatusIdle)
 		})
 	}
+}
+
+// Codex can refuse clean after the turn ended, or acknowledge it before
+// the terminals actually disappear from its list.
+func TestGroupStopIdleCodexTerminals(t *testing.T) {
+	f := newFakeCodex(t, "0", ":")
+	ended := filepath.Join(f.dir, "ended")
+	testscript.Write(t, filepath.Join(f.dir, "codex"), `#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+  *'"method":"thread/start"'*) echo '{"id":'$id',"result":{"thread":{"id":"th-1"}}}' ;;
+  *'"method":"turn/start"'*)
+    echo '{"id":'$id',"result":{"turn":{"id":"tu-1"}}}'
+    echo '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"tu-1","status":"completed"}}}' ;;
+  *'"method":"thread/backgroundTerminals/list"'*)
+    data='[{"processId":"1","itemId":"a","command":"serve"},{"processId":"2","itemId":"b","command":"build"}]'
+    if [ -e "`+ended+`" ]; then data='[]'; fi
+    echo '{"id":'$id',"result":{"data":'$data'}}' ;;
+  *'"method":"thread/backgroundTerminals/clean"'*'"threadId":"th-1"'*)
+    if [ -z "$tried" ]; then
+      tried=yes
+      echo '{"id":'$id',"error":{"code":-32000,"message":"clean refused"}}'
+    else
+      echo '{"id":'$id',"result":{}}'
+    fi ;;
+  *'"id":'*) echo '{"id":'$id',"result":{}}' ;;
+  esac
+done
+`)
+	f.send()
+	f.ended()
+	work := func() []protocol.BackgroundTask { return liveFacts(f.eng, f.thread.ID).Background }
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 2 }, "the terminals never appeared")
+	before := work()
+	stop := func() error {
+		return f.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: f.thread.ID})
+	}
+	if err := stop(); err == nil || !strings.Contains(err.Error(), "clean refused") {
+		t.Fatalf("first group stop = %v, want Codex's refusal", err)
+	}
+	if !slices.Equal(work(), before) {
+		t.Fatalf("refusal changed the terminals: %+v", work())
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(work(), before) {
+		t.Fatalf("acknowledgment removed live terminals: %+v", work())
+	}
+	if err := os.WriteFile(ended, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 0 }, "ended terminals still listed")
 }

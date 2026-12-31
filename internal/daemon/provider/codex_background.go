@@ -101,6 +101,15 @@ func (s *codexSession) listTerminals(ctx context.Context) (map[string]Background
 	}
 }
 
+func (s *codexSession) StopAllBackground(ctx context.Context) error {
+	_, err := s.call(ctx, "thread/backgroundTerminals/clean", map[string]string{
+		"threadId": s.ProviderSessionID(),
+	})
+	// Only the next list tells us which terminals actually ended.
+	s.refreshTerminals()
+	return err
+}
+
 func (s *codexSession) StopBackground(ctx context.Context, stopID string) error {
 	s.stateMu.Lock()
 	processID := taskID(s.terminals, stopID)

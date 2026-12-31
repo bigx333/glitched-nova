@@ -22,8 +22,9 @@ func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 	th.Retry = as.retry
 	_, canStop := as.session.(provider.BackgroundStopper)
 	for _, w := range as.work {
-		// A dev server doesn't hold a run open, but still needs a Stop.
-		if !w.Started.After(as.stoppedAt) || w.Endless && (!canStop || w.StopID == "") {
+		// A stop ends the wait. Keep live controls until the agent
+		// confirms the end, including for work that never held a run.
+		if !as.mayHold(w) && (!canStop || w.StopID == "") {
 			continue
 		}
 		task := protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started}

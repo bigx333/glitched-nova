@@ -105,6 +105,12 @@ type BackgroundStopper interface {
 	StopBackground(ctx context.Context, stopID string) error
 }
 
+// BackgroundGroupStopper is for agents that can stop the whole group in
+// one request, including work started since the last list.
+type BackgroundGroupStopper interface {
+	StopAllBackground(context.Context) error
+}
+
 func newBackgroundWork(name string) BackgroundWork {
 	return BackgroundWork{StopID: uuid.NewString(), Name: name, Started: time.Now()}
 }

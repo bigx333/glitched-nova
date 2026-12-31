@@ -217,7 +217,7 @@ func (e *Engine) stopBackground(ctx context.Context, threadID, stopID string) er
 	}
 	as.mu.Lock()
 	stopper, ok := as.session.(provider.BackgroundStopper)
-	work, since := as.work, as.stoppedAt
+	work := as.work
 	as.mu.Unlock()
 	if !ok {
 		if stopID != "" {
@@ -227,9 +227,12 @@ func (e *Engine) stopBackground(ctx context.Context, threadID, stopID string) er
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if group, ok := stopper.(provider.BackgroundGroupStopper); ok && stopID == "" && len(work) > 0 {
+		return group.StopAllBackground(ctx)
+	}
 	var err error
 	for _, w := range work {
-		if w.Started.After(since) && w.StopID != "" && (stopID == "" || w.StopID == stopID) {
+		if w.StopID != "" && (stopID == "" || w.StopID == stopID) {
 			err = errors.Join(err, stopper.StopBackground(ctx, w.StopID))
 		}
 	}
