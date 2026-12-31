@@ -17,63 +17,59 @@ func (e *Engine) staysInPlan(ctx context.Context, threadID string) (bool, error)
 	return th.Subagent != nil && th.Subagent.Placement == protocol.SubagentPlacementShared, err
 }
 
-// allowPlan returns the session that waits for the answer to req, its plan, or
-// nil. One that was stopped or is gone doesn't wait. Until planAllowed is called
-// the agent can't take the plan back, so either that or the user's yes counts.
-func (e *Engine) allowPlan(req protocol.RuntimeRequest) *activeSession {
+// waitsForPlan reports whether the agent waits for the answer to req, its plan.
+// One that was stopped or is gone doesn't.
+func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
 	as := e.liveSession(req.ThreadID)
 	if as == nil {
-		return nil
+		return false
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	if as.stop != stopNothing || !as.openRequests[req.ID].EndsPlan() {
-		return nil
+	return as.stop == stopNothing && as.openRequests[req.ID].EndsPlan()
+}
+
+// allowPlan has tell let the agent of as carry out its plan, with the access
+// that the thread has after plan mode. The thread leaves plan mode only once
+// the agent has the answer: it stays there if the agent took the plan back, was
+// stopped, or ends with the hub.
+func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(after protocol.PermissionMode) error) {
+	after, entry := protocol.PermissionPlan, ""
+	stays, err := e.staysInPlan(ctx, as.threadID)
+	if err == nil && !stays {
+		if after, entry, err = e.store.AccessAfterPlan(ctx, as.threadID); err != nil {
+			after = protocol.PermissionPlan
+		}
 	}
-	as.allowedPlan = req.ID
-	return as
-}
-
-func (as *activeSession) planAllowed() {
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	as.allowedPlan = ""
-}
-
-// goOnAfterPlan gives the agent of as, whose plan was allowed, the access that
-// the thread has now, and returns it. The answer has ended the thread's plan
-// mode, but the user may have changed the access since.
-func (e *Engine) goOnAfterPlan(ctx context.Context, as *activeSession) protocol.PermissionMode {
-	mode := protocol.PermissionPlan
-	if stays, err := e.staysInPlan(ctx, as.threadID); err == nil && !stays {
-		mode = e.cappedAccess(ctx, as.threadID, "")
+	was := e.setAccessOfRun(as, after)
+	if terr := tell(after); terr != nil {
+		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
+		e.setAccessOfRun(as, was)
+		return
 	}
-	e.setAccessOfRun(as, mode)
-	return mode
-}
-
-func (e *Engine) setAccessOfRun(as *activeSession, mode protocol.PermissionMode) {
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	as.permissionMode = mode
-	if _, runs := e.turnModes.Load(as.activeRunID); runs {
-		e.turnModes.Store(as.activeRunID, mode)
+	if after == protocol.PermissionPlan {
+		return
 	}
-}
-
-// backToPlan has the thread of as in plan mode again, as its agent couldn't be
-// told that its plan was allowed. Plan mode still ends with what it had before.
-func (e *Engine) backToPlan(as *activeSession, cause error) {
-	log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, cause)
-	e.setAccessOfRun(as, protocol.PermissionPlan)
-	ctx, plan := context.Background(), protocol.PermissionPlan
-	th, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: as.threadID, PermissionMode: &plan})
+	ctx = context.WithoutCancel(ctx)
+	ask := protocol.PermissionSupervised
+	th, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: as.threadID, PermissionMode: &ask, LeavePlan: &entry})
 	if err != nil {
-		log.Printf("orchestrator: keep thread %s in plan mode: %v", as.threadID, err)
+		log.Printf("orchestrator: end plan mode of thread %s: %v", as.threadID, err)
 		return
 	}
 	e.NotifyThreadChanged(th.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
+}
+
+// setAccessOfRun sets what the agent of as runs with, and returns what it was.
+func (e *Engine) setAccessOfRun(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	was, as.permissionMode = as.permissionMode, mode
+	if _, runs := e.turnModes.Load(as.activeRunID); runs {
+		e.turnModes.Store(as.activeRunID, mode)
+	}
+	return was
 }
 
 // keepPlan puts the plan that req asks to carry out on the call that handed it

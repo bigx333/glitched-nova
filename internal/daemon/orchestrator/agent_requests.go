@@ -111,10 +111,6 @@ func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name 
 			req.ID = id
 		}
 	}
-	if req.ID != "" && req.ID == as.allowedPlan {
-		as.mu.Unlock()
-		return // The user was first.
-	}
 	delete(as.openRequests, req.ID)
 	delete(as.requestNames, req.ID)
 	runID := as.activeRunID

@@ -401,29 +401,22 @@ func accessAfterPlan(thr protocol.Thread, beforePlan string) protocol.Permission
 	return mode
 }
 
-// LeavePlan returns the statement that ends the plan mode of a thread, for the
-// write that allows the plan of requestID, ahead of the answer. It does nothing
-// if that request is closed by then, or the thread isn't in plan mode, got
-// another access, or may only read.
-func (s *Store) LeavePlan(ctx context.Context, threadID, requestID string) (sqlite.Statement, error) {
+// AccessAfterPlan returns what the thread runs with once its plan mode ends, or
+// what it has if it isn't in plan mode, and the ID of that plan mode.
+func (s *Store) AccessAfterPlan(ctx context.Context, threadID string) (mode protocol.PermissionMode, entry string, err error) {
 	rows, err := s.readQuery(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, threadID)
 	if err != nil {
-		return sqlite.Statement{}, err
+		return "", "", err
 	}
 	if len(rows.Values) == 0 {
-		return sqlite.Statement{}, ErrNotFound
+		return "", "", ErrNotFound
 	}
-	thr, before := scanThread(rows.Values[0]), asString(rows.Values[0][39])
-	after := accessAfterPlan(thr, before)
-	if cmp.Or(thr.PermissionMode, thr.DefaultAccess) != protocol.PermissionPlan {
-		after = thr.PermissionMode
+	thr := scanThread(rows.Values[0])
+	mode = thr.PermissionMode
+	if cmp.Or(mode, thr.DefaultAccess) == protocol.PermissionPlan {
+		mode = accessAfterPlan(thr, asString(rows.Values[0][39]))
 	}
-	return sqlite.Statement{
-		SQL: `UPDATE threads SET permission_mode = ?, access_before_plan = '' WHERE id = ? AND permission_mode = ? AND access_before_plan = ?
-			AND EXISTS (SELECT 1 FROM runtime_requests WHERE id = ? AND status = 'pending')
-			AND NOT EXISTS (SELECT 1 FROM subagent_states WHERE thread_id = threads.id AND placement = 'shared')`,
-		Args: []any{string(after), threadID, string(thr.PermissionMode), before, requestID},
-	}, nil
+	return cmp.Or(mode, thr.DefaultAccess, protocol.PermissionSupervised).OrPlan(), thr.PlanEntry, nil
 }
 
 // UpdateThread applies partial updates to a thread's mutable fields.

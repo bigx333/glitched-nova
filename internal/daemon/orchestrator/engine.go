@@ -375,8 +375,6 @@ type activeSession struct {
 
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
-	// allowedPlan is the one of them that the user's yes is being stored for.
-	allowedPlan string
 	// requestNames has the agent's own ID for each open request, by Nova's.
 	// Agents count from the start in every process, so theirs aren't unique.
 	requestNames map[string]string
@@ -2154,19 +2152,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
-	leavePlan := joins("", "") // changes nothing
-	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
-		var as *activeSession
-		if !late {
-			as = e.allowPlan(existing)
-		}
-		if as == nil {
-			return existing, false, nil // Nobody would carry it out.
-		}
-		defer as.planAllowed()
-		if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID, existing.ID); err != nil {
-			return protocol.RuntimeRequest{}, false, err
-		}
+	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
+		return existing, false, nil // Nobody would carry it out.
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -2222,7 +2209,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
-			leavePlan, // first, while the request is open
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
 			{
@@ -5170,9 +5156,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	openReqs := make([]protocol.RuntimeRequest, 0, len(as.openRequests))
 	for _, rq := range as.openRequests {
-		if rq.ID == as.allowedPlan {
-			continue // The user was first.
-		}
 		openReqs = append(openReqs, rq)
 	}
 
@@ -6229,13 +6212,14 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	goesOn := req.EndsPlan() && protocol.Allows(resolution.Decision)
-	if goesOn {
-		m["afterPlan"] = string(e.goOnAfterPlan(ctx, as))
+	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+			m["afterPlan"] = string(after)
+			return sess.RespondRequest(ctx, name, m)
+		})
+		return
 	}
-	if err := sess.RespondRequest(ctx, name, m); err != nil && goesOn {
-		e.backToPlan(as, err) // The agent took its plan back just then, or is gone.
-	}
+	_ = sess.RespondRequest(ctx, name, m)
 }
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {
