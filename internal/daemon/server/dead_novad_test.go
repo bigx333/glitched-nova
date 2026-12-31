@@ -310,6 +310,71 @@ func TestSlowOldNovadThatWorksStays(t *testing.T) {
 	}
 }
 
+// The user connects to a machine that already runs, or starts it. That ends no novad
+// that may be working, but the user can still stop the machine.
+func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
+	const slow = "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again."
+	const other = "Another program on this sandbox (python3) uses the port that Nova needs. Stop that program."
+	for _, use := range []string{"connect", "start"} {
+		for _, tc := range []struct {
+			name, port, want string
+			died             bool
+		}{
+			{"slow", "nova-port:novad\n", slow, false},
+			{"unclear", "nova-port:unclear\n", "can't be seen", false},
+			{"another program", "nova-port:other python3\n", other, true},
+			{"dead", "nova-port:nobody\n", "", true},
+		} {
+			t.Run(use+" "+tc.name, func(t *testing.T) {
+				h := newTokenHub(t)
+				do := h.start
+				if use == "connect" {
+					h.resumeOutside() // A connect only looks at a machine with a mark.
+					do = func() error {
+						_, err := h.cli.HostConnect(t.Context(), h.hostID)
+						return err
+					}
+				}
+				if h.disconnect(); tc.died {
+					h.box.stop()
+				}
+				h.box.works.Store(true)
+				h.box.fail.Store("") // /healthz, which has no login
+				h.box.answers.Store(askPort, tc.port)
+				h.box.answers.Store("curl -fsS -m", "timed out")
+				h.box.onLaunch(func(run func()) {
+					h.box.works.Store(false)
+					h.box.fail.Store("nobody")
+					run()
+				})
+				before, launches := h.box.bootstraps(), len(h.box.launches())
+				if err := do(); tc.want == "" {
+					if err != nil || h.box.bootstraps() != before+1 {
+						t.Errorf("%v, set up %d times", err, h.box.bootstraps()-before)
+					}
+					return
+				} else if err == nil || !strings.Contains(err.Error(), tc.want) || h.box.bootstraps() != before || len(h.box.launches()) != launches {
+					t.Errorf("%v, set up %d times", err, h.box.bootstraps()-before)
+				}
+				if use == "connect" {
+					if row := (&deadBox{tokenHub: h}).row(); !row.Sandbox.NeedsBootstrap || tc.name != "unclear" && row.LastError != tc.want {
+						t.Errorf("the row says %q, %+v", row.LastError, row.Sandbox)
+					}
+				}
+				if tc.want != slow {
+					return
+				}
+				h.sleep()
+				h.box.stop() // with the machine
+				h.box.answers.Delete(askPort)
+				if err := do(); err != nil || h.box.bootstraps() != before+1 {
+					t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
+				}
+			})
+		}
+	}
+}
+
 // A request that nobody repeats, such as a retry, is one attempt too.
 func TestRequestWakesNoMachineThatWasStoppedMeanwhile(t *testing.T) {
 	h := newTokenHub(t)

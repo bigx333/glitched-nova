@@ -206,30 +206,29 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 }
 
 // needsNovad decides whether the hub sets novad up on a machine that already runs:
-// if nothing has its port, or, with look, if the novad there answers and can't stay.
-// An error says why everything stays as it is. The caller holds the lifecycle lock.
+// if nothing has its port, or, with look, if the novad there answers and so says that
+// it can't stay. If it can, a mark for a setup goes. An error says why everything stays
+// as it is: another program has the port, novad is slow, or nothing is clear. The
+// caller holds the lifecycle lock.
 func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
-	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
-	switch {
-	case err != nil:
-		return false, err
-	case user.Program != "":
-		return false, &portTakenError{user.Program}
-	case user.Novad && look:
-		return s.mustReplaceNovad(ctx, h, exec)
+	var health protocol.HealthStatus
+	answered := false
+	if look {
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		got, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+		cancel()
+		health, answered = got, err == nil
 	}
-	return !user.Novad, nil
-}
-
-// mustReplaceNovad looks at the novad that runs on a machine that is marked for a
-// setup, or that the user connects to or starts. It is only replaced if it answers, and so says that it doesn't work. If it
-// can stay, the mark goes. An error says that it is slow or that nothing is clear,
-// and then it stays as it is.
-func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec sandboxExec) (bool, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
-	cancel()
-	if err != nil {
+	if !answered {
+		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+		switch {
+		case err != nil:
+			return false, err
+		case user.Program != "":
+			return false, &portTakenError{user.Program}
+		case user.Nobody || !look:
+			return user.Nobody, nil
+		}
 		// A machine that was woken outside Nova has lost its address, so ask there.
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
