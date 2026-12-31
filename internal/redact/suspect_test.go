@@ -40,6 +40,8 @@ func TestSuspect(t *testing.T) {
 		"curl 'https://example.test/?a=1&b=2' -u me:hunter":                           1,
 		"curl 'https://deploy:q7!m2@staging.example.test/health' -u \"deploy:$PASS\"": 1,
 		"curl -u 'deploy:--winter-river' https://staging.example.test":                1,
+		"curl 'https://deploy:$q7.@staging.example.test/health'":                      1,
+		"curl -u 'deploy:$q7.' https://staging.example.test":                          1,
 		"Password: /k7p2a9":                                                           1,
 		"Password: {v7!x2@Q9}":                                                        1,
 		"The token is in the vault; API key: a1-b2-c3-d4-e5-f6":                       1,
