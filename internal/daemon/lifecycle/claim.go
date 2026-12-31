@@ -50,6 +50,9 @@ func ClaimDataDir(ctx context.Context, dataDir, addr string, fallback bool, limi
 		}
 		users, uerr := DataDirUsers(dataDir)
 		if uerr != nil {
+			if again() {
+				continue
+			}
 			return nil, errors.Join(err, uerr)
 		}
 		if len(users) > 0 {
@@ -70,6 +73,9 @@ func ClaimDataDir(ctx context.Context, dataDir, addr string, fallback bool, limi
 	unseen := func() error {
 		for {
 			users, err := DataDirUsers(dataDir)
+			if err != nil && again() {
+				continue
+			}
 			if err != nil || len(users) == 0 {
 				return err
 			}

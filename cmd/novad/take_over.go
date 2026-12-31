@@ -155,17 +155,10 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 		return false, fmt.Errorf("stop the old novad: %w", err)
 	}
 	// If it doesn't end, it still uses dataDir, and the caller finds that.
-	for deadline := time.Now().Add(oldNovadStopTimeout); running(p) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(oldNovadStopTimeout); !lifecycle.HasEnded(pid) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false, nil
-}
-
-// running reports whether p hasn't ended. One that has can stay in the list of
-// processes, without its arguments, if nothing collects it.
-func running(p *os.Process) bool {
-	args, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p.Pid))
-	return err == nil && len(args) > 0 && p.Signal(syscall.Signal(0)) == nil
 }
 
 // tokensReplaced reports whether a start after that of the running novad wrote

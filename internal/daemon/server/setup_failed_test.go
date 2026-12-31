@@ -149,3 +149,28 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 		t.Errorf("set up again: %v", err)
 	}
 }
+
+// A connect that waited for a start has nothing left to set up.
+func TestConnectDoesNotRepeatTheSetupOfAStart(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	unlock := h.hub.LockLifecycle(h.id)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.cli.HostConnect(t.Context(), h.hostID)
+		done <- err
+	}()
+	waitUntil(t, "the connect", func() bool { return h.hub.WaitingForLifecycle(h.id) > 0 })
+	if _, err := h.hub.Store().ChangeHost(t.Context(), h.hostID, func(host *protocol.Host) (func() error, error) {
+		host.Sandbox.NeedsBootstrap, host.Sandbox.SetupFailed = false, false // as the start does
+		return nil, nil
+	}); err != nil {
+		t.Error(err)
+	}
+	before := h.box.bootstraps()
+	unlock()
+	if err := <-done; err != nil || h.box.bootstraps() != before {
+		t.Errorf("%v, set up %d times more", err, h.box.bootstraps()-before)
+	}
+}

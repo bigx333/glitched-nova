@@ -2133,6 +2133,17 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		unlock := s.sandboxLifecycleLocks.Lock(host.Sandbox.SandboxID)
 		defer unlock()
 	}
+	// A start can have set it up while this waited.
+	now, err := s.store.GetHost(ctx, host.ID)
+	if err != nil {
+		return nil, err
+	}
+	if now.Sandbox != nil && now.Sandbox.SandboxID == host.Sandbox.SandboxID {
+		if hosts.NeedsWake(host) && now.Sandbox.SandboxState == sandbox.StateRunning && !now.Sandbox.NeedsBootstrap {
+			return func(*protocol.Host) {}, nil
+		}
+		host.Sandbox = now.Sandbox
+	}
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
 		// If the previous daemon survived a resume, do not restart it.
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -2195,18 +2206,18 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		return nil, err
 	}
 
-	now := time.Now().UTC()
-	s.touchSandboxActivity(host.ID, now)
+	at := time.Now().UTC()
+	s.touchSandboxActivity(host.ID, at)
 	if inst.ProviderID == protocol.SandboxProviderBoat && boatTTL > 0 {
 		if !ttlApplied {
 			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
 			if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, inst.ID, boatTTL); kerr == nil {
-				s.markSandboxActivityRenewed(host.ID, now, boatTTL)
+				s.markSandboxActivityRenewed(host.ID, at, boatTTL)
 			}
 			kaCancel()
 		} else {
-			renewAt := now
-			if now.Sub(resumedAt) >= 5*time.Second {
+			renewAt := at
+			if at.Sub(resumedAt) >= 5*time.Second {
 				renewAt = resumedAt
 			}
 			s.markSandboxActivityRenewed(host.ID, renewAt, boatTTL)
