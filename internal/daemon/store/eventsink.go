@@ -556,11 +556,20 @@ func (e *EventSink) ClaimOutboxEffects(ctx context.Context, threadID string, lim
 
 // CompleteOutboxEffect marks an outbox effect as completed.
 func (e *EventSink) CompleteOutboxEffect(ctx context.Context, id int64) error {
+	return e.finishOutboxEffect(ctx, id, OutboxStatusCompleted)
+}
+
+// RetireOutboxEffect records a skipped effect that should not be replayed.
+func (e *EventSink) RetireOutboxEffect(ctx context.Context, id int64) error {
+	return e.finishOutboxEffect(ctx, id, OutboxStatusRetired)
+}
+
+func (e *EventSink) finishOutboxEffect(ctx context.Context, id int64, status OutboxStatus) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := e.store.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE effect_outbox SET status = ?, last_error = '', updated_at = ? WHERE id = ?`,
-			Args: []any{string(OutboxStatusCompleted), nowNS, id},
+			Args: []any{string(status), nowNS, id},
 		},
 	})
 	if err != nil {

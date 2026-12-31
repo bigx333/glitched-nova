@@ -3225,7 +3225,9 @@ func (e *Engine) runThreadLane(ctx context.Context, threadID string, wake <-chan
 				break
 			}
 			for _, ef := range effects {
-				if err := e.executeEffect(ctx, ef); err != nil {
+				if err := e.executeEffect(ctx, ef); err == errNoCheckpoint {
+					_ = e.store.EventSink().RetireOutboxEffect(ctx, ef.ID)
+				} else if err != nil {
 					backoff := time.Duration(ef.Attempts) * 250 * time.Millisecond
 					if backoff < 250*time.Millisecond {
 						backoff = 250 * time.Millisecond
@@ -6637,15 +6639,17 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	return true
 }
 
+var errNoCheckpoint = errors.New("no checkpoint for this workspace")
+
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {
 	if e.snapshots == nil || p.WorktreePath == "" {
-		return nil
+		return errNoCheckpoint
 	}
 	// Skip non-git workspaces cleanly.
 	if e.git != nil {
 		if _, err := e.git.CheckoutIdentity(ctx, p.WorktreePath); err != nil {
 			if git.IsNotRepo(err) {
-				return nil
+				return errNoCheckpoint
 			}
 		}
 	}
@@ -6662,7 +6666,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	})
 	if err != nil {
 		if git.IsNotRepo(err) {
-			return nil
+			return errNoCheckpoint
 		}
 		return err
 	}

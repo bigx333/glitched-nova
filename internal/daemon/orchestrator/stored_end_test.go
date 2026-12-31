@@ -45,7 +45,7 @@ func checkStoredEnd(t *testing.T, eng *Engine, as *activeSession, runID, before 
 	}
 	// This is what crash recovery would see while the transaction fails.
 	beforeRun, err := eng.store.GetRun(t.Context(), runID)
-	if err != nil || beforeRun.CompletedAt != nil || beforeRun.Status != protocol.RunStatusRunning && beforeRun.Status != protocol.RunStatusWaiting {
+	if err != nil || beforeRun.CompletedAt != nil || beforeRun.Status != protocol.RunStatusStarting && beforeRun.Status != protocol.RunStatusRunning && beforeRun.Status != protocol.RunStatusWaiting {
 		t.Errorf("run already ended without its event: %s, %v", beforeRun.Status, err)
 	}
 	free()
@@ -573,4 +573,30 @@ func TestStopLeavesBlockedFirstWriteRunning(t *testing.T) {
 		run, err := r.st.GetRun(t.Context(), runID)
 		return err == nil && run.Status == protocol.RunStatusInterrupted
 	}, "canceling Stop also canceled the save")
+}
+
+// Git can disappear between queuing a capture and the worker taking it.
+func TestSkippedCaptureDoesNotOfferOlderCheckpoint(t *testing.T) {
+	r, _ := checkpointTurn(t)
+	as := sessionFor(t, r.eng, r.th.ID)
+	as.cwd = t.TempDir()
+	r.end()
+	waitUntil(t, 5*time.Second, func() bool {
+		_, status := r.chat()
+		return status == protocol.RunStatusCompleted && !r.eng.endUnstored(r.th.ID)
+	}, "the skipped capture didn't finish")
+	var rpcErr *protocol.RPCError
+	got, err := r.eng.PreviewRollback(t.Context(), protocol.ThreadRollbackParams{ThreadID: r.th.ID})
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable || got.CheckpointID != "" {
+		t.Errorf("latest preview after skipping capture: %q, %v", got.CheckpointID, err)
+	}
+}
+
+func TestFailedStartWaitsForStoredEnd(t *testing.T) {
+	e, root := subagentFixture(t)
+	child := sharedChild(t, e, root.ID)
+	as := &activeSession{threadID: child.Thread.ID}
+	checkStoredEnd(t, e, as, child.RunID, runEndInsert, func() {
+		e.failRunImmediately(t.Context(), child.Thread, child.RunID, "", "could not start")
+	}, protocol.RunStatusFailed, "turn_end, run_end")
 }
