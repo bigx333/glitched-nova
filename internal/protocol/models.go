@@ -898,6 +898,11 @@ type QueuedMessage struct {
 	// it, or another message, before it goes out.
 	Held bool `json:"held,omitempty"`
 
+	// EditID names the edit that keeps the message from being sent.
+	EditID string `json:"editId,omitempty"`
+	// EditDue says that it would have been sent if it weren't for the edit.
+	EditDue bool `json:"-"`
+
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
 	// StartedBy is for the run that the message starts.

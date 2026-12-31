@@ -154,6 +154,9 @@ func (s *Shell) changeDraftFile(key int, change func(*DraftFile)) (found bool) {
 // Until the system has copied them, a tile holds their place, so that no
 // message goes without them. Removing it leaves them out.
 func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
+	if st.NoFilesInEdit(threadID) {
+		return
+	}
 	place := s.addDraftFile(st, threadID, "Preparing…", "")
 	pick := func() {
 		paths, err := s.pickFiles(photos)
@@ -202,6 +205,9 @@ func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipbo
 	if thread.LongPaste(text) && st.PendingLaunch(threadID) != nil {
 		return false // The chat to attach it to is still to come, and the draft goes there.
 	}
+	if st.EditedQueued(threadID) != "" && strings.TrimSpace(text) != "" && !isContentURI(text) {
+		return false // It goes into the message as text.
+	}
 	var drafts []string // one that isn't uploaded yet is only there
 	for _, f := range s.files().Peek() {
 		drafts = append(drafts, f.Path)
@@ -212,6 +218,9 @@ func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipbo
 	paths, took, err := thread.PastedFiles(clip.Data(transfer.PNG), text, drafts...)
 	if err != nil {
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
+	}
+	if len(paths) > 0 && st.NoFilesInEdit(threadID) {
+		return took
 	}
 	for _, path := range paths {
 		s.addDraftFile(st, threadID, filepath.Base(path), path)

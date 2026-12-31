@@ -43,8 +43,8 @@ var messageIcons = map[chat.Action]string{
 	chat.PreviousVersion: "chevron.left", chat.NextVersion: "chevron.right",
 }
 
-func phoneActions(threadID string, m protocol.Message) []chat.Action {
-	actions := chat.Actions(threadID, m)
+func phoneActions(st *state.AppState, threadID string, m protocol.Message) []chat.Action {
+	actions := chat.Actions(st, threadID, m)
 	if i := slices.Index(actions, chat.Copy); i >= 0 {
 		actions = slices.Insert(actions, i+1, selectText)
 	}
@@ -57,7 +57,7 @@ func (sh *messageSheet) leaveHub() {
 
 func (s *Shell) openMessage(st *state.AppState, threadID, key string) {
 	m, ok := findMessageByKey(st, threadID, key)
-	if !ok || len(phoneActions(threadID, m)) == 0 {
+	if !ok || len(phoneActions(st, threadID, m)) == 0 {
 		return
 	}
 	s.message.page.Set(&messagePage{thread: threadID, key: key, msg: m})
@@ -68,7 +68,7 @@ func (s *Shell) openMessage(st *state.AppState, threadID, key string) {
 // the sheet closes and says that nothing was done.
 func (s *Shell) messageNow(st *state.AppState, pg *messagePage, action chat.Action) (protocol.Message, bool) {
 	m, ok := findMessageByKey(st, pg.thread, pg.key)
-	if !ok || !slices.Contains(phoneActions(pg.thread, m), action) {
+	if !ok || !slices.Contains(phoneActions(st, pg.thread, m), action) {
 		s.message.open.Set(false)
 		st.PushToast(state.ToastInfo, "The message has changed", "Nothing was done.")
 		return m, false
@@ -124,7 +124,7 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 			if pg.kind == messageEdit {
 				height += 200
 			} else {
-				height += RowHeight * float32(len(phoneActions(pg.thread, pg.msg)))
+				height += RowHeight * float32(len(phoneActions(st, pg.thread, pg.msg)))
 			}
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},
@@ -147,15 +147,26 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 			default:
 				messageHeader("Message", nil)
 				messageBody(func() {
-					Group(func() {
-						for _, a := range phoneActions(pg.thread, pg.msg) {
-							GroupRow("mobile-message-"+string(a), GroupRowSpec{
-								Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == chat.Edit || a == selectText,
-							}).OnClick(func() {
-								mygo.Haptics.Selection()
-								s.act(st, pg, a)
-							})
+					offered := false
+					retry := func() bool {
+						st.Track(state.DomainThreads) // A turn can end or start meanwhile.
+						st.TrackThreadMessages(pg.thread)
+						if _, ok := findMessageByKey(st, pg.thread, pg.key); ok { // A tap says if it is gone.
+							offered = slices.Contains(phoneActions(st, pg.thread, pg.msg), chat.Retry)
 						}
+						return offered
+					}
+					ui.DynamicOn(retry, func(bool) {
+						Group(func() {
+							for _, a := range phoneActions(st, pg.thread, pg.msg) {
+								GroupRow("mobile-message-"+string(a), GroupRowSpec{
+									Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == chat.Edit || a == selectText,
+								}).OnClick(func() {
+									mygo.Haptics.Selection()
+									s.act(st, pg, a)
+								})
+							}
+						})
 					})
 				})
 			}

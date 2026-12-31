@@ -73,7 +73,11 @@ func (galleryBackend) Call(_ context.Context, _ string, params any, result any) 
 			}
 		}
 	case *protocol.PRChecksResult:
-		out.Checks = galleryChecks()
+		for _, pr := range galleryPulls() {
+			if p, ok := params.(protocol.PRGetParams); ok && pr.Number == p.Number {
+				out.Checks = pr.Checks
+			}
+		}
 	case *protocol.PRCommentsResult:
 		out.Comments = []protocol.PullComment{
 			{ID: "pc-1", Author: "maya", Body: "Nice. Can we keep the queue order stable when two reviews land at once?", Path: "internal/ui/pages/pulls.go", Line: 212, Side: "RIGHT", CreatedAt: ago(5 * time.Hour)},

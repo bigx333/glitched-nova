@@ -104,6 +104,7 @@ type composerDrafts struct {
 // changed whenever there is something new to keep.
 func (s *AppState) LoadDrafts(kept map[string]ComposerDraft, changed func()) {
 	s.drafts = composerDrafts{byKey: kept, changed: changed}
+	s.ResumeQueuedEdits(slices.Collect(maps.Keys(kept)))
 }
 
 // Drafts returns a copy of all drafts, to keep them.
@@ -154,14 +155,20 @@ func (s *AppState) moveDrafts() {
 func (s *AppState) SetDraft(hubID, chat string, d ComposerDraft) {
 	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := DraftKey(hubID, chat)
+	threadID, _, _, edit := splitEditChat(chat)
+	if edit && s.queuedEdits[DraftKey(hubID, threadID)] != chat {
+		return // It is over. Its message box just doesn't know yet.
+	}
+	gone := false
 	if hubID == s.ActiveHub.Key() {
 		key = s.DraftKeyNow(key, hubID)
-		if _, id, _ := strings.Cut(key, " "); s.ThreadDeleted(id) {
-			d = ComposerDraft{}
+		_, id, _ := strings.Cut(key, " ")
+		if id, _, _, _ = splitEditChat(id); s.ThreadDeleted(id) && !(edit && s.queuedEditCalls[threadID]) { // endQueuedEdit saves the text.
+			d, gone = ComposerDraft{}, true
 		}
 	}
 	was, had := s.drafts.byKey[key]
-	if d.Empty() {
+	if d.Empty() && (gone || !edit) { // An edit goes on without text too.
 		if had {
 			delete(s.drafts.byKey, key)
 			s.draftsChanged()
