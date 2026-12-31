@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -79,7 +80,11 @@ func (s *Shell) sendWaited(st *state.AppState) {
 		case failed:
 			st.PushToast(state.ToastError, "Message not sent", "A file could not be uploaded. The message is still in its chat.")
 		case chat == s.DraftChat:
-			provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
+			picks := s
+			if known {
+				picks = new(Shell) // The chat may have changed since it was open.
+			}
+			provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, picks, th)
 			sendMobileMessage(st, s, w.threadID, provID, modelID, effort, speed, perm, hostID, projID, w.delivery)
 		default:
 			s.sendUnseen(st, chat, w, th, files)
@@ -88,7 +93,7 @@ func (s *Shell) sendWaited(st *state.AppState) {
 }
 
 // askForChat asks the hub for a chat that its lists leave out, or haven't
-// brought yet. The watch of the state sends the message then.
+// brought yet. The watch of the state sends the message then, or asks again.
 func (s *Shell) askForChat(st *state.AppState, chat string, w *sendWait) {
 	if w.asks || st.Connection != state.ConnConnected {
 		return
@@ -101,11 +106,12 @@ func (s *Shell) askForChat(st *state.AppState, chat string, w *sendWait) {
 		return err
 	}, func(err error) {
 		w.asks = false
+		var no *protocol.RPCError
 		switch {
 		case at != st.HubEpoch() || s.sendWaits[chat] != w:
 		case err == nil && th.ID == w.threadID:
 			st.NoteArchived(th)
-		default:
+		case errors.As(err, &no) && no.Code == protocol.ErrCodeNotFound:
 			s.cancelSendWait(chat)
 			st.PushToast(state.ToastError, "Message not sent", "Its chat could not be loaded. The message is still there.")
 		}

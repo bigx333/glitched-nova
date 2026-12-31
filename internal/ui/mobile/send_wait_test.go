@@ -124,7 +124,7 @@ func TestPhoneNewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {
 // What the user changes meanwhile counts, except how it was sent. The settings
 // of the chat that shows are not those of the message.
 func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
-	for _, unseen := range []bool{false, true} {
+	for _, where := range []string{"the chat", "another chat", "Inbox"} {
 		be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
 		changeChat(st, tt, func() {
 			st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
@@ -144,18 +144,22 @@ func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
 		now := *th
 		now.ModelID, now.Speed = "claude-sonnet-4-5", protocol.ModelSpeedStandard
 		st.UpsertThread(now)
-		if unseen {
+		switch where {
+		case "another chat":
 			sh.startNewThread(st)
 			tt.Frame()
-			sh.DraftSpeed = protocol.ModelSpeedFast
 			if sh.sendWaits[sh.DraftChat] != nil {
 				t.Fatal("the chat still shows")
 			}
+		case "Inbox": // whose composer stays that of the chat
+			sh.ShowTab(TabInbox)
+			tt.Frame()
 		}
+		sh.DraftSpeed = protocol.ModelSpeedFast
 		st.Connection = state.ConnConnected
 		sh.uploadNext(st)
 		if len(be.sent) != 1 || be.sent[0].ModelID != "claude-sonnet-4-5" || be.sent[0].Delivery != "queue" || be.sent[0].Speed != protocol.ModelSpeedStandard {
-			t.Errorf("unseen %v: sent %+v", unseen, be.sent)
+			t.Errorf("in %s: sent %+v", where, be.sent)
 		}
 	}
 }
@@ -179,22 +183,18 @@ func TestPhoneNewLineTakesAWaitingMessageBack(t *testing.T) {
 type chatHub struct {
 	*uploadBackend
 	chat protocol.Thread
+	err  error
 }
 
 func (h *chatHub) GetThread(context.Context, string) (protocol.Thread, error) {
-	if h.chat.ID == "" {
-		return h.chat, errors.New("no such thread")
-	}
-	return h.chat, nil
+	return h.chat, h.err
 }
 
 func TestPhoneMessageThatWaitsAsksForItsChat(t *testing.T) {
 	for name, listed := range map[string]bool{"the hub has it": true, "it hasn't": false} {
 		be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
 		hub := &chatHub{uploadBackend: be}
-		if listed {
-			hub.chat = st.Threads[0]
-		}
+		chat := st.Threads[0]
 		st.Backend = hub
 		typeDraft(tt, sh, "Look")
 		st.Connection = state.ConnReconnecting
@@ -203,8 +203,16 @@ func TestPhoneMessageThatWaitsAsksForItsChat(t *testing.T) {
 		sh.startNewThread(st)
 		tt.Frame()
 		st.Threads = nil
-		st.Connection = state.ConnConnected
+		st.Connection, hub.err = state.ConnConnected, errors.New("connection lost")
 		sh.uploadNext(st)
+		tt.Frame()
+		if len(be.uploads) != 1 || len(be.sent) != 0 || len(sh.sendWaits) != 1 {
+			t.Fatalf("%s: once the connection was lost: uploaded %d, sent %+v, waits %v", name, len(be.uploads), be.sent, sh.sendWaits)
+		}
+		if hub.err = (&protocol.RPCError{Code: protocol.ErrCodeNotFound}); listed {
+			hub.chat, hub.err = chat, nil
+		}
+		st.Touch(state.DomainConnection)
 		tt.Frame()
 		if sent := len(be.sent) == 1 && len(be.sent[0].AttachmentIDs) == 1; sent != listed || len(sh.sendWaits) != 0 {
 			t.Errorf("%s: sent %+v, waits %v", name, be.sent, sh.sendWaits)
