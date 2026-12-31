@@ -142,6 +142,16 @@ func (c *Client) do(h *http.Client, req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// errorText is what the daemon says in resp, an answer that isn't a success. If
+// that breaks off, nothing of it counts: it may come from something on the way.
+func errorText(resp *http.Response) (string, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body[:min(len(body), 1024)])), nil
+}
+
 type answerBody struct {
 	io.ReadCloser
 	client *Client
@@ -744,8 +754,11 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("upload attachment failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		text, err := errorText(resp)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("upload attachment failed (HTTP %d): %s", resp.StatusCode, text)
 	}
 
 	var att protocol.Attachment
@@ -865,9 +878,12 @@ func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path
 		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		_ = resp.Body.Close()
-		return nil, "", &HubHTTPError{Op: op, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
+		defer resp.Body.Close()
+		text, err := errorText(resp)
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, "", &HubHTTPError{Op: op, StatusCode: resp.StatusCode, Message: text}
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
 }

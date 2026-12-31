@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -48,6 +49,35 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 	_ = body.Close()
 	if string(got) != "half" || err == nil || err.Error() != lost || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("a download that stops: %q, %v", got, err)
+	}
+
+	const upstream = "no answer from 10.0.0.7:4711"
+	for name, call := range map[string]func() error{
+		"download": func() error { _, _, err := b.peer.DownloadAttachment(t.Context(), "a"); return err },
+		"visual":   func() error { _, _, err := b.peer.VisualDownload(t.Context(), "v", 0); return err },
+		"upload": func() error {
+			_, err := b.peer.UploadAttachment(t.Context(), "th", "a.txt", "text/plain", strings.NewReader("a"))
+			return err
+		},
+	} {
+		for _, size := range []int{len(upstream), 5000} { // Longer than what is shown.
+			text := upstream + strings.Repeat(" ", size-len(upstream))
+			for _, missing := range []int{0, 1} {
+				b.answers(func(w http.ResponseWriter, _ *http.Request) bool {
+					w.Header().Set("Content-Length", strconv.Itoa(size+missing))
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, text)
+					return true
+				})
+				err := call()
+				if missing == 0 && (err == nil || !strings.HasSuffix(err.Error(), "(HTTP 502): "+upstream)) {
+					t.Errorf("%s, a whole error of %d bytes: %v", name, size, err)
+				}
+				if missing > 0 && (err == nil || err.Error() != lost || !errors.Is(err, io.ErrUnexpectedEOF)) {
+					t.Errorf("%s, an error of %d bytes that stops: %v", name, size, err)
+				}
+			}
+		}
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

@@ -95,11 +95,14 @@ func (c *Client) VisualDownload(ctx context.Context, id string, version int) ([]
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		text, err := errorText(resp)
+		if err != nil {
+			return nil, "", err
+		}
 		return nil, "", &HubHTTPError{
 			Op:         "download visual " + id,
 			StatusCode: resp.StatusCode,
-			Message:    strings.TrimSpace(string(errBody)),
+			Message:    text,
 		}
 	}
 
