@@ -412,6 +412,71 @@ func TestSubagentPollsShareThePauseWhenOnlySSHAnswers(t *testing.T) {
 	}
 }
 
+// Returning to an old address or reusing a host ID must not revive a long
+// pause, even when the next attempt also finds no novad.
+func TestSSHPauseBelongsToTheCurrentMachine(t *testing.T) {
+	for _, change := range []string{"change address", "remove and add again"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			b := addSSHBox(t, false)
+			b.silent.Store(true)
+			box, err := b.mgr.GetHost(ctx, protocol.HostGetParams{ID: b.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			poll := func(want int) {
+				t.Helper()
+				before, _ := b.ssh(t)
+				if _, err := b.mgr.Connect(hosts.Unasked(ctx), b.id); err == nil {
+					t.Fatal("connected to a silent machine")
+				}
+				if after, _ := b.ssh(t); after-before != want {
+					t.Fatalf("got %d new ssh starts, want %d", after-before, want)
+				}
+			}
+			for range 6 {
+				b.tunnels.PassTime(5 * time.Minute)
+				poll(1)
+			}
+			poll(0)
+			switch change {
+			case "change address":
+				edit := func(ssh protocol.HostSSHConfig) {
+					t.Helper()
+					if _, err := b.mgr.UpdateHost(ctx, protocol.HostUpdateParams{ID: b.id, SSH: &ssh}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				edit(*box.SSH)
+				poll(0) // Saving the same settings keeps the pause.
+				other := *box.SSH
+				other.Target = "me@other.test"
+				edit(other)
+				poll(1)
+				b.tunnels.PassTime(5 * time.Minute)
+				edit(*box.SSH)
+				poll(1)
+				b.tunnels.PassTime(10 * time.Second)
+				poll(1) // The old address starts again at ten seconds.
+				// Even two edits between polls discard the previous pause.
+				edit(other)
+				edit(*box.SSH)
+			case "remove and add again":
+				if err := b.mgr.RemoveHost(ctx, b.id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := b.mgr.AddHost(ctx, protocol.HostAddParams{ID: b.id, Name: box.Name, SSH: box.SSH}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			poll(1)
+			poll(0)
+			b.tunnels.PassTime(10 * time.Second)
+			poll(1)
+		})
+	}
+}
+
 // The hub starts with a watch for a child on another machine. While the
 // background waits to retry, opening that thread can bring the machine back.
 func TestWatchReceivesResultAfterSSHPause(t *testing.T) {

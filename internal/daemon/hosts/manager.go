@@ -499,6 +499,9 @@ func (m *Manager) addHost(ctx context.Context, h protocol.Host, token string) (p
 		return protocol.Host{}, errManagedToken
 	}
 	saved, err := m.saveHost(ctx, h)
+	if err == nil && lookErr == nil {
+		m.sshTunnels.peerChanged(saved.ID, saved.SSH)
+	}
 	if err != nil || token == "" && len(h.ExtraHeaders) == 0 && h.TokenHeader == "" {
 		return saved, err
 	}
@@ -589,6 +592,9 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	if err != nil {
 		return protocol.Host{}, err
 	}
+	if params.SSH != nil {
+		m.sshTunnels.peerChanged(saved.ID, saved.SSH)
+	}
 	if !saved.Enabled {
 		_, _ = m.Disconnect(ctx, saved.ID)
 	}
@@ -629,6 +635,7 @@ func (m *Manager) ForgetHost(ctx context.Context, id string) bool {
 
 func (m *Manager) cleanUpLocked(ctx context.Context, id string) {
 	m.disconnectLocked(ctx, id)
+	m.sshTunnels.peerChanged(id, nil)
 	_ = m.deleteSecret(id)
 
 	m.mu.Lock()
@@ -882,7 +889,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	defer unlock()
 
-	var overSSH *sshAttempt
+	var overSSH *protocol.HostSSHConfig
 	defer func() {
 		if u, ok := errors.AsType[*unreachedError](err); ok {
 			u.log(hostID)
@@ -891,7 +898,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		// A failed first connection closes the tunnel. Remember why before
 		// the next caller gets the lock and starts ssh all over again.
 		if overSSH != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
-			m.sshTunnels.tried(ctx, *overSSH, err, "")
+			m.sshTunnels.triedPeer(ctx, hostID, overSSH, err)
 		}
 	}()
 
@@ -1009,7 +1016,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			m.noteFailure(ctx, host, terr)
 			return protocol.Host{}, terr
 		}
-		overSSH = &sshAttempt{cfg: *host.SSH, peer: host.ID}
+		overSSH = host.SSH
 		httpURL = tInfo.HTTPURL
 		wsURL = tInfo.WSURL
 	} else {
