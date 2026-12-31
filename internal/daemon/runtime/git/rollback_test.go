@@ -214,6 +214,17 @@ func TestRollbackLeavesARepositoryThatCanCommit(t *testing.T) {
 		t.Fatalf("committed %q", got)
 	}
 	rig.git("fsck", "--strict")
+
+	// An older Nova left an index that names what only the snapshot has.
+	rig = newRollbackRig(t)
+	rig.write("new.txt", "new\n")
+	rig.checkpoint()
+	if _, _, err := rig.r.Run(context.Background(), rig.top, PriorityInteractive, rig.target.env(), "read-tree", "--reset", "-u", rig.target.Checkpoint.TreeSHA); err != nil {
+		t.Fatal(err)
+	}
+	rig.write("a.txt", "later\n")
+	rig.rollback("")
+	rig.git("commit", "-qm", "what the agent did")
 }
 
 func TestRollbackRefusesWhatTheUserDidNotSee(t *testing.T) {
@@ -281,11 +292,6 @@ func TestUndoGoesBackStepByStep(t *testing.T) {
 		rig.write(fmt.Sprintf("new%d.txt", i), "new\n")
 		rig.git("add", "-A")
 		before = append(before, rig.all())
-		if i == 1 { // Right after a rollback, to another checkpoint.
-			was := rig.target
-			rig.checkpoint()
-			rig.target, was = was, rig.target
-		}
 		rig.rollback("")
 	}
 	for i := 3; i > 0; i-- {

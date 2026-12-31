@@ -81,7 +81,7 @@ type rollbackPlan struct {
 	paths     map[string]pathState   // all that git may write or delete
 	dirs      map[string]fs.FileMode // the folders above them that there are
 	staged    []string               // objects that only the index names
-	fetch     []string               // objects of the tree that aren't in the index
+	fetch     []string               // objects of the tree that no commit may have
 	assumed   []string               // files that git was told to take for unchanged
 	bytes     int64
 	tooBig    bool                 // to keep a copy
@@ -211,10 +211,10 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 	}
 	p.staged = slices.Sorted(maps.Keys(oids))
 	for name, want := range tree {
+		if want.mode != gitlinkMode && want != head[name] {
+			p.fetch = append(p.fetch, want.oid)
+		}
 		if entries := index[name]; len(entries) != 1 || entries[0] != want {
-			if want.mode != gitlinkMode {
-				p.fetch = append(p.fetch, want.oid)
-			}
 			if err := add(name); err != nil {
 				return nil, err
 			}
