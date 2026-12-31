@@ -15,10 +15,11 @@ type Suspicion struct {
 }
 
 var (
-	// The forms of common keys and logins.
+	// The password in an address, and in a curl command, up to the next command.
+	addressLogin = regexp.MustCompile(`://[^/\s:@]*:([^/\s@]+)@`)
+	curlLogin    = regexp.MustCompile(`\bcurl\b(?:[^\n;|&]|[;|&][^\s;|&]|\\\n)*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:([^\s"']+)`)
+	// The forms of common keys.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
-		`|://[^/\s:@]*:[^/\s@$<{][^/\s@]*@` +
-		`|\bcurl\b(?:[^\n]|\\\n)*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:[^\s"'$<{]` +
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
 		`|\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}` +
 		`|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bglpat-[A-Za-z0-9_-]{16,}` +
@@ -33,6 +34,8 @@ var (
 	// What stands before a hash that is no secret.
 	hashOf = regexp.MustCompile("(?i)(?:\\b(?:commit|revision|rev|sha)[ \\t:=]+[\"'`]?|/commit/|\\bsha256:)$")
 	hash   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// Instead of the password of a login: $NAME, <name>, {{name}} or %NAME%.
+	variable = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[\w.-]+>|\{\{[\w.-]+\}\}|%\w+%)$`)
 	// Instead of a secret: $NAME, <name>, {{name}}, [name], (name), %NAME%, a path
 	// or a flag.
 	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[\w.-]+>|<[A-Za-z_-]+|\{+[\w.-]+\}+|\{+[A-Za-z_.-]*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+){2,}/?|~?/[A-Za-z_.-]+/?|--?[A-Za-z][A-Za-z-]*)$`)
@@ -57,6 +60,13 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	}
 	if m := keyForms.FindStringIndex(text); m != nil {
 		note(m[0])
+	}
+	for _, login := range []*regexp.Regexp{addressLogin, curlLogin} {
+		for _, m := range login.FindAllStringSubmatchIndex(text, -1) {
+			if !variable.MatchString(strings.TrimRight(text[m[2]:m[3]], "`.,;:!?")) {
+				note(m[0])
+			}
+		}
 	}
 	for from := 0; ; {
 		m := named.FindStringSubmatchIndex(text[from:])
