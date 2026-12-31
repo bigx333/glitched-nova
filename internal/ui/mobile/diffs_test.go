@@ -3,9 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,38 +324,5 @@ func TestSheetsAboveTheKeyboard(t *testing.T) {
 		if !ok || b.Y < 20 || b.Y+firstLine > height-keyboard {
 			t.Errorf("%s is at %+v, the keyboard from %d", tc.field, b, height-keyboard)
 		}
-	}
-}
-
-// The commit sheet lists the files, all of them on, also where other changes show.
-func TestPhoneCommitTakesTheChosenFiles(t *testing.T) {
-	hub, _, sh, tt := diffsPhone(t)
-	hub.top = "/srv/work"
-	sh.openPage(diffsPage, "th-1")
-	advanceFrames(tt, 300*time.Millisecond)
-	press(t, tt, "Changes shown: Uncommitted")
-	press(t, tt, "Turn #1")
-	files := slices.Clone(hub.files)
-	press(t, tt, "Commit")
-	if p := hub.asked[len(hub.asked)-1]; p.Scope != protocol.DiffScopeUncommitted {
-		t.Fatalf("the files are of %+v", p)
-	}
-	wantTexts(t, tt, fmt.Sprintf("All %d files in this commit.", len(files)))
-	tt.Resize(320, 844)
-	advanceFrames(tt, 300*time.Millisecond)
-	saveShot(t, tt, "commit-phone")
-	for _, name := range []string{"All files", files[0].Path} {
-		if a, ok := tt.AccessByRole(ui.RoleSwitch, "Commit "+name); !ok || a.Bounds.X < 0 || a.Bounds.X+a.Bounds.W > 320 {
-			t.Errorf("the switch of %s is at %+v", name, a.Bounds)
-		}
-	}
-	press(t, tt, "Commit "+files[0].Path)
-	wantTexts(t, tt, fmt.Sprintf("%d of %d files in this commit.", len(files)-1, len(files)))
-	perHub(sh, newDiffsUI).of("th-1").CommitMsg.Set("some")
-	tt.Frame()
-	press(t, tt, "Submit commit")
-	p, ok := hub.done[len(hub.done)-1].(protocol.GitCommitParams)
-	if !ok || len(p.Paths) < len(files)-1 || slices.Contains(p.Paths, "/srv/work/"+files[0].Path) {
-		t.Errorf("the hub was asked for %+v", hub.done)
 	}
 }

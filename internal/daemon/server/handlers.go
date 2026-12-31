@@ -377,7 +377,6 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodGitTurns,
 		protocol.MethodGitCheckpoints,
 		protocol.MethodGitCommit,
-		protocol.MethodGitCommitFiles,
 		protocol.MethodGitPush,
 		protocol.MethodGitLog,
 		protocol.MethodGitRevert:

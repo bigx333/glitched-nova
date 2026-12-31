@@ -495,13 +495,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		return protocol.GitCheckpointsResult{Checkpoints: cps}, nil
 
-	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles:
+	case protocol.MethodGitCommit:
 		p, err := decodeParams[protocol.GitCommitParams](req.Params)
 		if err != nil {
 			return nil, err
-		}
-		if req.Method == protocol.MethodGitCommitFiles && len(p.Paths) == 0 {
-			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "no files to commit", false)
 		}
 		if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 			p.Sign = p.Sign || prefs.GitSign
@@ -509,11 +506,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
 			p.HostID = ""
-			method := protocol.MethodGitCommit
-			if len(p.Paths) > 0 {
-				method = protocol.MethodGitCommitFiles
-			}
-			raw, err := s.hosts.ProxyRPC(ctx, hostID, method, p)
+			raw, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
 			if err != nil {
 				return nil, err
 			}
@@ -529,7 +522,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		sha, err := s.git.CommitWith(git.Asked(ctx), dir, p.Message, git.CommitOptions{
-			Paths: p.Paths, Files: req.Method == protocol.MethodGitCommitFiles, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
+			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
 		})
 		if err != nil {
 			return nil, s.gitRefused(ctx, err)

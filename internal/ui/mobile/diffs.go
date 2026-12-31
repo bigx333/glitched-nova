@@ -298,10 +298,7 @@ func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID 
 						do()
 					})
 				}
-				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() {
-					ch.LoadCommitFiles(st, phoneRunCall(st), threadID)
-					d.sheets[diffsCommit].Set(true)
-				})
+				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() { d.sheets[diffsCommit].Set(true) })
 				button("push", "Push", ButtonSecondary, label == panes.GitPushing, func() { ch.Push(st, phoneRunCall(st), threadID) })
 				button("pr", "Open PR", ButtonSecondary, label == panes.GitCreatingPR, func() {
 					ch.SuggestPR(st, phoneRunCall(st), threadID)
@@ -374,7 +371,7 @@ func diffsSheetHead(title string, buttons func()) {
 func renderDiffsCommitSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
 	Sheet(s, open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
 		diffsSheetHead("Commit", func() {
-			off := asleep() || !ch.CanCommit()
+			off := asleep() || ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
 			button := func(key, title, access string, v ButtonVariant, push bool) {
 				Button("mobile-diffs-commit-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, AccessLabel: access, Disabled: off}).OnClick(func() {
 					mygo.Haptics.Light()
@@ -389,39 +386,9 @@ func renderDiffsCommitSheet(st *state.AppState, s *Shell, open *ui.Signal[bool],
 		ui.ScrollView().Key("mobile-diffs-commit-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			sheetInset().Style(style.Gap(12)).Children(func() {
 				textBox("mobile-diffs-commit-msg", ch.CommitMsg, "Commit message", "Commit message", 3, 8)
-				renderCommitFiles(ch)
+				Label(Meta, "All changes in the thread's folder are committed.", style.Color{})
 			})
 		})
-	})
-}
-
-// renderCommitFiles lists the files to choose from for a commit.
-func renderCommitFiles(ch *panes.Changes) {
-	ui.Show(func() bool { return len(ch.CommitFiles()) == 0 }, func() {
-		Label(Meta, "All changes in the thread's folder are committed.", style.Color{})
-	})
-	ui.Show(func() bool { return len(ch.CommitFiles()) > 0 }, func() {
-		row := func(key, title, subtitle, name string, on func() bool) {
-			sig := ui.NewSignal(ui.Untrack(on))
-			ui.Watch(on, func(now, _ bool) { sig.Set(now) })
-			ui.Watch(sig.Get, func(now, _ bool) { // A tap only sets the switch.
-				if now != ui.Untrack(on) {
-					ch.SetCommits(name, now)
-				}
-			})
-			GroupRow(key, GroupRowSpec{Title: title, Subtitle: subtitle, Wrap: true, Static: true, Trailing: func() {
-				umobile.Switch(sig, "Commit "+title).Disabled(ch.Busy)
-			}})
-		}
-		Group(func() {
-			row("mobile-diffs-commit-all", "All files", "", "", func() bool {
-				return !slices.ContainsFunc(ch.CommitFiles(), func(f protocol.DiffFile) bool { return !ch.Commits(f.Path) })
-			})
-			ui.For(ch.CommitFiles, func(f protocol.DiffFile) string { return f.Path + "\x00" + f.OldPath + "\x00" + f.Status }, func(f protocol.DiffFile) {
-				row("mobile-diffs-commit-file-"+f.Path, f.Path, panes.CommitFileNote(f), f.Path, func() bool { return ch.Commits(f.Path) })
-			})
-		})
-		LabelBind(Meta, func() string { return ch.CommitCount() + " in this commit." }, style.Palette.TextMuted)
 	})
 }
 
