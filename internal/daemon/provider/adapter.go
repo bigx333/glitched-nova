@@ -355,6 +355,9 @@ type CommandOutputChunkEvent struct {
 // RuntimeRequestEvent wraps an interactive approval, clarify, or env prompt.
 type RuntimeRequestEvent struct {
 	Request protocol.RuntimeRequest `json:"request"`
+	// Edits are what it wants to change in files. The engine makes the
+	// request's Files of them, once the secrets in them are hidden.
+	Edits []FileEdit `json:"-"`
 }
 
 // canceledRequestEvent tells that the agent took a request back.

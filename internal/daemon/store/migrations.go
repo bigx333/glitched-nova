@@ -1420,6 +1420,11 @@ var schemaMigrations = []Migration{
 			`INSERT INTO thread_reads (thread_id, marked_unread) SELECT id, 1 FROM threads WHERE unread_count > 0`,
 		},
 	},
+	{
+		Version:    40,
+		Name:       "runtime_request_files",
+		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

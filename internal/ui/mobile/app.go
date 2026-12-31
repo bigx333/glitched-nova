@@ -137,6 +137,7 @@ type Shell struct {
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
+	takeoverAllFiles  map[string]*ui.Signal[bool] // by request, of allFiles
 	ExpandedItems     map[string]bool
 	NotifPreviews     state.PlainPreviewCache
 	UserMarkdown      state.UserMarkdownCache

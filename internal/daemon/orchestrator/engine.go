@@ -4298,7 +4298,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions, out.Files = "", "", "", "", "", nil, nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
 	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
@@ -4338,6 +4338,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
+		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
@@ -4489,7 +4490,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.Compacted != nil {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
