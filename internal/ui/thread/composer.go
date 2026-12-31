@@ -2389,7 +2389,7 @@ func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts co
 		return
 	}
 	th, ok := st.KnownThread(opts.ThreadID)
-	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking || st.BoatHostStatus(th.HostID).DeferReads {
+	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking || st.MachineAsleep(th.HostID) {
 		return
 	}
 	if len(st.PendingRequestsFor(opts.ThreadID)) > 0 {
@@ -2921,7 +2921,7 @@ func (m *MentionSearch) Find(st *state.AppState, hostID, root, query string) {
 		return
 	}
 	// A machine that sleeps isn't woken for a list of files.
-	if st.IsCloudProviderHost(hostID) || st.BoatHostStatus(hostID).DeferReads {
+	if st.IsCloudProviderHost(hostID) || st.MachineAsleep(hostID) {
 		return
 	}
 	cacheKey := mentionCacheKey(st, hostID, root, query)
@@ -3247,7 +3247,7 @@ func branchCacheKey(hostID, root, threadID string) string {
 }
 
 func ensureBranchesLoaded(st *state.AppState, cs *composerState, hostID, root, threadID string) (protocol.GitBranchesResult, bool) {
-	if cs == nil || (st != nil && (st.IsCloudProviderHost(hostID) || st.BoatHostStatus(hostID).DeferReads)) {
+	if cs == nil || (st != nil && (st.IsCloudProviderHost(hostID) || st.MachineAsleep(hostID))) {
 		return protocol.GitBranchesResult{}, false
 	}
 	key := branchCacheKey(hostID, root, threadID)
@@ -3457,7 +3457,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 	}
 	ui.Watch(func() branchSyncKey {
 		s := snapFn()
-		return branchSyncKey{hostID: s.hostID, root: s.root, deferred: st.BoatHostStatus(s.hostID).DeferReads}
+		return branchSyncKey{hostID: s.hostID, root: s.root, deferred: st.MachineAsleep(s.hostID)}
 	}, func(cur, _ branchSyncKey) {
 		ensureBranchesLoaded(st, cs, cur.hostID, cur.root, threadID)
 	})
@@ -3505,7 +3505,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 							hostNameFn,
 							false,
 						)
-						renderBoatStatus(st, hid)
+						renderMachineStatus(st, hid)
 					})
 				})
 

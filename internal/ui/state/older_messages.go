@@ -40,7 +40,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	}
 	epoch, stream := s.HubEpoch(), s.ThreadStreamSeq(threadID)
 	copyOnly := func() bool {
-		return s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads
+		return s.Connection != ConnConnected || s.ThreadSandboxStatus(threadID).DeferReads
 	}
 	finish := func(page protocol.MessageListResult, err error) {
 		if err == nil && page.Cached && len(page.Messages) == 0 {
@@ -108,7 +108,7 @@ func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) p
 func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCursor, done func(bool)) {
 	hub, read := s.PinHub(), s.StartMessageRead(threadID)
 	p := s.stepWindow(threadID, cursor)
-	p.BeforeItems, p.CacheOnly = &cursor, s.ThreadBoatStatus(threadID).DeferReads
+	p.BeforeItems, p.CacheOnly = &cursor, s.ThreadSandboxStatus(threadID).DeferReads
 	var page protocol.MessageListResult
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		var err error

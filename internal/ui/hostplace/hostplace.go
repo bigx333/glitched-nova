@@ -71,7 +71,7 @@ func mark(st *state.AppState, thread func() (protocol.Thread, bool), withStatus 
 	type view struct {
 		place  state.HostPlace
 		marked bool
-		status state.BoatStatus
+		status state.MachineStatus
 	}
 	ui.DynamicOn(func() view {
 		st.Track(state.DomainData, state.DomainConnection)

@@ -369,7 +369,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 		var wg sync.WaitGroup
 		for i, h := range group {
 			wg.Go(func() {
-				cli, err := s.hosts.PeerClient(ctx, h.ID)
+				cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 				if err != nil || cli == nil {
 					return
 				}

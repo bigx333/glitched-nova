@@ -22,7 +22,7 @@ import (
 // the agent allowlist: they create threads and name Captains without checks,
 // which the hub did before.
 const (
-	methodCrewPeer    = "crew.peer"
+	methodCrewPeer    = hosts.MethodCrewPeer
 	methodCrewCollect = hosts.MethodCrewCollect
 )
 
