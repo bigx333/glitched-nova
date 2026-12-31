@@ -398,6 +398,26 @@ func TestFindStaysAtItsMatchAsArgumentsLoad(t *testing.T) {
 	}
 }
 
+// What loads above a match doesn't push it out of view.
+func TestFindShowsItsMatchAfterArgumentsLoad(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		b.msgs[5].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+			InputSummary: `{"second":"a needle"}`, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+	})
+	p.find("needle")
+	if p.says("1 of 1"); !p.shows("a needle") || p.tt.HasText("First") {
+		t.Fatalf("texts=%q", p.tt.Texts())
+	}
+	p.st.Dispatch(func() {
+		p.st.SetToolInput(state.ItemKey{ThreadID: "t", ItemID: "call"}, state.ToolInput{JSON: `{"first":"` + strings.Repeat("line\\n", 80) + `","second":"a needle"}`, Ended: true})
+	})
+	p.settle()
+	if !p.tt.HasText("First") || !p.shows("a needle") {
+		t.Errorf("the match doesn't show any more; texts=%q", p.tt.Texts())
+	}
+}
+
 // A search opens the readable call, and leaves it as the reader had it.
 func TestFindInACallThatShowsRaw(t *testing.T) {
 	p, _ := findChat(t, func(b *findBackend) {

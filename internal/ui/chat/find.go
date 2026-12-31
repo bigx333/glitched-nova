@@ -132,11 +132,10 @@ type Find struct {
 	at       *ui.Signal[findAt]
 	failed   *ui.Signal[string]
 	texts    map[findKey]findText
-	loads    map[findKey]bool // the arguments of calls, which load as they open
-	query    string           // that the current match is of
-	resolved bool             // it has gone to a match of query, or found none in all of the chat
-	current  string           // the text of the current match as it was gone to
-	revealed int              // the last step whose match a text has shown
+	query    string // that the current match is of
+	resolved bool   // it has gone to a match of query, or found none in all of the chat
+	input    string // the arguments of the current match's call as it was gone to
+	revealed int    // the last step whose match a text has shown
 	opened   []func()
 }
 
@@ -144,7 +143,7 @@ type Find struct {
 func NewFind(st *state.AppState, threadID string) *Find {
 	return &Find{
 		Thread: threadID, Open: ui.NewSignal(false), Query: ui.NewSignal(""),
-		st: st, at: ui.NewSignal(findAt{}), failed: ui.NewSignal(""), texts: map[findKey]findText{}, loads: map[findKey]bool{},
+		st: st, at: ui.NewSignal(findAt{}), failed: ui.NewSignal(""), texts: map[findKey]findText{},
 	}
 }
 
@@ -326,7 +325,7 @@ func (f *Find) show(m *findMatches, i int) {
 			f.opened = append(f.opened, undo)
 		}
 		f.query, f.resolved = m.query, true
-		f.current = f.texts[findKey{p.Of, p.In}].src
+		f.input = ToolInput(f.st, f.Thread, p.Of)
 		f.at.Set(findAt{findKey{p.Of, p.In}, i, f.at.Peek().rev + 1})
 		if f.Place != nil {
 			f.Place.Show(f.Row(p))
@@ -335,15 +334,15 @@ func (f *Find) show(m *findMatches, i int) {
 	}
 }
 
-// again shows the current match again if the rest of its text has loaded, for
-// which its element was made anew.
+// again shows the current match again if the arguments of its call have loaded
+// since: the call is drawn anew then, with more in it.
 func (f *Find) again(m *findMatches) {
 	at := f.at.Peek()
-	src := f.texts[at.findKey].src
-	if src == f.current || !f.loads[at.findKey] || m.index(at) < 0 {
+	input := ToolInput(f.st, f.Thread, at.of)
+	if input == f.input || at.in == FindTitle || m.index(at) < 0 {
 		return
 	}
-	f.current = src
+	f.input = input
 	at.rev++
 	f.at.Set(at)
 }
@@ -376,7 +375,7 @@ func (f *Find) end() {
 	f.Query.Set("")
 	f.query = ""
 	f.at.Set(findAt{rev: f.at.Peek().rev})
-	f.texts, f.loads = map[findKey]findText{}, map[findKey]bool{}
+	f.texts = map[findKey]findText{}
 }
 
 // Mark marks the matches in el, which shows a part, and scrolls to the current
@@ -505,10 +504,6 @@ func (f *Find) find(query string) *findMatches {
 			m.parts, m.count, m.total = append(m.parts, FindPart{of, in, e}), append(m.count, n), m.total+n
 		}
 	}
-	asked := func(e timeline.Entry, of, in, src string) {
-		f.loads[findKey{of, in}] = true
-		add(e, of, in, src, nil)
-	}
 	user := func(src string) string { return state.MarkdownText(state.UserMessageMarkdown(src)) }
 	for _, e := range f.Entries() {
 		var msg protocol.Message
@@ -549,19 +544,19 @@ func (f *Find) find(query string) *findMatches {
 				title := toolview.Of(it, "", f.Names).Title
 				add(e, it.ID, FindTitle, title, nil)
 				if !strings.Contains(title, view.Command) {
-					asked(e, it.ID, FindArgument, view.Command)
+					add(e, it.ID, FindArgument, view.Command, nil)
 				}
 				if view.Old != "" || view.New != "" {
 					parts := toolview.Diff(view.Old, view.New)
 					for i, part := range parts {
-						asked(e, it.ID, FindEdit(parts, i), part.Text)
+						add(e, it.ID, FindEdit(parts, i), part.Text, nil)
 					}
 				}
 				for i, todo := range view.Todos {
-					asked(e, it.ID, FindTodo(i), todo.Text)
+					add(e, it.ID, FindTodo(i), todo.Text, nil)
 				}
 				for i, field := range view.Fields {
-					asked(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value)
+					add(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value, nil)
 				}
 				for i, file := range it.TouchedPaths {
 					if f.Names.Path != nil {
