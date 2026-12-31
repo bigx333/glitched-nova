@@ -31,6 +31,11 @@ type WorkLoss struct {
 	Unchecked   string `json:"unchecked,omitempty"`   // why Nova couldn't look
 }
 
+// OnlyKept reports that all there is are commits that stay on their branch.
+func (l WorkLoss) OnlyKept() bool {
+	return l.CommitsKept && l.ChangedCount+l.IgnoredCount == 0 && !l.Submodules && l.Unchecked == ""
+}
+
 // Consequences says in plain sentences what deleting the folder does.
 func (l WorkLoss) Consequences() string {
 	var out []string
@@ -45,15 +50,17 @@ func (l WorkLoss) Consequences() string {
 	}
 	if l.CommitCount > 0 {
 		line := "Not pushed: " + someOf(l.Commits, l.CommitCount, "commit") + "."
+		it, stay, are, goes, them := "They", "stay", "are", "they go", "them"
+		if l.CommitCount == 1 {
+			it, stay, are, goes, them = "It", "stays", "is", "it goes", "it"
+		}
 		switch {
 		case l.CommitsKept:
-			line += " They stay in the project's repository on the branch " + l.Branch + "."
-		case l.Rift && l.ID == "":
-		out = append(out, l.riftBranch()+" Rift isn't installed on that machine. Nova needs it to delete the copy.")
-	case l.Rift:
-			line += " The project's repository doesn't have them."
+			line += " " + it + " " + stay + " in the project's repository on the branch " + l.Branch + "."
+		case l.Rift:
+			line += " The project's repository doesn't have " + them + "."
 		default:
-			line += " They are on no branch, so they go too."
+			line += " " + it + " " + are + " on no branch, so " + goes + " too."
 		}
 		out = append(out, line)
 	}
@@ -63,6 +70,8 @@ func (l WorkLoss) Consequences() string {
 	switch {
 	case l.Rift && l.Trash != "":
 		out = append(out, l.riftBranch()+" Rift moves it to "+l.Trash+", where it stays until \"rift gc\" is run.")
+	case l.Rift && l.ID == "":
+		out = append(out, l.riftBranch()+" Rift isn't installed on that machine. Nova needs it to delete the copy.")
 	case l.Rift:
 		out = append(out, l.riftBranch()+" Rift isn't installed on that machine, so Nova deletes the folder for good.")
 	}
@@ -102,7 +111,7 @@ type WorkLossNeedsConfirm struct {
 // NewWorkLossNeedsConfirm refuses a deletion until the caller names the losses
 // in loseWork.
 func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
-	e := NewRPCError(ErrCodeConflict, "This would delete work that may be nowhere else. "+strings.ReplaceAll(DescribeWorkLosses(losses), "\n", " ")+
+	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(losses), "\n", " ")+
 		" Confirm it in an up-to-date Nova app, or name each id in loseWork.", false)
 	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
 	return e

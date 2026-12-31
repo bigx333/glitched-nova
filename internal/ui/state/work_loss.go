@@ -20,7 +20,11 @@ func (s *AppState) ConfirmWorkLoss(what string, losses []protocol.WorkLoss, how 
 	if len(losses) > 1 {
 		title, lead = fmt.Sprintf("Also delete the work in %d folders?", len(losses)), "These folders go with "+what+"."
 	}
-	s.Confirm(title, lead+"\n\n"+protocol.DescribeWorkLosses(losses), "Delete Work Too", func() {
+	label := "Delete Work Too"
+	if !slices.ContainsFunc(losses, func(l protocol.WorkLoss) bool { return !l.OnlyKept() }) {
+		title, label = "Some commits aren't pushed", "Delete"
+	}
+	s.Confirm(title, lead+"\n\n"+protocol.DescribeWorkLosses(losses), label, func() {
 		how.LoseWork = slices.Clone(how.LoseWork)
 		for _, l := range losses {
 			how.LoseWork = append(how.LoseWork, l.ID)

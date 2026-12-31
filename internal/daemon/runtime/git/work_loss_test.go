@@ -83,11 +83,11 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			r.put("cache/b", "x")
 		}, want: "Ignored by Git: 2 entries (.env, cache/).", not: "Not pushed"},
 		"commits": {do: func(r *lossRig) { gitIn(r.T, r.wt, "commit", "-q", "--allow-empty", "-m", "Finish it") },
-			want: "Not pushed: 1 commit (“Finish it”). They stay in the project's repository on the branch nova/work."},
+			want: "Not pushed: 1 commit (“Finish it”). It stays in the project's repository on the branch nova/work."},
 		"commits on no branch": {do: func(r *lossRig) {
 			gitIn(r.T, r.wt, "checkout", "-q", "--detach")
 			gitIn(r.T, r.wt, "commit", "-q", "--allow-empty", "-m", "Try it")
-		}, want: "1 commit (“Try it”). They are on no branch, so they go too."},
+		}, want: "1 commit (“Try it”). It is on no branch, so it goes too."},
 		"a broken repository": {do: func(r *lossRig) { r.put(".git", "gitdir: /nowhere\n") }, want: "Nova couldn't check it"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestWorkLossOfARiftCopy(t *testing.T) {
 	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "Only here")
 	gitIn(t, copied, "checkout", "-q", "main")
 	l := r.look()
-	if l.CommitCount != 1 || l.CommitsKept || !strings.Contains(l.Consequences(), "“Only here”). The project's repository doesn't have them.") {
+	if l.CommitCount != 1 || l.CommitsKept || !strings.Contains(l.Consequences(), "“Only here”). The project's repository doesn't have it.") {
 		t.Fatalf("a commit on another branch of the copy: %+v\n%s", l, l.Consequences())
 	}
 }
