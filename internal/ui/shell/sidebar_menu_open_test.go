@@ -36,7 +36,7 @@ func openMenuCases() []openMenuCase {
 	}
 	const sub, item = "Move to Project", "Scratch (no project)"
 	return []openMenuCase{
-		{"captain row", "cap-1", root, grouping(state.GroupFlat), rightClick("Release Captain"), "Access: Ask for approval", "Approve for me"},
+		{"captain row", "cap-1", root, grouping(state.GroupFlat), rightClick("Release Captain"), "Access: Supervised", "Auto-accept edits"},
 		{"thread row", "th-1", root, grouping(state.GroupFlat), rightClick("Native shell foundation"), sub, item},
 		{"thread row by project", "th-1", root, grouping(state.GroupProjects), rightClick("Native shell foundation"), sub, item},
 		{"thread row by folder", "th-1", root, grouping(state.GroupFolders), rightClick("Native shell foundation"), sub, item},
@@ -52,8 +52,17 @@ func openMenuCases() []openMenuCase {
 			st.Sidebar.Mode = state.SidebarModeActivity
 			st.Sidebar.CollapsedGroups = map[string]bool{"activity-settled": false}
 		}, rightClick("Refactor diff parser"), sub, item},
-		{"chat header", "cap-1", func(st *state.AppState) { thread.ChatView(st, "cap-1") }, func(*state.AppState) {}, rightClick("Release Captain"), "Access: Ask for approval", "Approve for me"},
+		{"chat header", "cap-1", func(st *state.AppState) { thread.ChatView(st, "cap-1") }, func(*state.AppState) {}, rightClick("Release Captain"), "Access: Supervised", "Auto-accept edits"},
 	}
+}
+
+// isOpen says whether the menu shows. The composer names a Captain's access as
+// the menu of the header does.
+func (tc openMenuCase) isOpen(tt *ui.Tester) bool {
+	if tc.name == "chat header" {
+		return tt.HasText("Rename…")
+	}
+	return tt.HasText(tc.sub)
 }
 
 func openMenu(t *testing.T, tc openMenuCase) (*state.AppState, *ui.Tester) {
@@ -67,7 +76,7 @@ func openMenu(t *testing.T, tc openMenuCase) (*state.AppState, *ui.Tester) {
 	if err := tc.open(tt); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText(tc.sub) {
+	if !tc.isOpen(tt) {
 		t.Fatalf("no menu; texts=%q", tt.Texts())
 	}
 	return st, tt
@@ -103,7 +112,7 @@ func TestOpenThreadMenuSurvivesUpdates(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if tt.HasText(tc.sub) {
+			if tc.isOpen(tt) {
 				t.Fatal("the menu stayed open after a pick")
 			}
 		})
@@ -157,7 +166,7 @@ func TestThreadMenuClosesWithItsThread(t *testing.T) {
 				st.Touch(state.DomainThreads)
 				tt.Frame()
 				tt.Frame()
-				if tt.HasText(tc.sub) || tt.HasText(tc.item) {
+				if tc.isOpen(tt) || tt.HasText(tc.item) {
 					t.Fatalf("the menu of a thread that is %s is open; texts=%q", how, tt.Texts())
 				}
 			})

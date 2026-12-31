@@ -128,6 +128,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	if !one || !ch.Loaded.Peek() {
 		load()
 	}
+	ch.FollowUncommitted(st, phoneRunCall(st), threadID)
 	ui.Watch(asleep, func(now, was bool) {
 		if was && !now {
 			load() // It may have changed meanwhile, or not have loaded.
@@ -165,6 +166,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		})
 		renderDiffsBar(st, d, ch, threadID, asleep)
 	})
+	ui.OnCleanup(ch.ShowsErrors())
 	ui.OnCleanup(func() {
 		for _, open := range d.sheets {
 			open.Set(false)
@@ -317,7 +319,7 @@ func diffsChoices(ch *panes.Changes) []diffsChoice {
 	}
 	for i, t := range slices.Backward(ch.Turns) {
 		out = append(out, diffsChoice{
-			title: fmt.Sprintf("Turn #%d", t.TurnIndex), value: fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions),
+			title: panes.TurnName(i), value: fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions),
 			scope: protocol.DiffScopeTurn, turn: i,
 		})
 	}

@@ -1750,6 +1750,7 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
 		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
+		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},
 	}
 }
 
@@ -2244,6 +2245,22 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 					} else {
 						st.Preferences.BusyDelivery = ""
 					}
+					persistPrefs(st)
+				})
+		})
+
+		enterSig := prefIntSignal(st, func() int {
+			if st.Preferences.EnterNewLine {
+				return 1
+			}
+			return 0
+		})
+		settingRowItem("mod-enter-key", "Enter in the message field", "Shift+Enter does the other one.", "enter return shift send new line newline message keyboard", q, pal, func() {
+			setSegmented(enterSig, "Sends", "New line").
+				Key("set-enter-key").
+				Label("Enter in the message field").
+				OnChange(func() {
+					st.Preferences.EnterNewLine = enterSig.Peek() == 1
 					persistPrefs(st)
 				})
 		})

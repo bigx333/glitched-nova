@@ -170,6 +170,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
@@ -393,6 +394,7 @@ type activeSession struct {
 	toolSinceText       bool // A tool was called after the text so far.
 	streamingBlock      string
 	interleavedAt       time.Time
+	compaction          compactionNote
 	splitSteers         map[string]bool
 	notificationSteers  map[string]bool
 	pendingSteerID      string
@@ -595,6 +597,8 @@ func (e *Engine) syncKeepAwake() {
 // does, so a live session restarts when its routing goes stale.
 type AccountPoolRouter interface {
 	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
+	// WaitForAccounts returns once a session can start, or with why it can't.
+	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
 }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
@@ -653,6 +657,10 @@ func (e *Engine) SetExtraRedactions(values func() map[string]string) {
 	e.extraRedactions.Store(&values)
 }
 
+// SetOnTurnFiles sets what runs after a turn in a repository, whose files it may
+// have changed. fn must not wait.
+func (e *Engine) SetOnTurnFiles(fn func(dir string)) { e.onTurnFiles.Store(&fn) }
+
 // redactValues returns every secret to hide in what threadID says, by name.
 func (e *Engine) redactValues(threadID string) map[string]string {
 	var vals map[string]string
@@ -678,6 +686,16 @@ func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (
 		return nil, nil, ""
 	}
 	return r.SessionRouting(ctx, providerID, threadID)
+}
+
+func (e *Engine) waitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error {
+	e.poolRouterMu.RLock()
+	r := e.poolRouter
+	e.poolRouterMu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	return r.WaitForAccounts(ctx, adapter, threadID)
 }
 
 func applyPoolRouting(req *provider.SessionRequest, env map[string]string, args []string) {
@@ -2504,7 +2522,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	_ = e.store.UpdateThreadCacheExpires(ctx, thread.ID, nil)
 	ended()
 	unlock = e.threadLocks.Lock(p.ThreadID)
-	return e.noteCompaction(ctx, commandID, p, out.context)
+	return e.noteCompaction(ctx, commandID, p, out)
 }
 
 // askedCompactionTimeout is the most a compaction may take. Long
@@ -2513,22 +2531,19 @@ const askedCompactionTimeout = 10 * time.Minute
 
 // noteCompaction puts the note into the chat, with how full the context is
 // now, as the agent says.
-func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, usage *protocol.ContextUsage) error {
+func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, out compactOutcome) error {
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
 	}
 	now := e.nowFn()
 	msgID := uuid.NewString()
-	note := "Context compacted"
-	if strings.TrimSpace(p.Instructions) != "" {
-		note = "Context compacted: " + strings.TrimSpace(p.Instructions)
-	}
-	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: "compact", Text: note}})
+	note := protocol.CompactionText(out.before, out.after, false, p.Instructions)
+	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: protocol.PartCompact, Text: note}})
 
 	cu := thread.ContextUsage
-	if usage != nil {
-		cu = usage
+	if out.context != nil {
+		cu = out.context
 	}
 	if cu == nil {
 		cu = &protocol.ContextUsage{LimitTokens: 200000}
@@ -3441,12 +3456,14 @@ func (e *Engine) dispatchTurnToSession(
 				as.mu.Unlock()
 				return // tryResumeFallback was told first, and has the run.
 			}
+			compaction := as.takeCompactionLocked()
 			as.activeRunID = ""
 			as.activeMessageID = ""
 			as.activeTurnID = ""
 			as.resumeRetry = nil
 			as.resumeRetried = true
 			as.mu.Unlock()
+			e.dropCompactionNote(ctx, as.threadID, compaction)
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
@@ -3584,6 +3601,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 		return false
 	}
 	retry := *as.resumeRetry
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -3594,6 +3612,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	}
 	as.mu.Unlock()
 
+	e.dropCompactionNote(context.Background(), as.threadID, compaction)
 	next := e.nextAttempt(as, said)
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
@@ -3822,6 +3841,9 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
+	if err := e.waitForAccounts(ctx, adapter, thread.ID); err != nil {
+		return nil, err
+	}
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	hub := e.askHubSettings(ctx, adapter, modelID)
 	hubSignature := hub.Signature(adapter.DriverID())
@@ -4307,7 +4329,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions, out.Files = "", "", "", "", "", nil, nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
 	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
@@ -4347,6 +4369,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
+		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
@@ -4361,6 +4384,11 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		cp := *ev.TurnCompleted
 		cp.Error = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals))
 		ev.TurnCompleted = &cp
+	}
+	if ev.Compacted != nil {
+		cp := *ev.Compacted
+		cp.Error = provider.HideSecrets(secrets.RedactCut(cp.Error, vals))
+		ev.Compacted = &cp
 	}
 	if ev.PromptSuggestion != nil {
 		cp := *ev.PromptSuggestion
@@ -4493,7 +4521,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4557,6 +4585,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
+
+	case provider.EventCompacting:
+		e.noteTurnCompacts(ctx, as)
+
+	case provider.EventCompacted:
+		e.noteTurnCompacted(ctx, as, ev.Compacted)
 
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)
@@ -5202,6 +5236,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		openReqs = append(openReqs, rq)
 	}
 
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5337,6 +5372,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
 	stored()
+
+	e.dropCompactionNote(ctx, as.threadID, compaction)
 
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone
@@ -6268,6 +6305,9 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			}
 		}
 	}
+	if turned := e.onTurnFiles.Load(); turned != nil {
+		(*turned)(p.WorktreePath)
+	}
 
 	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
 		ThreadID:     p.ThreadID,
@@ -6335,7 +6375,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		CreatedAt:    e.nowFn(),
 	}
 	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
-	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
@@ -6352,7 +6391,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Branch:       thread.Branch,
 			HeadSHA:      createdCP.BaseSHA,
 			Cause:        "turn",
-			DiffStat:     &diffStat,
 			DirtyPaths:   changedPaths,
 		},
 	})

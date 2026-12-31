@@ -14,7 +14,7 @@ import (
 // The message box of a Captain's chat shows and changes its access, both in a chat
 // opened from a list and on the Chat tab.
 func TestPhoneCaptainAccess(t *testing.T) {
-	const autoEdit = "Approve for me, Edit files automatically; ask before shell commands"
+	const autoEdit = "Auto-accept edits, Edit files without asking; other actions may still ask"
 	for _, onTab := range []bool{false, true} {
 		hub, st, sh, tt := settingsPhone(t)
 		st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", PermissionMode: protocol.PermissionFullAccess, Status: protocol.ThreadStatusIdle})
@@ -36,11 +36,11 @@ func TestPhoneCaptainAccess(t *testing.T) {
 		}
 
 		hub.refuse = func(int) bool { return true }
-		tapByLabel(t, tt, "Access Approve for me")
+		tapByLabel(t, tt, "Access Auto-accept edits")
 		advanceFrames(tt, 600*time.Millisecond)
 		tapByLabel(t, tt, "Full access, Run commands and edit files without asking")
 		advanceFrames(tt, 600*time.Millisecond)
-		if _, ok := tt.Find("Access Approve for me"); !ok || has() != protocol.PermissionAutoEdit || hub.n != 2 {
+		if _, ok := tt.Find("Access Auto-accept edits"); !ok || has() != protocol.PermissionAutoEdit || hub.n != 2 {
 			t.Fatalf("on the Chat tab %v: after a refusal access = %s after %d calls", onTab, has(), hub.n)
 		}
 		if !slices.ContainsFunc(st.Toasts, func(n state.Toast) bool {
@@ -73,7 +73,7 @@ func TestPhoneShowsTheDefaultAccessOfAThread(t *testing.T) {
 	for mode, label := range map[protocol.PermissionMode]string{protocol.PermissionFullAccess: "Full access", protocol.PermissionPlan: "Plan"} {
 		st.Preferences.DefaultPermissions = mode
 		_, _, _, _, perm, _, _ := activeComposerConfig(st, sh, &protocol.Thread{ID: "t"})
-		if shown, _, _, _ := accessModeVisuals(theme.Palette{}, perm); perm != mode || shown != label {
+		if shown, _, _ := accessModeVisuals(theme.Palette{}, perm); perm != mode || shown != label {
 			t.Errorf("default %q: it shows %q, %q", mode, perm, shown)
 		}
 	}

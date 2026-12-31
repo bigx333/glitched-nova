@@ -176,7 +176,7 @@ func holdByLabel(t *testing.T, tt *ui.Tester, label string) {
 // The agent starts and stops while the user types: the text box, the chips,
 // Attach and the round button stay where they are.
 func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
-	const accessChip = "Access Ask for approval"
+	const accessChip = "Access Supervised"
 	_, st, sh, tt := busyPhone(t, true, "")
 	set := func(working bool, draft string) map[string]ui.Rect {
 		t.Helper()

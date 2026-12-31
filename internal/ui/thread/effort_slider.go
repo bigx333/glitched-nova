@@ -435,6 +435,8 @@ func renderPickerEffortGlow(btn ui.Element, effortFn func() effortInfo, hasSpeed
 func renderEffortSlider(
 	pFn func() theme.Palette,
 	keyPrefix string,
+	touch bool,
+	note TextLook,
 	esFn func() []effortInfo,
 	currentFn func() protocol.ReasoningEffort,
 	onSelect func(protocol.ReasoningEffort),
@@ -465,12 +467,32 @@ func renderEffortSlider(
 	box := ui.Column().Key(keyPrefix+"-effort-slider").
 		Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Padding(theme.Space12, theme.Space12, theme.Space12))
 
+	trackHit := float32(28)
+	labelInk := func() style.Color { return pFn().TextMuted }
+	if touch {
+		trackHit = touchTarget
+		box.Style(style.Gap(0), style.Padding(theme.Space2, theme.Space16, theme.Space12), style.NoShrink(true))
+	}
+	caption := func(text string) ui.Element {
+		look := TextLook(theme.Caption)
+		if touch {
+			look = note
+		}
+		return look.Apply(ui.Text(text)).Style(style.SingleLine(true))
+	}
+	strong := TextLook(theme.SmallStrong)
+	if touch {
+		strong = note
+	}
 	box.Children(func() {
 		// Header row: "Effort" + animated colored level label on the left,
 		// Spacer + conditional Fast/Superfast speed buttons on the right.
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-			theme.Caption.Apply(ui.Text("Effort")).
-				Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+		header := ui.Row().Style(style.Width(style.Fill), style.Align(style.Center))
+		if touch {
+			header.Style(style.MinHeight(touchTarget), style.Wrap(true)) // large text takes two lines
+		}
+		header.Children(func() {
+			caption("Effort").Style(style.TextColor(labelInk))
 			ui.DynamicOn(func() string {
 				es := esFn()
 				if len(es) == 0 {
@@ -487,7 +509,7 @@ func renderEffortSlider(
 					return
 				}
 				active := es[effortLevelIndex(es, ui.Untrack(currentFn))]
-				lvlTxt := theme.SmallStrong.Apply(ui.Text(active.label).Key(keyPrefix+"-effort-lvl-"+string(active.id))).
+				lvlTxt := strong.Apply(ui.Text(active.label).Key(keyPrefix+"-effort-lvl-"+string(active.id))).
 					Style(
 						style.TextColor(func() style.Color { return pFn().Tint(active.color).Ink }),
 						style.Margin(0, 0, 0, theme.Space8),
@@ -516,7 +538,14 @@ func renderEffortSlider(
 			return float64(max(len(esFn())-1, 1))
 		}
 		sb := ui.SliderBase(v, 0, hiFn, ui.SliderOptions{Step: 1}).Key(keyPrefix+"-effort-track").
-			Style(style.Width(style.Fill), style.Height(28), style.Cursor(style.CursorPointer)).Label("Effort")
+			Style(style.Width(style.Fill), style.Height(trackHit), style.Cursor(style.CursorPointer)).Label("Effort").
+			Description(func() string {
+				es := esFn()
+				if len(es) == 0 {
+					return ""
+				}
+				return es[effortLevelIndex(es, currentFn())].label
+			})
 
 		setLevel := func(l int) {
 			es := esFn()
@@ -654,10 +683,9 @@ func renderEffortSlider(
 
 		// Footer labels: "Faster" left-aligned, "Smarter" right-aligned.
 		ui.Row().Style(style.Width(style.Fill)).Children(func() {
-			theme.Caption.Apply(ui.Text("Faster")).
-				Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.Grow(1), style.SingleLine(true))
-			theme.Caption.Apply(ui.Text("Smarter")).
-				Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true))
+			faint := style.TextColor(func() style.Color { return pFn().TextFaint })
+			caption("Faster").Style(faint, style.Grow(1))
+			caption("Smarter").Style(faint)
 		})
 	})
 }

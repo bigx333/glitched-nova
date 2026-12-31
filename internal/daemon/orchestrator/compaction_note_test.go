@@ -1,0 +1,154 @@
+package orchestrator
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+// A compaction that the agent begins by itself says so in the chat, right where
+// it happened, and leaves one line there.
+func TestAgentsOwnCompactionLeavesALineWhereItHappened(t *testing.T) {
+	ctx := context.Background()
+	started := provider.AgentEvent{Kind: provider.EventCompacting}
+	ended := func(how provider.CompactedEvent) provider.AgentEvent {
+		return provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &how}
+	}
+	for name, tc := range map[string]struct {
+		events []provider.AgentEvent
+		stop   bool
+		want   string // the line; none if blank
+	}{
+		"with its size":        {[]provider.AgentEvent{started, ended(provider.CompactedEvent{Before: 367_000, After: 21_400})}, false, "Context compacted · 367K → 21.4K tokens"},
+		"only told at its end": {[]provider.AgentEvent{ended(provider.CompactedEvent{})}, false, "Context compacted"},
+		"told twice to begin":  {[]provider.AgentEvent{started, started, ended(provider.CompactedEvent{Before: 90_000})}, false, "Context compacted at 90K tokens"},
+		"failed":               {[]provider.AgentEvent{started, ended(provider.CompactedEvent{Error: "too short"})}, false, "Couldn't compact the context\n\ntoo short"},
+		"never ended":          {[]provider.AgentEvent{started}, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng, st, mock := newMockEngine(t, provider.MockTurnScript{WaitUntilStopped: true})
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()) == 1 && len(mock.Sessions()[0].SentTurns()) == 1 }, "the turn didn't start")
+			sess := mock.Sessions()[0]
+			say := func(text string) {
+				sess.Emit(provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Delta: text}})
+				waitUntil(t, 5*time.Second, func() bool { _, got := activeSessionState(eng, th.ID); return got == text }, "the text didn't arrive")
+			}
+			list := func() (texts, notes []string) {
+				got, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range got.Messages {
+					if m.Status == "aborted" && protocol.IsCompactionNote(m) {
+						continue // No app shows it.
+					}
+					texts = append(texts, m.Text)
+					if protocol.IsCompactionNote(m) {
+						notes = append(notes, m.Status)
+					}
+				}
+				return texts, notes
+			}
+			say("Before.")
+			for i, ev := range tc.events {
+				sess.Emit(ev)
+				if ev.Kind == provider.EventCompacting && i == 0 {
+					waitUntil(t, 5*time.Second, func() bool { _, notes := list(); return len(notes) == 1 && notes[0] == "streaming" }, "the chat doesn't say that it compacts")
+				}
+			}
+			if !tc.stop {
+				waitUntil(t, 5*time.Second, func() bool { _, notes := list(); return len(notes) == 1 && notes[0] == "complete" }, "the chat doesn't say that it has")
+				say("After.")
+			}
+			if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return !eng.hasActiveRun(th.ID) }, "the turn doesn't end")
+			want := []string{"go", "Before."}
+			if tc.want != "" {
+				want = append(want, tc.want, "After.")
+			}
+			var texts []string
+			waitUntil(t, 5*time.Second, func() bool { texts, _ = list(); return len(texts) == len(want) }, "other messages than wanted")
+			for i := range want {
+				if texts[i] != want[i] {
+					t.Fatalf("the chat is %q, want %q", texts, want)
+				}
+			}
+		})
+	}
+}
+
+// Claude Code may answer a message that came late in a turn of its own, and compact
+// before its first word there.
+func TestCompactionBeforeTheFirstWordOfAFollowUp(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	eng.followUpWindow = time.Minute
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting, Timestamp: time.Now().Add(-time.Hour)})
+	// The agent said so before the engine got to it.
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacted, Timestamp: time.Now().Add(-time.Hour), Compacted: &provider.CompactedEvent{Before: 90_000, After: 9_000}})
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Late reply."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	got, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(got.Messages)
+	if n < 2 || got.Messages[n-2].Text != "Context compacted · 90K → 9K tokens" || got.Messages[n-2].RunID != runID || got.Messages[n-1].Text != "Late reply." {
+		t.Fatalf("the chat lacks the line above the reply:%s", describeMessages(got.Messages))
+	}
+}
+
+// A session that ends while it compacts leaves no "Compacting…" to the one that
+// runs the turn again.
+func TestTurnRunAgainDoesNotCompactStill(t *testing.T) {
+	ctx, eng, as, th, _ := startUnackedSteerThread(t)
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting})
+	count := func() (n int) {
+		got, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range got.Messages {
+			if m.Status == "streaming" && protocol.IsCompactionNote(m) {
+				n++
+			}
+		}
+		return n
+	}
+	if count() != 1 {
+		t.Fatal("the chat doesn't say that it compacts")
+	}
+	as.mu.Lock()
+	as.assistantText.Reset()
+	as.openItems, as.itemOrdinal = nil, 0
+	as.resumedFrom, as.resumeConfirmed = "earlier", false
+	as.resumeRetry = &resumeRetryState{}
+	as.mu.Unlock()
+	if !eng.tryResumeFallback(as, nil, "gone") {
+		t.Fatal("the turn isn't run again")
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("%d notes still say so", n)
+	}
+}
+
+func TestSecretsStayOutOfWhyACompactionFailed(t *testing.T) {
+	why := "refused someone@example.com:hunter2-hunter2 and other@example.com"
+	ev := redactAgentEvent(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Error: why}}, map[string]string{"LOGIN": "someone@example.com:hunter2-hunter2"})
+	if got := ev.Compacted.Error; strings.Contains(got, "hunter2") || strings.Contains(got, "@") || !strings.HasPrefix(got, "refused ") {
+		t.Errorf("it says %q", got)
+	}
+}

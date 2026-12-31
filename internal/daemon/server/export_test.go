@@ -46,6 +46,53 @@ func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx
 // FindOldNovadsForTest runs one round of looking for setups that failed.
 func (s *Server) FindOldNovadsForTest(ctx context.Context) { s.findOldNovads(ctx, time.Now()) }
 
+// RestartDeadNovadsForTest runs one round of looking for machines without novad.
+func (s *Server) RestartDeadNovadsForTest(ctx context.Context, clock func() time.Time) {
+	s.restartDeadNovads(ctx, clock)
+}
+
+// AtStepForTest has f run when a message has got its machine "repaired",
+// "prepared" or "connected".
+func (s *Server) AtStepForTest(f func(step string)) { s.atStepForTest = f }
+
+// HoldRepairForTest keeps the hub from starting any dead novad until release.
+func (s *Server) HoldRepairForTest() (release func()) {
+	s.novadRepair <- struct{}{}
+	return func() { <-s.novadRepair }
+}
+
+// PrepareMessageHostForTest gets a machine ready for a message.
+func (s *Server) PrepareMessageHostForTest(ctx context.Context, hostID string) error {
+	_, err := s.prepareMessageHost(ctx, hostID)
+	return err
+}
+
+// DeliverOnceForTest is one attempt to deliver a message that waits.
+func (s *Server) DeliverOnceForTest(ctx context.Context, hostID string, p protocol.MessageSendParams) error {
+	awake, err := s.wakeForWaiting(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	return s.sendWaiting(awake, &store.WaitingMessage{HostID: hostID, Params: p})
+}
+
+// TryLockDeleteForTest takes what a delete of the sandbox holds, if it is free.
+func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool) {
+	return s.sandboxDeleteLocks.TryLock(sandboxID)
+}
+
+// WaitForAccountsForTest is what a run does before its session starts.
+func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
+	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")
+}
+
+// SetHubAccountsWaitForTest changes how long a sandbox's first run waits.
+func SetHubAccountsWaitForTest(d time.Duration) func() {
+	orig := hubAccountsWait
+	hubAccountsWait = d
+	return func() { hubAccountsWait = orig }
+}
+
 // NoteSetupFailedForTest is what the hub does after a setup that failed.
 func (s *Server) NoteSetupFailedForTest(ctx context.Context, hostID string) {
 	s.noteSetupFailed(ctx, hostID)

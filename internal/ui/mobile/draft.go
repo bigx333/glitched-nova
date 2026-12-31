@@ -16,23 +16,11 @@ import (
 func (s *Shell) syncDraft(st *state.AppState) {
 	hub, _, _ := strings.Cut(s.DraftChat, " ")
 	hub = cmp.Or(st.ActiveHub.ID, hub) // It is empty until the hubs are loaded.
-	now := func(chat string) string {
-		of, id, ok := strings.Cut(chat, " ")
-		if ok && cmp.Or(of, hub) == hub {
-			// A chat that was launching goes on as its thread.
-			return hub + " " + cmp.Or(st.LaunchedThread(id), id)
-		}
-		return chat
-	}
-	for chat, text := range s.Drafts {
-		if to := now(chat); to != chat {
-			delete(s.Drafts, chat)
-			s.Drafts[to] = joinDrafts(s.Drafts[to], text)
-		}
-	}
+	now := func(chat string) string { return st.DraftKeyNow(chat, hub) }
+	state.MoveDrafts(st, s.Drafts, hub, state.JoinDrafts)
 	shows := now(s.DraftChat)
 	if s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat {
-		shows = now(hub + " " + s.currentChatThreadID(st))
+		shows = now(state.DraftKey(hub, s.currentChatThreadID(st)))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
 	files, same := slices.Clone(s.files().Peek()), shows == s.DraftChat && s.Drafts[shows] == ""
@@ -52,19 +40,10 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		}
 		s.DraftText = ""
 	}
-	s.DraftText = joinDrafts(s.DraftText, s.Drafts[shows])
+	s.DraftText = state.JoinDrafts(s.DraftText, s.Drafts[shows])
 	delete(s.Drafts, shows)
 	s.DraftChat = shows
 	s.files().Set(files)
-}
-
-// joinDrafts keeps both texts, as when a thread had a draft before Nova knew
-// that it came from a launch that had one too.
-func joinDrafts(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
-	}
-	return a + "\n\n" + b
 }
 
 // shownFiles are the files of the draft in the composer.

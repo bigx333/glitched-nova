@@ -210,6 +210,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 	cs := newComposerStateFor(st, threadID)
+	cs.takeDraft(st, threadID)
+	cs.keepDraft(c, st)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
@@ -407,7 +409,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, timelineEnd, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
@@ -517,8 +519,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
 						toEnd()
 					}
+					view, docked := root.Size(), dock.Size()
+					// The header stays, and two lines of the conversation.
+					const above = theme.HeaderHeight + theme.Space16 + timelineEnd + 2*composerLineHeight
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
+						Room:      func() float32 { return view.Get().Height - docked.Get().Height - above },
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
@@ -910,13 +916,14 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			if id, ok := st.ParsePullLink(threadID, dest); ok {
+			if st.FollowPullLink(c.Now(), threadID, dest, func() bool { return st.ThreadOnScreen(threadID) }, func(id string) {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
 					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
 					ResourceID: id,
 					Closable:   true,
 				})
+			}, func(url string) { c.OpenURL(url) }) {
 				return
 			}
 			if state.IsWebLink(dest) {
@@ -2169,6 +2176,9 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
+// timelineEnd is the space under the last message.
+const timelineEnd float32 = 48
+
 func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
@@ -2231,7 +2241,11 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
 							theme.Spinner(12, p.AccentInk)
 						} else {
-							icon, col := toolKindMeta(item.Kind, item.Phase, p)
+							phase := item.Phase
+							if timeline.Denied(item) {
+								phase = "" // Nothing failed.
+							}
+							icon, col := toolKindMeta(item.Kind, phase, p)
 							theme.Icon(icon, theme.IconControl, col)
 						}
 					})
@@ -2670,12 +2684,20 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 	}
 	isOpen := func() bool { return openSig != nil && openSig.Get() }
 
-	// A quiet centered divider that discloses the summary.
+	// A quiet centered divider that discloses the summary, if there is any.
 	ui.Column().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12)).Children(func() {
 				ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+				if detail == "" {
+					ui.Row().Style(mygostyle.Height(theme.SizeCompact.Height()), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
+						ui.Dynamic(func() { theme.Icon("arrow.down.right.and.arrow.up.left", 11, pFn().TextMuted) })
+						theme.Small.Apply(ui.Text(title)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true))
+					})
+					ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+					return
+				}
 				hovered := ui.NewSignal(false)
 				fgFn := func() mygostyle.Color {
 					p := pFn()
@@ -2797,19 +2819,12 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
 	for _, a := range attachments {
+		att := a.file()
+		att.ThreadID, att.CreatedAt = threadID, now
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.SHA256, a.Thumb)
 		cacheSentCard(a.ID, a.SHA256, a.Card)
-		atts = append(atts, protocol.Attachment{
-			ID:        a.ID,
-			ThreadID:  threadID,
-			Filename:  a.Filename,
-			LocalPath: a.Path,
-			MimeType:  a.MimeType,
-			Size:      a.Size,
-			SHA256:    a.SHA256,
-			CreatedAt: now,
-		})
+		atts = append(atts, att)
 	}
 
 	return attIDs, atts

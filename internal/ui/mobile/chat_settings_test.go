@@ -11,7 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // pickyHub answers one thread.update after another: refuse says which it
@@ -46,8 +46,8 @@ type phoneSetting struct {
 	picks       [2]string
 }
 
-// phoneSettings taps the choices in their sheets, except for projects, whose
-// sheet closes over the thread it was opened for.
+// phoneSettings taps the choices in their sheets, except for the effort and
+// for projects, whose sheet closes over the thread it was opened for.
 func phoneSettings() []phoneSetting {
 	tapIn := func(open func(*Shell), labels [2]string) func(*testing.T, *state.AppState, *Shell, *ui.Tester, bool) {
 		return func(t *testing.T, _ *state.AppState, sh *Shell, tt *ui.Tester, second bool) {
@@ -65,22 +65,33 @@ func phoneSettings() []phoneSetting {
 	models := func(sh *Shell) { sh.ModelSheetOpen = true; sh.modelSheetSig.Set(true) }
 	access := func(sh *Shell) { sh.AccessSheetOpen = true; sh.accessSheetSig.Set(true) }
 	return []phoneSetting{
-		{"model", "The model was not changed", tapIn(models, [2]string{"Model B, " + theme.LabName("claude"), "Model C, " + theme.LabName("claude")}),
+		{"model", "The model was not changed", tapIn(models, [2]string{"Model B", "Model C"}),
 			func(th protocol.Thread) string { return fmt.Sprint(th.ProviderID, "/", th.ModelID, "/", th.Speed) },
 			func(sh *Shell) string {
 				return fmt.Sprint(sh.DraftProviderID, "/", sh.DraftModelID, "/", sh.DraftSpeed)
 			},
 			"claude/a/fast", [2]string{"claude/b/", "claude/c/"}},
-		{"effort", "The effort was not changed", tapIn(models, [2]string{"High", "Max"}),
+		{"effort", "The effort was not changed",
+			// The hub answers inside a pick here, and a slider takes no second
+			// one until its press is done. TestPhoneEffortSliderTheHubRefuses
+			// uses the slider.
+			func(_ *testing.T, st *state.AppState, sh *Shell, _ *ui.Tester, second bool) {
+				level := protocol.EffortHigh
+				if second {
+					level = protocol.EffortMax
+				}
+				th, _ := chatThread(st, sh.currentChatThreadID(st))
+				changeThreadSettings(st, sh, th, protocol.ThreadUpdateParams{Effort: &level})
+			},
 			func(th protocol.Thread) string { return string(th.Effort) },
 			func(sh *Shell) string { return string(sh.DraftEffort) },
 			"low", [2]string{"high", "max"}},
-		{"speed", "The speed was not changed", tapIn(models, [2]string{"Standard", "Superfast"}),
+		{"speed", "The speed was not changed", tapIn(models, [2]string{"Fast", "Superfast"}),
 			func(th protocol.Thread) string { return string(th.Speed) },
 			func(sh *Shell) string { return string(sh.DraftSpeed) },
 			"fast", [2]string{"", string(protocol.ModelSpeedUltrafast)}},
 		{"access", "The access was not changed", tapIn(access, [2]string{
-			"Approve for me, Edit files automatically; ask before shell commands",
+			"Auto-accept edits, Edit files without asking; other actions may still ask",
 			"Full access, Run commands and edit files without asking"}),
 			func(th protocol.Thread) string { return string(th.PermissionMode) },
 			func(sh *Shell) string { return string(sh.DraftPermission) },
@@ -105,9 +116,9 @@ func settingsPhone(t *testing.T) (*pickyHub, *state.AppState, *Shell, *ui.Tester
 	hub := &pickyHub{mockMobileBackend: be, refuse: func(int) bool { return false }}
 	st.Backend = hub
 	st.Models = []protocol.ModelInfo{
-		{ID: "a", ProviderID: "claude", Enabled: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
-		{ID: "b", ProviderID: "claude", Enabled: true, Name: "Model B"},
-		{ID: "c", ProviderID: "claude", Enabled: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
+		{ID: "a", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+		{ID: "b", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model B"},
+		{ID: "c", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
 	}
 	th := &st.Threads[0]
 	th.ProviderID, th.ModelID, th.Speed, th.Effort = "claude", "a", protocol.ModelSpeedFast, protocol.EffortLow
@@ -165,6 +176,27 @@ func TestPhoneSettingsTheHubRefuses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The slider goes back to the thread's effort, and takes another pick.
+func TestPhoneEffortSliderTheHubRefuses(t *testing.T) {
+	hub, st, sh, tt := settingsPhone(t)
+	hub.refuse = func(n int) bool { return n == 0 }
+	sh.ModelSheetOpen = true
+	sh.modelSheetSig.Set(true)
+	advanceFrames(tt, 600*time.Millisecond)
+	slider, _ := tt.AccessByRole(ui.RoleSlider, "Effort")
+	was, levels := slider.Description, len(thread.EffortChoices(st, "", "claude", "a"))
+	pickEffort(t, tt, 2, levels)
+	advanceFrames(tt, 600*time.Millisecond)
+	if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); hub.n != 1 || a.Description != was || st.Threads[0].Effort != protocol.EffortLow || !hasToast(st, "The effort was not changed") {
+		t.Fatalf("%d sent, slider at %q, was %q, thread %q, toasts %+v", hub.n, a.Description, was, st.Threads[0].Effort, st.Toasts)
+	}
+	pickEffort(t, tt, levels-1, levels)
+	advanceFrames(tt, 600*time.Millisecond)
+	if a, _ := tt.AccessByRole(ui.RoleSlider, "Effort"); st.Threads[0].Effort != protocol.EffortMax || a.Description != thread.EffortLabel(protocol.EffortMax) {
+		t.Fatalf("then: slider at %q, thread %q", a.Description, st.Threads[0].Effort)
 	}
 }
 
@@ -328,8 +360,8 @@ func TestPhonePickerSaysThatAntigravityIsNotSignedIn(t *testing.T) {
 	if tt.HasText(note) {
 		t.Error("the note is there before Antigravity is chosen")
 	}
-	sh.ModelProviderFilter = "antigravity"
-	sh.touch()
+	sh.modelFamily.Set("antigravity")
+	tt.Frame()
 	tt.Frame()
 	if !tt.HasText(note) || !tt.HasText("The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.") {
 		t.Errorf("no note; texts = %q", tt.Texts())

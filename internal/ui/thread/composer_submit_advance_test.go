@@ -49,7 +49,7 @@ func advanceApp(t *testing.T, start string, threads ...protocol.Thread) (*state.
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "vision", Name: "Vision", Available: true, Authenticated: true, DefaultModel: "m-vision",
 		Capabilities: protocol.ProviderCapabilities{Images: true},
-		Models:       []protocol.ModelInfo{{ID: "m-vision", ProviderID: "vision", Name: "M vision", Enabled: true}},
+		Models:       []protocol.ModelInfo{{ID: "m-vision", ProviderID: "vision", Name: "M vision", Enabled: true, SupportsEffort: true}},
 	}})
 	for _, th := range threads {
 		st.UpsertThread(th)
@@ -391,6 +391,21 @@ func TestReboundSubmitAndNextLeavesPermissionAllowOnCmdEnter(t *testing.T) {
 			t.Fatalf("Cmd+Enter sent %q instead of allowing", got)
 		}
 		assertOn(t, st, "cur")
+	})
+	t.Run("Allow on the key of the other delivery", func(t *testing.T) {
+		st, b, tt := setup(t)
+		reqs := st.ActiveRequests["cur"]
+		st.ActiveRequests["cur"] = nil
+		st.Touch(state.DomainData, state.DomainThreads)
+		tt.Frame()
+		st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: state.ActionRequestAllow, Keys: "Cmd+Shift+Enter"}}
+		st.ActiveRequests["cur"] = reqs // Its card takes the key as it shows.
+		st.Touch(state.DomainData, state.DomainThreads)
+		tt.Frame()
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+		if got := sentUserTexts(st, "cur"); len(b.resolved) != 1 || len(got) != 0 {
+			t.Fatalf("resolved %+v, sent %q", b.resolved, got)
+		}
 	})
 	t.Run("rebound key sends and moves", func(t *testing.T) {
 		st, b, tt := setup(t)
