@@ -62,9 +62,11 @@ func (s *Server) dialPort(ctx context.Context, hostID string, port int) (net.Con
 	if !s.isRemoteHost(hostID) {
 		return portcarry.DialLocal(ctx, port)
 	}
-	if err := s.enterSandbox(ctx, hostID, "ports.carry"); err != nil {
+	leave, err := s.enterSandbox(ctx, hostID, "ports.carry")
+	if err != nil {
 		return nil, err
 	}
+	defer leave()
 	peer, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
 		return nil, err

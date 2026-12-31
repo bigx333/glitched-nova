@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -36,6 +35,7 @@ type waitingRun struct {
 	managedSubagent bool
 	since           time.Time
 	timer           *time.Timer
+	ending          bool // Taken to store its end, under as.mu.
 	timed           int    // How often timer was set. An older one says nothing.
 	dequeued        func() // Set if someone waits until the queue has been looked at.
 }
@@ -90,6 +90,7 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 	}
 	dequeued := w.dequeued
 	w.dequeued = nil // It is ours, whoever ends the wait from now on.
+	w.ending = false
 	as.waiting = w
 	e.timeWaitLocked(as, w)
 	as.mu.Unlock()
@@ -124,7 +125,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 			as.mu.Unlock()
 			return
 		}
-		as.waiting = nil
+		takeWaitLocked(as)
 		as.mu.Unlock()
 		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
 	})
@@ -138,8 +139,11 @@ func takeWaitLocked(as *activeSession) *waitingRun {
 	}
 	w := as.waiting
 	as.waiting = nil
-	if w != nil && w.timer != nil {
-		w.timer.Stop()
+	if w != nil {
+		w.ending = true
+		if w.timer != nil {
+			w.timer.Stop()
+		}
 	}
 	return w
 }
@@ -159,6 +163,7 @@ func (e *Engine) followWaitLocked(as *activeSession, fu *followUpTurn) {
 // doesn't come, leaves w to wait for the work.
 func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) {
 	fu.wait = w
+	w.ending = false
 	fu.finish = func(outcome, errMsg string, drain bool) { // It ended without output.
 		as.mu.Lock()
 		more := as.stoppedAt.After(w.since) || time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
@@ -239,24 +244,63 @@ func (e *Engine) stopBackground(ctx context.Context, threadID, stopID string) er
 	return err
 }
 
-// stopWait ends the held run of a thread that is stopped. What still runs
-// then holds no later run either.
-func (e *Engine) stopWait(as *activeSession) {
+// A wait accepts new input until someone takes it to end the run. The
+// first write can block before untilStored knows that it needs to retry.
+func (as *activeSession) endingWaitLocked() bool {
+	return as.held != nil && as.held.ending
+}
+
+func (e *Engine) endingWait(threadID string) bool {
+	as := e.session(threadID)
 	if as == nil {
-		return
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.endingWaitLocked()
+}
+
+// stopWait takes the wait or follow-up before Stop reaches the provider.
+// The caller runs the returned function after releasing the thread lock.
+func (e *Engine) stopWait(as *activeSession) func(context.Context) {
+	if as == nil {
+		return nil
 	}
 	as.mu.Lock()
 	as.stoppedAt = time.Now()
 	as.stoppedRunID = as.activeRunID
 	w, held := takeWaitLocked(as), as.held
+	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
-	if w != nil {
-		e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
-		return
+	if w == nil && (fu == nil || fu.finish == nil) {
+		if held == nil {
+			return nil
+		}
+		return func(context.Context) { as.awaitRelease(held) }
 	}
-	// Another goroutine may be about to hold the run or to end its wait. It sees
-	// stoppedAt and needs no thread lock before the run's end is stored.
-	as.awaitRelease(held)
+
+	// Give a healthy store time to finish before Stop returns. A blocked
+	// first write and any retries continue independently of the request.
+	e.unstoredEnds.Store(as.threadID, nil)
+	return func(ctx context.Context) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer e.unstoredEnds.Delete(as.threadID)
+			if w != nil {
+				e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
+			} else if fu.started {
+				fu.finish("interrupted", "", false)
+			} else {
+				fu.finish("settled", "", false)
+			}
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		case <-time.After(storeRetry):
+		}
+	}
 }
 
 // awaitRelease waits until the store no longer has w, if any, as waiting. The
@@ -297,11 +341,14 @@ func (as *activeSession) release(w *waitingRun) {
 // has the thread by now, that one reports for both. It is told so before the
 // look at the thread: should they meet, the Captain gets two reports, not none.
 func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, drain bool) {
-	if e.closed.Load() { // The next start aborts the run.
+	giveUp := func() {
 		as.release(w)
 		if w.dequeued != nil {
 			w.dequeued()
 		}
+	}
+	if e.closed.Load() { // The next start aborts the run.
+		giveUp()
 		return
 	}
 	ctx, now := context.Background(), e.nowFn()
@@ -316,26 +363,19 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if status == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, w.runID, errMsg)
 	}
-	_ = e.updateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
+	update := store.RunUpdate{ID: w.runID, Status: status, Error: errMsg, CompletedAt: &now}
 	if len(pending) > 0 {
-		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)
+		update.ThreadStatus, update.NeedsAttention = protocol.ThreadStatusWaiting, true
+	}
+	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: as.threadID, Timestamp: now,
+		Scopes: protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID}}
+	if !e.commitEnd(ctx, as, update, hint) {
+		giveUp()
+		return
 	}
 	as.release(w)
 	e.syncKeepAwake()
-	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
-		RunEnd: e.runEnd(ctx, w.runID, status, errMsg, nil)}
-	raw, _ := json.Marshal(end)
-	_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-		ThreadID: as.threadID,
-		Events:   []store.EventInput{{ThreadID: as.threadID, RunID: w.runID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: now}},
-	}, func(events []store.StoredEvent) {
-		if len(events) > 0 {
-			end.Seq = events[0].Seq
-		}
-		e.hub.PublishDelta(end)
-	})
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID})
 	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, w.dequeued)
 }
 

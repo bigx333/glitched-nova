@@ -211,7 +211,13 @@ func TestEval_DockerSandboxCaptainE2E(t *testing.T) {
 	// 5. Deleting the last thread on an ephemeral Docker sandbox must
 	// tear down the host record and remove the Docker container.
 	delCtx, delCancel := context.WithTimeout(context.Background(), 45*time.Second)
-	if _, err := env.Client.ThreadDeleteWith(delCtx, protocol.ThreadDeleteParams{ID: captain.ID, DeleteSandbox: true}); err != nil {
+	_, refusal := env.Client.ThreadDelete(delCtx, captain.ID)
+	ask := protocol.SandboxDeletesToConfirm(refusal)
+	if len(ask) != 1 {
+		delCancel()
+		t.Fatalf("expected a sandbox confirmation, got %v", refusal)
+	}
+	if _, err := env.Client.ThreadDeleteWith(delCtx, protocol.ThreadDeleteParams{ID: captain.ID, Agreed: []string{ask[0].AgreeID()}}); err != nil {
 		delCancel()
 		t.Fatalf("thread.delete(%s): %v", captain.ID, err)
 	}

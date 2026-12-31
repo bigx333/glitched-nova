@@ -162,19 +162,33 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) bool {
 // checkSandboxGone asks the provider whether the sandbox of h still exists.
 // Only a definite answer counts; an outage says nothing.
 func (s *Server) checkSandboxGone(ctx context.Context, h protocol.Host) bool {
+	_, err := s.checkSandboxState(ctx, h)
+	return isSandboxNotFound(err)
+}
+
+// A provider that can't be reached is evidence of neither sleep nor deletion.
+func (s *Server) checkSandboxState(ctx context.Context, h protocol.Host) (string, error) {
 	if _, gone := s.deletedMachine(h.ID); gone {
-		return true
+		return "", sandbox.ErrSandboxNotFound
 	}
 	if s.sandboxes == nil || h.Sandbox == nil || h.Sandbox.SandboxID == "" {
-		return false
+		return "", nil
 	}
-	getCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	state, err := s.sandboxProviderState(ctx, h)
+	if isSandboxNotFound(err) {
+		s.noteSandboxGone(ctx, h)
+	}
+	return state, err
+}
+
+func (s *Server) sandboxProviderState(ctx context.Context, h protocol.Host) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := s.sandboxes.Get(getCtx, h.Sandbox.ProviderID, h.Sandbox.SandboxID); !isSandboxNotFound(err) {
-		return false
+	inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+	if err != nil || inst.ID != h.Sandbox.SandboxID {
+		return "", err
 	}
-	s.noteSandboxGone(ctx, h)
-	return true
+	return inst.State, nil
 }
 
 // releaseSubagentsOf stops waiting for subagents that ran on a deleted machine.
