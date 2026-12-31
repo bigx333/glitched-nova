@@ -451,14 +451,14 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 		}
 	}
 	// Requests for this daemon's own accounts don't wait for the hub.
-	child.svc.hub.parentRoute = func(context.Context, protocol.PoolProvider) *ParentPool { return nil }
+	child.svc.hub.parentRoute = func(context.Context, protocol.PoolProvider) (*ParentPool, bool) { return nil, false }
 	resp := child.post(protocol.PoolProviderClaude, big, nil)
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if strings.Contains(string(raw), "Too many requests") {
 		t.Errorf("a request for an account here: %d %s", resp.StatusCode, raw)
 	}
-	child.svc.hub.parentRoute = child.svc.parentFor
+	child.svc.hub.parentRoute = child.svc.parentRoute
 
 	connectRelay(t, owner, child)
 	if got := <-first; got != http.StatusOK {

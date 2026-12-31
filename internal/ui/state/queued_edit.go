@@ -39,10 +39,12 @@ func splitEditChat(chat string) (threadID, itemID, editID string, ok bool) {
 
 // EditDrafts is where an app keeps the text of an edit, by hub and chat. Take
 // removes it, and AddToThread puts what it was given into the thread's draft.
+// ForgetHub drops all drafts of a hub.
 type EditDrafts struct {
 	Put         func(hubID, chat string, d ComposerDraft)
 	Take        func(hubID, chat string) ComposerDraft
 	AddToThread func(hubID, threadID string, d ComposerDraft)
+	ForgetHub   func(hubID string)
 	NewThread   string // what AddToThread takes for the draft of a new thread
 }
 
@@ -59,7 +61,11 @@ func (s *AppState) editDrafts() EditDrafts {
 			return d
 		},
 		AddToThread: s.AddToDraft,
-		NewThread:   NewThreadChat(""),
+		ForgetHub: func(hubID string) {
+			DropHubDrafts(s.drafts.byKey, hubID)
+			s.draftsChanged()
+		},
+		NewThread: NewThreadChat(""),
 	}
 }
 
