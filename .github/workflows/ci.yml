@@ -1,57 +1,138 @@
 name: CI
 
+# The whole suite on Linux, divided among several machines. macos.yml has the Mac.
+#
+# By hand, for a branch or a commit:
+#   gh workflow run ci.yml --ref <branch> [-f commit=<sha>]
+
 on:
   push:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: A commit, instead of the branch's newest
+        required: false
 
 permissions:
   contents: read
 
+# A pull request's new commit ends the run of the one before. On main, each has its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CGO_ENABLED: "1" # On Linux, -race needs it.
+
 jobs:
-  test-and-vet:
-    name: Vet, Test & Android Boundary
-    # macos-15 supports CGO_ENABLED=0 go test -race on darwin/arm64 (Linux requires cgo for -race)
-    # and exercises macOS-specific desktop/UI tests.
-    runs-on: macos-15
-    timeout-minutes: 40
+  vet:
+    name: Vet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+
+      - name: Go vet
+        run: go vet ./...
 
       - name: MyGo vet
+        if: ${{ !cancelled() }}
         run: go tool mygo vet .
 
       - name: Type-check the phone app for Android and iOS
+        if: ${{ !cancelled() }}
         run: go run ./scripts/phonetypes
 
-      - name: Run unit and integration tests with race detector
-        run: |
-          packages=$(CGO_ENABLED=0 go list ./...) # On a line of its own, so that its failure counts.
-          CGO_ENABLED=0 go test -race -count=1 -timeout 20m $(grep -v '/internal/daemon/server$' <<<"$packages")
-
-      - name: Run the slowest package's tests in three processes # 6 minutes instead of 19
-        if: ${{ !cancelled() }}
-        run: CGO_ENABLED=0 GOFLAGS=-race NOVA_TEST_SHARDS=3 scripts/test-shards.sh ./internal/daemon/server
-
       - name: Check evals compile
-        run: CGO_ENABLED=0 go test -tags=eval -c -o /tmp/evals.test ./evals/... && rm -f /tmp/evals.test
+        if: ${{ !cancelled() }}
+        run: go test -tags=eval -c -o /tmp/evals.test ./evals/...
 
       - name: Check Android dependency boundary
+        if: ${{ !cancelled() }}
         run: |
-          bad=$(GOOS=android GOARCH=arm64 go list -f '{{join .Deps "\n"}}' ./cmd/nova | grep -E 'internal/daemon|creack/pty|internal/browse/sysweb|internal/browsermcp' || true)
-          if [ -n "$bad" ]; then
-            echo "Forbidden Android deps: $bad"
+          deps=$(CGO_ENABLED=0 GOOS=android GOARCH=arm64 go list -f '{{join .Deps "\n"}}' ./cmd/nova)
+          if grep -E 'internal/daemon|creack/pty|internal/browse/sysweb|internal/browsermcp' <<<"$deps"; then
+            echo "The Android app must not contain these."
             exit 1
           fi
+
+  test:
+    name: Test ${{ matrix.part }}/6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6] # As many as the names here and below say.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install the shells that tests compare
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zsh
+
+      - name: Test
+        env:
+          NOVA_TEST_SHARDS: 3
+        run: go run ./scripts/citest run -part ${{ matrix.part }}/6 -out "$RUNNER_TEMP/results"
+
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ matrix.part }}
+          path: ${{ runner.temp }}/results
+          retention-days: 3
+          overwrite: true
+
+  summary:
+    name: Test summary
+    needs: [vet, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Get the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+
+      - name: Check that everything ran and passed
+        run: go run ./scripts/citest check "$RUNNER_TEMP/results"
+
+      - name: Check the other jobs
+        if: ${{ !cancelled() && (needs.vet.result != 'success' || needs.test.result != 'success') }}
+        run: exit 1
