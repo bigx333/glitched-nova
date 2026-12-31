@@ -2556,3 +2556,73 @@ func TestReceiptOfChange(t *testing.T) {
 		}
 	}
 }
+
+// Only a run at work has a turn to end, and a turn in a folder of its own no checkpoint.
+func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		status protocol.RunStatus
+		folder string // That its start has.
+		ends   []string
+	}{
+		"starts":                  {protocol.RunStatusStarting, "", []string{"run_end"}},
+		"works":                   {protocol.RunStatusRunning, "/work/tree", []string{"turn_end", "run_end"}},
+		"works in one of its own": {protocol.RunStatusRunning, "", []string{"turn_end", "run_end"}},
+		"waits":                   {protocol.RunStatusWaiting, "/work/tree", []string{"run_end"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", WorktreePath: "/work/tree"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := s.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 1, Status: tc.status})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The daemon died between the end of the reply and that of the turn.
+			var reply string
+			for i, text := range []string{"before a steer", "the last"} {
+				at := time.Unix(int64(1000+i), 0)
+				m, err := s.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: "complete", Text: text, CreatedAt: at, UpdatedAt: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reply = m.ID
+			}
+			for id, folder := range map[string]string{"another run": "/before", run.ID: tc.folder} {
+				start, _ := json.Marshal(map[string]string{"runId": id})
+				res, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: th.ID, Effects: []EffectInput{{ThreadID: th.ID, Kind: EffectTurnStart, Payload: start}}})
+				if err == nil && folder != "" {
+					err = s.NoteTurnFolder(ctx, res.EffectIDs[0], folder)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := tc.folder
+			if tc.status != protocol.RunStatusRunning {
+				want = ""
+			}
+			asked := ""
+			events, n, err := s.RecoverActiveRuns(ctx, "crash", func(_ protocol.Run, folder string) *EffectInput {
+				asked = folder
+				return nil
+			})
+			var ends []string
+			for _, ev := range events {
+				var d protocol.DeltaEvent
+				if err := json.Unmarshal(ev.Payload, &d); err != nil {
+					t.Fatal(err)
+				}
+				ends = append(ends, string(d.Kind))
+				if d.TurnEnd != nil && d.TurnEnd.MessageID != reply {
+					t.Errorf("the turn ended on message %q, want %q", d.TurnEnd.MessageID, reply)
+				}
+			}
+			if err != nil || n != 1 || !slices.Equal(ends, tc.ends) || asked != want {
+				t.Errorf("%d runs, ends %v, a checkpoint of %q, %v", n, ends, asked, err)
+			}
+		})
+	}
+}
