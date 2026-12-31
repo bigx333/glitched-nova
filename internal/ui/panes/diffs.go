@@ -730,8 +730,8 @@ func renderCommitFiles(ch *Changes, key string) {
 		theme.Label(theme.Small, "The files couldn't be read. All changes will be committed.", theme.Roles.TextMuted)
 	})
 	ui.Show(func() bool { return len(ch.CommitFiles()) > 0 }, func() {
-		ui.Column().Key("diff-commit-files-" + key).Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+		ui.Column().Key("diff-commit-files-" + key).Style(style.Width(style.Fill)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
 				box("", "Commit all files", func() bool {
 					return !slices.ContainsFunc(ch.CommitFiles(), func(f protocol.DiffFile) bool { return !ch.Commits(f.Path) })
 				}).Key("diff-commit-all-" + key)
