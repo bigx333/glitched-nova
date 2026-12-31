@@ -242,16 +242,19 @@ func (e *Engine) rollbackUndo(ctx context.Context, thread protocol.Thread) *prot
 	return e.snapshots.RollbackUndo(ctx, thread.ID, dir)
 }
 
-// DeleteThreadRecord keeps rollback and Undo out from the last check through
-// removal. Teardown itself needs the thread lock, so take it only afterwards.
+// DeleteThreadRecord excludes rollback and Undo from the last check through
+// removal. With a reservation the callback can clean up children first.
+// A caller that already stopped the thread needs only its lock: a failed
+// end can still be retrying, so waiting for its pump here would deadlock.
 func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, beforeDelete func([]protocol.WorkLoss) error) error {
-	if ctx.Value(deletingKey{}) == nil {
-		r, err := e.ReserveDeletion(ctx, []string{threadID}, false)
+	reserved := ctx.Value(deletingKey{}) != nil
+	if !reserved {
+		leave, err := e.AdmitChat(ctx, threadID)
 		if err != nil {
 			return err
 		}
-		defer r.Release()
-		ctx = r.Context(ctx)
+		defer leave()
+		defer e.threadLocks.Lock(threadID)()
 	}
 	var copies []protocol.WorkLoss
 	if e.snapshots != nil {
@@ -260,9 +263,11 @@ func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, before
 	if err := beforeDelete(copies); err != nil {
 		return err
 	}
-	// The paused provider cannot deliver its end while we hold the chat.
-	// Stop only once all checks and child deletions have succeeded.
-	if err := e.stopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID, Teardown: true}, true); err != nil {
+	if reserved {
+		if err := e.stopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID, Teardown: true}, true); err != nil {
+			return err
+		}
+	} else if err := e.store.DeleteThread(ctx, threadID); err != nil {
 		return err
 	}
 	if e.snapshots != nil {
