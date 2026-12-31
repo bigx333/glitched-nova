@@ -221,6 +221,8 @@ func TestAgentsStartWithoutSettingsOfTheHub(t *testing.T) {
 			b.set(t, "settings.json", `{"autoCompactWindow":300000}`)
 			if tc.connect {
 				b.connect(t)
+			} else if err := b.box.Store().SetPoolProviderRoutingEnabled(t.Context(), protocol.PoolProviderClaude, false); err != nil {
+				t.Fatal(err) // Or else the run waits for the hub's accounts, see TestFirstRunWaitsForTheHubsAccounts.
 			}
 			started := time.Now()
 			if got := b.turn(t, b.claude, b.thread(t, provider.ClaudeDriverID), b.here); got != "" || time.Since(started) > 20*time.Second {

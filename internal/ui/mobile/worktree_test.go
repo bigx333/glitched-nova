@@ -82,12 +82,12 @@ func TestPhonePicksWhereANewChatWorks(t *testing.T) {
 		note  string
 		want  protocol.ThreadCreateParams // the mode, path and branch
 	}{
-		{"nothing", nil, "New worktree · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "main"}},
-		{"a branch", []string{"topic, checked out"}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
-		{"the branch of a worktree", []string{"glitched-nova/old"}, "New worktree from glitched-nova/old · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "glitched-nova/old"}},
-		{"the checkout", []string{checkout}, "Current checkout · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "checkout"}},
-		{"a worktree", []string{"fix, glitched-nova/fix\n/w/fix"}, "fix · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
-		{"a branch is kept", []string{"topic, checked out", checkout, "fix, glitched-nova/fix\n/w/fix", newOne}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
+		{"nothing", nil, "New worktree · Supervised", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "main"}},
+		{"a branch", []string{"topic, checked out"}, "New worktree from topic · Supervised", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
+		{"the branch of a worktree", []string{"glitched-nova/old"}, "New worktree from glitched-nova/old · Supervised", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "glitched-nova/old"}},
+		{"the checkout", []string{checkout}, "Current checkout · Supervised", protocol.ThreadCreateParams{WorktreeMode: "checkout"}},
+		{"a worktree", []string{"fix, glitched-nova/fix\n/w/fix"}, "fix · Supervised", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
+		{"a branch is kept", []string{"topic, checked out", checkout, "fix, glitched-nova/fix\n/w/fix", newOne}, "New worktree from topic · Supervised", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, _, sh, tt := workPhone(t)
@@ -128,7 +128,7 @@ func TestPhonePicksTheBranchOfASandbox(t *testing.T) {
 		t.Errorf("a sandbox offers folders: %q", tt.Texts())
 	}
 	press(t, tt, "topic, checked out")
-	if p := sh.newThreadParams(st); p.BaseBranch != "topic" || p.WorktreePath != "" || !tt.HasText("New sandbox from topic · Ask for approval") {
+	if p := sh.newThreadParams(st); p.BaseBranch != "topic" || p.WorktreePath != "" || !tt.HasText("New sandbox from topic · Supervised") {
 		t.Errorf("%+v, texts %q", p, tt.Texts())
 	}
 }
@@ -308,7 +308,7 @@ func TestPhoneDoesNotStartInAWorktreeThatIsGone(t *testing.T) {
 	st.Touch(state.DomainData)
 	for range 2 { // It doesn't start elsewhere the second time either.
 		sendOnPhone(t, tt, sh)
-		if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || len(st.Toasts) == 0 || !tt.HasText("The worktree is gone · Ask for approval") {
+		if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || len(st.Toasts) == 0 || !tt.HasText("The worktree is gone · Supervised") {
 			t.Fatalf("%d threads started, draft %q, toasts %+v, texts %q", len(hub.created), sh.DraftText, st.Toasts, tt.Texts())
 		}
 	}
@@ -339,7 +339,7 @@ func TestPhoneDoesNotStartInAWorktreeThatWasReplaced(t *testing.T) {
 	st.Worktrees[0].Branch, st.Worktrees[0].CreatedAt = "glitched-nova/other", made.Add(time.Minute)
 	st.Touch(state.DomainData)
 	sendOnPhone(t, tt, sh)
-	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("The worktree is gone · Ask for approval") {
+	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("The worktree is gone · Supervised") {
 		t.Errorf("%d threads started, draft %q, texts %q", len(hub.created), sh.DraftText, tt.Texts())
 	}
 	sh.DraftWork.Created = 0 // as from a pick without a time

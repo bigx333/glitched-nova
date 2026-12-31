@@ -163,6 +163,19 @@ func SecretNote(req protocol.RuntimeRequest, crew bool) string {
 // program asks.
 func RequestReason(req protocol.RuntimeRequest) string { return "Why it asks: " + req.Reason }
 
+// RequestTarget is what a permission card names as the target: nothing if the
+// changes that it shows say it.
+func RequestTarget(req protocol.RuntimeRequest) string {
+	paths := make([]string, 0, len(req.Files))
+	for _, f := range req.Files {
+		paths = append(paths, cmp.Or(f.OldPath, f.Path))
+	}
+	if len(paths) > 0 && req.TargetPath == strings.Join(paths, ", ") {
+		return ""
+	}
+	return req.TargetPath
+}
+
 // ErrAlreadyAnswered is what Backend.ResolveRequest returns for an answer to a
 // request that was closed before.
 var ErrAlreadyAnswered = errors.New("the request was already closed")

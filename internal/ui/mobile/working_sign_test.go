@@ -29,7 +29,10 @@ func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 		st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {st.Threads[i]}}
 		st.Threads = slices.Delete(st.Threads, i, i+1)
 	}
-	signs := []string{state.WorkingTitle, state.WaitingForTitle, state.BackgroundTitle}
+	compaction := func(status string) func(*state.AppState, time.Time) {
+		return addMessage(protocol.Message{Role: protocol.RoleSystem, RunID: "run-1", Status: status, Parts: compactPart})
+	}
+	signs := []string{state.WorkingTitle, state.WaitingForTitle, state.BackgroundTitle, state.CompactingTitle, protocol.Compacted}
 	for _, tc := range []struct {
 		name string
 		th   protocol.Thread
@@ -51,6 +54,9 @@ func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 		{"waits for credentials", inRun, card("request_credentials", protocol.TurnPhaseRunning), state.WaitingForTitle},
 		{"crew known only from a Captain's roster", inRun, rosterOnly, state.WorkingTitle},
 		{"in the background", protocol.Thread{Status: protocol.ThreadStatusBackground}, nil, state.BackgroundTitle},
+		{"compacting", inRun, compaction("streaming"), state.CompactingTitle},
+		{"compacting in an earlier run", protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-2"}, compaction("streaming"), state.WorkingTitle},
+		{"cut off as it compacted", protocol.Thread{Status: protocol.ThreadStatusIdle}, compaction("aborted"), ""},
 	} {
 		kinds := []messageKind{{name: "thread", add: withThread(func(th *protocol.Thread) {
 			th.Status, th.ActiveRunID, th.NeedsAttention = tc.th.Status, tc.th.ActiveRunID, tc.th.NeedsAttention

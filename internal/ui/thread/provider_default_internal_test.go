@@ -18,7 +18,7 @@ func TestThreadComposerKeepsProviderAndModelTogether(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := state.NewAppState(nil)
 			st.SetProviders([]protocol.ProviderInfo{
-				{ID: "claude", Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Enabled: true}}},
+				{ID: "claude", Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Enabled: true, SupportsEffort: true}}},
 				{ID: "codex", Available: true, Authenticated: true},
 			})
 			st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "claude", "claude-opus-5-6"

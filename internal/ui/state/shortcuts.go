@@ -12,6 +12,7 @@ import (
 // Action IDs of shortcuts read outside the shell's window bindings.
 const (
 	ActionComposerSubmitAndNext = "composer.submitAndNext"
+	ActionComposerSubmitOther   = "composer.submitOther"
 	ActionRequestAllow          = "request.allow"
 )
 
@@ -44,8 +45,9 @@ var defaultShortcutSpecs = map[string]string{
 	"diffs.open":          "Cmd+D",
 	"files.search":        "Cmd+Shift+F",
 	ActionRequestAllow:    "Cmd+Enter",
-	// The composer's own key, not a window shortcut (thread/composer.go).
+	// The composer's own keys, not window shortcuts (thread/composer.go).
 	ActionComposerSubmitAndNext: "Cmd+Enter",
+	ActionComposerSubmitOther:   "Cmd+Shift+Enter",
 }
 
 // DefaultShortcutBindings returns a copy of Nova's default action-to-shortcut
@@ -228,7 +230,7 @@ func parseKeyToken(tok string) (ui.Key, bool) {
 // composer editor itself (bare or Shift editing/control keys like Enter,
 // Shift+Enter, Escape, or Tab) and cannot bind action.
 func ShortcutReservedForAction(action string, mods ui.Modifiers, key ui.Key) bool {
-	if action != ActionComposerSubmitAndNext {
+	if action != ActionComposerSubmitAndNext && action != ActionComposerSubmitOther {
 		return false
 	}
 	if mods&(ui.Cmd|ui.Ctrl|ui.Super|ui.Alt) != 0 {
