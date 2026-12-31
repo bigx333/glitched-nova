@@ -109,7 +109,7 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 		}
 		if sha != made {
 			// A hook commits from this index. If HEAD has something else, it isn't for the user's.
-			if moved, err := r.changesOf(ctx, top, own, "diff-index", "--cached", "HEAD"); err != nil || len(moved) > 0 {
+			if moved, err := r.changesOf(ctx, top, own, "diff-index", "--cached", sha); err != nil || len(moved) > 0 {
 				return errors.Join(fmt.Errorf("the files were committed as %s, but HEAD was moved at the same time. Look at the history first", made), err)
 			}
 		}

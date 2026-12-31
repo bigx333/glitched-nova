@@ -475,3 +475,25 @@ func TestCommitFilesPastAStagedDeletion(t *testing.T) {
 		t.Errorf("committed %s, left %q", committed(t, dir), left)
 	}
 }
+
+// HEAD that is moved away and back is no reason to take what it had meanwhile.
+func TestCommitFilesWhileHeadMovesTwice(t *testing.T) {
+	r, dir := commitRepo(t, "a.txt", "sub/a")
+	index := gitIn(t, dir, "ls-files", "-s")
+	writeIn(t, dir, "a.txt", "changed")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := filepath.Join(dir, ".git/was")
+	testscript.Write(t, filepath.Join(dir, ".git/hooks/post-commit"), "#!/bin/sh\ngit rev-parse HEAD > .git/was\ngit reset -q --soft $(git commit-tree -p HEAD^ -m other $(git rev-parse HEAD^{tree}:sub))\n")
+	mover := filepath.Join(t.TempDir(), "git")
+	testscript.Write(t, mover, "#!/bin/sh\nfor a; do [ \"$a\" = diff-index ] && [ -e '"+was+"' ] && '"+real+"' -C '"+dir+"' update-ref HEAD $(cat '"+was+"'); done\nexec '"+real+"' \"$@\"\n")
+	r.gitBin = mover
+	if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err == nil || !strings.Contains(err.Error(), "HEAD was moved") {
+		t.Errorf("%v", err)
+	}
+	if now := gitIn(t, dir, "ls-files", "-s"); now != index || committed(t, dir) != "M a.txt" {
+		t.Errorf("HEAD has %s; the index was\n%s\nis\n%s", committed(t, dir), index, now)
+	}
+}
