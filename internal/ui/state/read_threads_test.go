@@ -11,10 +11,66 @@ import (
 type chatRefreshHub struct {
 	BaseBackend
 	answer protocol.Thread
+	gets   int
+	during func()
 }
 
 func (h *chatRefreshHub) GetThread(context.Context, string) (protocol.Thread, error) {
-	return h.answer, nil
+	h.gets++
+	answer := h.answer
+	if h.during != nil {
+		h.during()
+	}
+	return answer, nil
+}
+
+func TestOpenThreadRefreshCoalescesLists(t *testing.T) {
+	h := &chatRefreshHub{answer: protocol.Thread{ID: "t", Title: "first"}}
+	st := NewAppState(h)
+	st.NewTab(Route{Kind: RouteThread, ID: "t"})
+	h.during = func() {
+		h.during = nil
+		h.answer.Title = "second" // The times can be equal.
+		for range 10 {
+			st.ShowThreads(nil)
+			st.ShowSubagents(nil)
+			st.RefreshOpenThreads()
+		}
+		if h.gets != 1 {
+			t.Errorf("%d reads before the first one finished", h.gets)
+		}
+	}
+	st.RefreshOpenThreads()
+	if th, ok := st.KnownThread("t"); !ok || th.Title != "second" || h.gets != 2 {
+		t.Fatalf("got %+v after %d reads, want the second answer after one retry", th, h.gets)
+	}
+}
+
+func TestOpenThreadRefreshAfterRunEnd(t *testing.T) {
+	h := &chatRefreshHub{answer: protocol.Thread{ID: "t", ActiveRunID: "r", Status: protocol.ThreadStatusWorking}}
+	st := NewAppState(h)
+	st.NewTab(Route{Kind: RouteThread, ID: "t"})
+	st.ShowThreads([]protocol.Thread{h.answer})
+	st.ShowThreads(nil)
+	h.during = func() {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRunEnd, ThreadID: "t", RunID: "r",
+		}})
+		h.answer = protocol.Thread{ID: "t", Status: protocol.ThreadStatusIdle, Title: "done"}
+		h.during = func() {
+			if th, ok := st.KnownThread("t"); !ok || th.ActiveRunID != "" || th.Status != protocol.ThreadStatusIdle {
+				t.Fatalf("the first answer undid the run end: %+v", th)
+			}
+			h.during = nil
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+				Kind: protocol.DeltaRunEnd, ThreadID: "other",
+			}})
+		}
+	}
+	st.RefreshOpenThreads()
+	if th, ok := st.KnownThread("t"); !ok || th.Title != "done" || th.ActiveRunID != "" || h.gets != 2 {
+		t.Fatalf("got %+v after %d reads, want the finished run after one retry", th, h.gets)
+	}
 }
 
 func TestLateOpenThreadRefresh(t *testing.T) {
@@ -43,12 +99,7 @@ func TestLateOpenThreadRefresh(t *testing.T) {
 		}
 	}
 
-	old := read("first")
-	read("second")() // The times can be equal.
-	old()
-	want("second")
-
-	old = read("before the list")
+	old := read("before the list")
 	st.ShowThreads([]protocol.Thread{{ID: "t", Title: "listed"}})
 	old()
 	want("listed")

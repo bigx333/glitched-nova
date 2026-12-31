@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -13,9 +14,14 @@ import (
 // a late one can't bring back what is known to have changed since.
 type readThreads struct {
 	byID    map[string]*protocol.Thread
-	refresh map[string]*protocol.Thread // individual reads for the current lists
-	deleted map[string]bool             // has each deleted thread, as false once a list had it since
-	crew    map[string]crewIDs          // by the thread that ReadCrew was asked about
+	refresh map[string]*chatRefresh
+	deleted map[string]time.Time // when deleted, zero once a later list had it again
+	crew    map[string]crewIDs   // by the thread that ReadCrew was asked about
+}
+
+type chatRefresh struct {
+	done  bool // Already read for these lists.
+	again bool // A list or live change arrived during the read.
 }
 
 type crewIDs struct{ children, crew []string }
@@ -67,11 +73,19 @@ func (s *AppState) latest(t protocol.Thread) protocol.Thread {
 // calls it, as the lists may leave a thread out again.
 func (s *AppState) noteListed(threads []protocol.Thread) {
 	for i := range threads {
-		if s.read.deleted[threads[i].ID] {
-			s.read.deleted[threads[i].ID] = false
+		if s.ThreadDeleted(threads[i].ID) {
+			s.read.deleted[threads[i].ID] = time.Time{}
 		}
 		threads[i] = s.latest(threads[i])
 	}
+}
+
+// FilterThreadList leaves out deletions the hub couldn't have known about
+// when asked. Only a list requested after a deletion may bring a chat back.
+func (s *AppState) FilterThreadList(threads []protocol.Thread, asked time.Time) []protocol.Thread {
+	return slices.DeleteFunc(threads, func(th protocol.Thread) bool {
+		return s.read.deleted[th.ID].After(asked)
+	})
 }
 
 // ThreadsUnknown is what a list without threads says as long as the hub hasn't
@@ -126,7 +140,13 @@ func (s *AppState) eachOpenThread(f func(string)) {
 // beforeThreadList keeps the last known state of an open chat even if the
 // next list drops it and the individual read fails or returns an older copy.
 func (s *AppState) beforeThreadList() {
-	clear(s.read.refresh)
+	for id, read := range s.read.refresh {
+		if read.done {
+			delete(s.read.refresh, id)
+		} else {
+			read.again = true
+		}
+	}
 	s.eachOpenThread(func(id string) {
 		if s.read.byID[id] == nil && !IsPendingLaunchID(id) {
 			if th, ok := s.FindThread(id); ok {
@@ -134,6 +154,13 @@ func (s *AppState) beforeThreadList() {
 			}
 		}
 	})
+}
+
+// A live event changes the thread without changing UpdatedAt.
+func (s *AppState) chatChanged(id string) {
+	if read := s.read.refresh[id]; read != nil && !read.done {
+		read.again = true
+	}
 }
 
 // RefreshOpenThreads asks about chats missing from the hub's lists.
@@ -149,32 +176,39 @@ func (s *AppState) RefreshChat(id string) {
 		return
 	}
 	if s.read.refresh == nil {
-		s.read.refresh = make(map[string]*protocol.Thread)
+		s.read.refresh = make(map[string]*chatRefresh)
 	}
+	read := &chatRefresh{}
+	s.read.refresh[id] = read
 	var th protocol.Thread
-	s.read.refresh[id] = &th
 	hub, run := s.OnHub(s.RunAsync)
 	run(0, func(ctx context.Context) (err error) {
 		th, err = hub.GetThread(ctx, id)
 		return err
 	}, func(err error) {
-		if s.read.refresh[id] != &th {
-			return // Another list arrived or the thread was deleted.
+		if s.read.refresh[id] != read {
+			return // The thread was deleted.
+		}
+		if read.again {
+			delete(s.read.refresh, id)
+			s.eachOpenThread(func(open string) {
+				if open == id {
+					s.RefreshChat(id)
+				}
+			})
+			return
 		}
 		if err != nil || th.ID != id {
 			delete(s.read.refresh, id)
 			return
 		}
+		read.done = true
 		if s.ThreadListed(id) || s.BringingBack(id) {
 			return
 		}
 		s.NoteArchived(th)
 		if latest, ok := s.KnownThread(id); ok {
-			if !latest.Archived {
-				s.UpsertThread(*latest)
-			} else {
-				s.syncTabTitle(*latest)
-			}
+			s.syncTabTitle(*latest)
 			if len(s.PendingRequestsFor(id)) > 0 {
 				s.syncThreadAttention(id)
 			}
@@ -199,7 +233,7 @@ func (s *AppState) ForgetThread(id string) {
 
 // ThreadDeleted reports whether the thread was deleted and no list had it since,
 // so that a late answer about it alone doesn't count.
-func (s *AppState) ThreadDeleted(id string) bool { return s.read.deleted[id] }
+func (s *AppState) ThreadDeleted(id string) bool { return !s.read.deleted[id].IsZero() }
 
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {
@@ -223,11 +257,11 @@ func (s *AppState) AsRead(threads []protocol.Thread) []protocol.Thread {
 
 func (s *AppState) forgetRead(id string) {
 	if s.read.deleted == nil {
-		s.read.deleted = make(map[string]bool)
+		s.read.deleted = make(map[string]time.Time)
 	}
 	delete(s.read.refresh, id)
 	delete(s.read.byID, id)
-	s.read.deleted[id] = true
+	s.read.deleted[id] = time.Now()
 }
 
 // NoteCrewRead keeps what ReadCrew got for a thread. What failed, or wasn't

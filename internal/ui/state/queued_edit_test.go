@@ -292,7 +292,7 @@ func TestThreadDeletedDuringASave(t *testing.T) {
 			hub.queue = nil
 			hub.threadGone = true
 			if heard {
-				st.read.deleted = map[string]bool{"th": true}
+				st.forgetRead("th")
 			}
 			st.writes("one! two") // The message box goes.
 			return nil

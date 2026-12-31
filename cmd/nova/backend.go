@@ -3694,6 +3694,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableThreads, protocol.TableRuns:
+		asked := time.Now()
 		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{threads: res.Threads, hasThreads: true})
@@ -3717,7 +3718,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				return
 			}
 			if res != nil {
-				r.state.ShowThreads(res.Threads)
+				r.state.ShowThreads(r.state.FilterThreadList(res.Threads, asked))
 				tabChanged := syncOpenTabTitles(r.state)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
@@ -3726,11 +3727,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				}
 			}
 			if subs != nil {
-				r.state.ShowSubagents(subs.Threads)
+				r.state.ShowSubagents(r.state.FilterThreadList(subs.Threads, asked))
 				r.state.Touch(state.DomainThreads)
 			}
 			if caps != nil {
-				r.state.ShowCaptains(caps.Captains)
+				r.state.ShowCaptains(r.state.FilterThreadList(caps.Captains, asked))
 				r.state.UnrecordedCaptains = caps.Unrecorded
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()

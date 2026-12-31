@@ -79,7 +79,16 @@ func TestChatSaysThatItContinuesAfterARestart(t *testing.T) {
 	}, 700, 500)
 	defer tt.Close()
 	tt.Frame()
-	if !tt.HasText("The hub restarted while the agent was working. This chat continues soon.") || tt.HasText(chat.Continue) {
+	const notice = "The hub restarted while the agent was working. This chat continues soon."
+	if !tt.HasText(notice) || tt.HasText(chat.Continue) {
 		t.Errorf("texts=%q", tt.Texts())
+	}
+	// A chat outside the sidebar still gets its new title and run state.
+	st.Backend = &archiveBackend{pagedBackend: &pagedBackend{}}
+	st.ShowThreads(nil)
+	st.RefreshOpenThreads()
+	tt.Frame()
+	if tt.HasText(notice) || !tt.HasText("Long") || len(st.Threads) != 0 {
+		t.Errorf("after refresh: texts=%q, sidebar has %d threads", tt.Texts(), len(st.Threads))
 	}
 }

@@ -3933,6 +3933,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		case protocol.DeltaPromptSuggestion:
 			// SetPromptSuggestion already touches the target thread's messages.
 		case protocol.DeltaRunStart, protocol.DeltaRunEnd, protocol.DeltaTurnStart, protocol.DeltaTurnEnd:
+			s.chatChanged(d.ThreadID)
 			s.TouchThreadMessages(d.ThreadID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaRuntimeRequest:
@@ -3940,6 +3941,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 			if d.RuntimeRequest != nil && d.RuntimeRequest.Request.ThreadID != "" {
 				reqTID = d.RuntimeRequest.Request.ThreadID
 			}
+			s.chatChanged(reqTID)
 			s.TouchThreadMessages(reqTID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaGitChange:
@@ -4257,6 +4259,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		gc := d.GitChange
 		show := func(th *protocol.Thread) {
 			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+				s.chatChanged(th.ID)
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
