@@ -138,6 +138,7 @@ func TestOldHubGivesWay(t *testing.T) {
 	if _, _, err := r.dial(oldHub, false); err != nil {
 		t.Fatal(err)
 	}
+	r.waitForLog("hub connected")
 	if _, _, err := r.dial(oldHub, false); err == nil {
 		t.Error("an old hub replaced another")
 	}
