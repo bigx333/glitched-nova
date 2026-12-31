@@ -1,6 +1,6 @@
 package state
 
-import "slices"
+import "glitched-nova/internal/protocol"
 
 // SavedTabs is what the window had open, for the next start of the app.
 type SavedTabs struct {
@@ -11,109 +11,77 @@ type SavedTabs struct {
 
 // SavedTab is one of the SavedTabs. Its Back and Forward aren't kept.
 type SavedTab struct {
-	Route  Route `json:"route"`
-	Pinned bool  `json:"pinned,omitempty"`
+	Route  Route  `json:"route"`
+	Title  string `json:"title"` // Until the hub's threads are known.
+	Pinned bool   `json:"pinned,omitempty"`
 }
 
 // maxSavedTabs bounds what a start brings back.
 const maxSavedTabs = 40
 
-// OpenTabs returns the tabs to keep for the next start. It says no while the ones
-// of the last start still wait for the hub's threads: they'd be lost.
-func (s *AppState) OpenTabs() (SavedTabs, bool) {
-	if s.reopen != nil || s.ActiveHub.ID == "" {
-		return SavedTabs{}, false
-	}
-	saved := SavedTabs{Hub: s.ActiveHub.ID, Active: -1}
+// OpenTabs returns the tabs to keep for the next start.
+func (s *AppState) OpenTabs() SavedTabs {
+	saved := SavedTabs{Hub: s.ActiveHub.ID}
 	for _, tab := range s.Tabs {
 		active := tab.ID == s.ActiveTabID
 		r := tab.Route
 		if r.Kind == RouteNew { // What it was opened with was for once.
 			r = Route{Kind: RouteNew}
 		}
-		if r.Kind == RouteThread && IsPendingLaunchID(r.ID) || len(saved.Tabs) == maxSavedTabs && !active {
+		if r.Kind == RouteThread && IsPendingLaunchID(r.ID) || len(saved.Tabs) >= maxSavedTabs && !active {
 			continue
 		}
 		if active {
 			saved.Active = len(saved.Tabs)
 		}
-		saved.Tabs = append(saved.Tabs, SavedTab{Route: r, Pinned: tab.Pinned})
+		saved.Tabs = append(saved.Tabs, SavedTab{Route: r, Title: tab.Title, Pinned: tab.Pinned})
 	}
-	return saved, true
+	return saved
 }
 
-// ReopenTabs has the tabs of the last start open again as soon as the threads of
-// their hub are known (ShowReopened).
+// ReopenTabs opens the tabs of the last start, if they are of the hub that the
+// app starts with. It is for before the first frame, when no thread needs to be
+// known yet: see ReopenedUnlisted.
 func (s *AppState) ReopenTabs(saved SavedTabs) {
-	if len(saved.Tabs) > 0 {
-		s.reopen = &saved
-	}
-}
-
-// StayHere keeps the tab on screen in front when the last start's tabs open
-// again: the user has begun something in it.
-func (s *AppState) StayHere() { s.stayHere = true }
-
-// ShowReopened opens the tabs of the last start, now that the hub's threads are
-// listed. Threads that are no longer there stay closed. Tabs that were opened
-// since stay, and so does the one in front unless it is the untouched first page.
-func (s *AppState) ShowReopened() {
-	if s.reopen == nil {
+	if len(saved.Tabs) == 0 || saved.Hub != s.ActiveHub.ID {
 		return
 	}
-	saved := *s.reopen
-	s.reopen = nil
-	if saved.Hub != s.ActiveHub.ID {
-		return
-	}
-
-	untouched := !s.stayHere && len(s.Tabs) == 1 && len(s.Tabs[0].History) == 1 && s.Tabs[0].Route == Route{Kind: RouteNew}
-	since := s.Tabs
-	if untouched {
-		since = nil
-	}
-	isOpen := func(r Route) bool {
-		return slices.ContainsFunc(since, func(tab Tab) bool {
-			return tab.Route.Key() == r.Key() || tab.Route.Kind == RouteNew && r.Kind == RouteNew
-		})
-	}
-	var tabs []Tab
-	front := ""
+	s.Tabs, s.reopened = nil, nil
 	for i, t := range saved.Tabs {
-		if t.Route.Kind == "" || isOpen(t.Route) {
-			continue
+		tab := Tab{ID: s.nextID("tab"), Route: t.Route, Title: t.Title, Icon: t.Route.IconName(), Pinned: t.Pinned, History: []Route{t.Route}}
+		s.Tabs = append(s.Tabs, tab)
+		if i == 0 || i == saved.Active {
+			s.ActiveTabID = tab.ID
 		}
 		if t.Route.Kind == RouteThread {
-			if _, ok := s.FindThread(t.Route.ID); !ok {
-				continue
-			}
+			s.reopened = append(s.reopened, t.Route.ID)
 		}
-		tab := Tab{ID: s.nextID("tab"), Route: t.Route, Title: s.resolveRouteTitle(t.Route), Icon: t.Route.IconName(), Pinned: t.Pinned, History: []Route{t.Route}}
-		if i == saved.Active {
-			front = tab.ID
-		}
-		tabs = append(tabs, tab)
 	}
-	if len(tabs) == 0 {
-		return
-	}
-	s.Tabs = append(tabs, since...)
-	slices.SortStableFunc(s.Tabs, func(a, b Tab) int { // Pinned ones come first.
-		switch {
-		case a.Pinned == b.Pinned:
-			return 0
-		case a.Pinned:
-			return -1
-		}
-		return 1
-	})
-	if untouched {
-		if front == "" { // Its thread is gone. The other tabs are there to pick from.
-			s.NewTab(Route{Kind: RouteNew})
-			return
-		}
-		s.ActiveTabID = front
-		s.syncRouteContext(s.ActiveTab().Route)
-	}
+	s.syncRouteContext(s.ActiveTab().Route)
 	s.Touch(DomainNav)
+}
+
+// ReopenedUnlisted returns the threads of reopened tabs that the hub's lists
+// don't have. That doesn't mean that they are gone, as lists leave out archived
+// threads and are cut: the hub has to be asked (ReopenedIs, or RemoveThread).
+func (s *AppState) ReopenedUnlisted() []string {
+	var ids []string
+	for _, id := range s.reopened {
+		if _, ok := s.KnownThread(id); !ok {
+			ids = append(ids, id)
+		}
+	}
+	s.reopened = ids
+	return ids
+}
+
+// ReopenedIs records what the hub said about one of the ReopenedUnlisted.
+func (s *AppState) ReopenedIs(th protocol.Thread) {
+	s.noteRead(th)
+	for i := range s.Tabs {
+		if t := &s.Tabs[i]; t.Route.Kind == RouteThread && t.Route.ID == th.ID && th.Title != "" {
+			t.Title = th.Title
+		}
+	}
+	s.Touch(DomainThreads, DomainNav)
 }

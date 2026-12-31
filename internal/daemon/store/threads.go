@@ -109,7 +109,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
-					title, boolToInt(p.Title != ""), captainMetaJSON, nullString(p.FolderID),
+					title, boolToInt(p.Title != "" && !strings.EqualFold(title, "New Thread")), captainMetaJSON, nullString(p.FolderID),
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),
@@ -427,6 +427,8 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
+		} else if p.Title != nil {
+			thr.TitleCustom = true // Whoever names a thread has chosen the name.
 		}
 		if p.FolderID != nil {
 			thr.FolderID = *p.FolderID
@@ -649,7 +651,7 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 }
 
 // RetitleThread gives a thread a title that nobody chose, if its title hasn't
-// changed since th was read, nor whether someone chose it. It reports whether it did.
+// changed since th was read, nor who chose it. It reports whether it did.
 func (s *Store) RetitleThread(ctx context.Context, th protocol.Thread, title string) (bool, error) {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = ?`,

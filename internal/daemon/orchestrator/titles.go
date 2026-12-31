@@ -49,11 +49,11 @@ func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayl
 	if title == "" {
 		return nil
 	}
-	if shouldAutoTitle(thread.Title) {
+	if untitled(thread) {
 		if ok, err := e.retitle(ctx, thread, title); err != nil || !ok {
 			return err
 		}
-		thread.Title, thread.TitleCustom = title, false
+		thread.Title = title
 	}
 	if thread.TitleCustom || thread.Title != title {
 		return nil // Someone named it.
@@ -96,6 +96,9 @@ func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt 
 	if err != nil {
 		return
 	}
+	if _, ok := adapter.(provider.QuestionAdapter); !ok {
+		return
+	}
 	models, err := e.registry.Models(ctx, thread.ProviderID)
 	if err != nil {
 		return
@@ -117,8 +120,13 @@ func (e *Engine) writeTitle(ctx context.Context, thread protocol.Thread, prompt 
 	_, _ = e.retitle(ctx, thread, title)
 }
 
+// untitled reports whether the thread still has no title but a placeholder.
+func untitled(thread protocol.Thread) bool {
+	return !thread.TitleCustom && shouldAutoTitle(thread.Title)
+}
+
 // askOnce asks model one question, with the login of the thread and in an empty
-// folder. The model gets no tools; if it wants one all the same, that's an error.
+// folder. A model that wants to use a tool gives no answer.
 func (e *Engine) askOnce(ctx context.Context, adapter provider.ProviderAdapter, thread protocol.Thread, model, instructions, question string) (string, error) {
 	dir, err := os.MkdirTemp("", "nova-question-*")
 	if err != nil {
@@ -127,6 +135,12 @@ func (e *Engine) askOnce(ctx context.Context, adapter provider.ProviderAdapter, 
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	env, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	if e.vault != nil { // As for the thread's own agent, but without a way to the secrets.
+		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
+		for k := range e.vault.RedactValues(thread.ID) {
+			delete(env, k)
+		}
+	}
 	req := provider.SessionRequest{
 		ThreadID:       "question-" + thread.ID,
 		Cwd:            dir,
@@ -145,7 +159,13 @@ func (e *Engine) askOnce(ctx context.Context, adapter provider.ProviderAdapter, 
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = sess.Close() }()
+	defer func() {
+		go func() { // Its reader waits for each event to be taken, and Close for the reader.
+			for range sess.Events() {
+			}
+		}()
+		_ = sess.Close()
+	}()
 	if err := sess.SendTurn(ctx, provider.TurnInput{Text: question, Model: model}); err != nil {
 		return "", err
 	}

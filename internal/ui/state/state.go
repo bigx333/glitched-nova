@@ -295,8 +295,7 @@ type AppState struct {
 	Tabs         []Tab
 	ActiveTabID  string
 	LastThreadID string // thread context for pages such as Drive
-	reopen       *SavedTabs // Of the last start, until the hub's threads are known.
-	stayHere     bool
+	reopened     []string // Threads of the last start's tabs that no list had yet.
 	ClosedTabs   []Tab
 
 	// Left Sidebar

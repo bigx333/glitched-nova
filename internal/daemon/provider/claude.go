@@ -907,6 +907,9 @@ func claudeEffortLevel(e protocol.ReasoningEffort) string {
 	}
 }
 
+// AnswersQuestions implements QuestionAdapter.
+func (a *ClaudeAdapter) AnswersQuestions() {}
+
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {

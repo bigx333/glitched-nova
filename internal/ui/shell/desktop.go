@@ -898,8 +898,7 @@ func SaveShellPrefs(st *state.AppState) error {
 	})
 }
 
-// ReopenTabs has the tabs of the last start open again, and KeepTabs keeps the
-// ones of this start as they change, so that a crash loses none.
+// ReopenTabs opens the tabs of the last start, as KeepTabs left them.
 func ReopenTabs(st *state.AppState) {
 	var saved state.SavedTabs
 	if preferences.Get(prefsTabsKey, &saved) {
@@ -907,12 +906,13 @@ func ReopenTabs(st *state.AppState) {
 	}
 }
 
-// KeepTabs belongs in the window's content.
+// KeepTabs saves the open tabs whenever they change, so that a crash loses none.
+// It belongs in the window's content.
 func KeepTabs(st *state.AppState) {
-	var last state.SavedTabs
+	last := st.OpenTabs()
 	ui.Watch(func() uint64 { return st.Track(state.DomainNav) }, func(_, _ uint64) {
-		tabs, ok := st.OpenTabs()
-		if !ok || tabs.Hub == last.Hub && tabs.Active == last.Active && slices.Equal(tabs.Tabs, last.Tabs) {
+		tabs := st.OpenTabs()
+		if tabs.Hub == last.Hub && tabs.Active == last.Active && slices.Equal(tabs.Tabs, last.Tabs) {
 			return
 		}
 		last = tabs

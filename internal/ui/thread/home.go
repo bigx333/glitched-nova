@@ -108,11 +108,6 @@ func HomeView(st *state.AppState) ui.Element {
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
-	ui.Watch(func() bool { return cs.Draft.Get() != "" || len(cs.Attachments.Get()) > 0 }, func(begun, _ bool) {
-		if begun {
-			st.StayHere()
-		}
-	})
 	if cs.Draft.Peek() != "" {
 		c.Post(func() {
 			if cs.Editor.Valid() {

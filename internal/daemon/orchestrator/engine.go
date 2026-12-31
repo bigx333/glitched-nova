@@ -1709,9 +1709,9 @@ func (e *Engine) startTurnLocked(
 
 	// A thread without a title gets one from its first message, at once so that no
 	// client shows it without. The effect then has a model write a better one.
-	if title := PromptTitle(p.Text); title != "" && shouldAutoTitle(thread.Title) {
+	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
 		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET title = ?, title_custom = 0 WHERE id = ? AND title = ?`,
+			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
 			Args: []any{title, thread.ID, thread.Title},
 		})
 		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{

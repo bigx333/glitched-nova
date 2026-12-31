@@ -7,34 +7,21 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-func tabRoutes(s *AppState) (ids []string, front string) {
+func tabNames(s *AppState) (names []string, front string) {
 	for _, tab := range s.Tabs {
-		name := string(tab.Route.Kind)
-		if tab.Route.ID != "" {
-			name = tab.Route.ID
-		}
-		ids = append(ids, name)
+		names = append(names, tab.Title)
 		if tab.ID == s.ActiveTabID {
-			front = name
+			front = tab.Title
 		}
 	}
-	return ids, front
-}
-
-func hubState(threads ...string) *AppState {
-	s := NewAppState(nil)
-	s.ActiveHub = HubProfileView{ID: "hub"}
-	var list []protocol.Thread
-	for _, id := range threads {
-		list = append(list, protocol.Thread{ID: id, Title: "T " + id})
-	}
-	s.ShowThreads(list)
-	return s
+	return names, front
 }
 
 func TestTabsReopen(t *testing.T) {
 	thread := func(id string) Route { return Route{Kind: RouteThread, ID: id} }
-	was := hubState("a", "b", "c")
+	was := NewAppState(nil)
+	was.ActiveHub = HubProfileView{ID: "hub"}
+	was.ShowThreads([]protocol.Thread{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}, {ID: "c", Title: "C"}})
 	was.Navigate(thread("a"))
 	was.NewTab(thread("b"))
 	was.NewTab(thread("c"))
@@ -42,47 +29,39 @@ func TestTabsReopen(t *testing.T) {
 	was.NewTab(thread("pending-1"))
 	was.TogglePinTab(was.Tabs[2].ID)
 	was.SelectTab(was.Tabs[slices.IndexFunc(was.Tabs, func(tab Tab) bool { return tab.Route.ID == "b" })].ID)
-	saved, ok := was.OpenTabs()
-	if !ok || len(saved.Tabs) != 4 {
-		t.Fatalf("saved %+v, %v", saved, ok)
+	saved := was.OpenTabs()
+
+	s := NewAppState(nil)
+	s.ActiveHub = HubProfileView{ID: "other"}
+	s.ReopenTabs(saved)
+	if got, _ := tabNames(s); !slices.Equal(got, []string{"New thread"}) {
+		t.Fatalf("tabs of another hub opened: %v", got)
 	}
 
-	for _, tc := range []struct {
-		name    string
-		threads []string
-		since   func(*AppState)
-		want    []string
-		front   string
-	}{
-		{"as it was", []string{"a", "b", "c"}, nil, []string{"c", "a", "b", "issues"}, "b"},
-		{"thread in front is gone", []string{"a", "c"}, nil, []string{"c", "a", "issues", "new"}, "new"},
-		{"all threads are gone", nil, nil, []string{"issues", "new"}, "new"},
-		{"a link was opened", []string{"a", "b", "c", "d"}, func(s *AppState) { s.Navigate(thread("d")) }, []string{"c", "a", "b", "issues", "d"}, "d"},
-		{"the same thread was opened", []string{"a", "b", "c"}, func(s *AppState) { s.Navigate(thread("a")) }, []string{"c", "b", "issues", "a"}, "a"},
-		{"something was typed", []string{"a", "b", "c"}, (*AppState).StayHere, []string{"c", "a", "b", "issues", "new"}, "new"},
-		{"another hub", []string{"a", "b", "c"}, func(s *AppState) { s.ActiveHub.ID = "other" }, []string{"new"}, "new"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := hubState()
-			s.ReopenTabs(saved)
-			if _, ok := s.OpenTabs(); ok {
-				t.Fatal("the saved tabs would be overwritten before they are open")
-			}
-			if tc.since != nil {
-				tc.since(s)
-			}
-			s.ShowThreads(hubState(tc.threads...).Threads)
-			s.ShowReopened()
-			if got, front := tabRoutes(s); !slices.Equal(got, tc.want) || front != tc.front {
-				t.Fatalf("tabs %v with %s in front, want %v with %s", got, front, tc.want, tc.front)
-			}
-			if _, ok := s.OpenTabs(); !ok {
-				t.Fatal("tabs aren't kept any more")
-			}
-			n := len(s.Tabs)
-			if s.ShowReopened(); len(s.Tabs) != n {
-				t.Fatal("they opened twice")
-			}
-		})
+	s.ActiveHub.ID = "hub"
+	s.ReopenTabs(saved)
+	want := []string{"C", "A", "B", "Issues"}
+	if got, front := tabNames(s); !slices.Equal(got, want) || front != "B" || !s.Tabs[0].Pinned || s.LastThreadID != "b" {
+		t.Fatalf("tabs %v with %s in front, last thread %s", got, front, s.LastThreadID)
+	}
+	if again := s.OpenTabs(); !slices.Equal(again.Tabs, saved.Tabs) || again.Active != saved.Active {
+		t.Fatalf("saved %+v, then %+v", saved, again)
+	}
+
+	// The hub lists A, says that C is archived, and that B is gone.
+	s.ShowThreads([]protocol.Thread{{ID: "a", Title: "A"}})
+	if got := s.ReopenedUnlisted(); !slices.Equal(got, []string{"c", "b"}) {
+		t.Fatalf("to ask about: %v", got)
+	}
+	if got, _ := tabNames(s); !slices.Equal(got, want) {
+		t.Fatalf("a list alone closed tabs: %v", got)
+	}
+	s.ReopenedIs(protocol.Thread{ID: "c", Title: "C renamed", Archived: true})
+	s.RemoveThread("b")
+	if got, front := tabNames(s); !slices.Equal(got, []string{"C renamed", "A", "New thread", "Issues"}) || front != "New thread" {
+		t.Fatalf("tabs %v with %s in front", got, front)
+	}
+	if got := s.ReopenedUnlisted(); slices.Contains(got, "c") || slices.Contains(got, "a") {
+		t.Fatalf("asks again about %v", got)
 	}
 }

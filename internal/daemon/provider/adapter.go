@@ -144,6 +144,9 @@ func FormatPromptSkillList(s SessionSkills) string {
 	return b.String()
 }
 
+// QuestionAdapter is a ProviderAdapter that supports SessionRequest.OneQuestion.
+type QuestionAdapter interface{ AnswersQuestions() }
+
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
 	ThreadID          string                   `json:"threadId,omitempty"`
@@ -170,8 +173,8 @@ type SessionRequest struct {
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
 	// OneQuestion is for a session that Nova asks something itself: SystemPrompt is
-	// all that the model is told, it gets no tools where the provider allows that,
-	// and the provider keeps no record of the conversation.
+	// all that the model is told, it can change nothing, and the provider keeps no
+	// record of the conversation. Only a QuestionAdapter can do that.
 	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`

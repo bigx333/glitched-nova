@@ -466,9 +466,6 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 	if len(ws.Captains) > 0 {
 		st.ShowCaptains(ws.Captains)
 	}
-	if len(ws.Threads) > 0 {
-		st.ShowReopened()
-	}
 	if len(ws.Hosts) > 0 {
 		st.SetHosts(protocol.HostListResult{Hosts: ws.Hosts, Deleted: ws.DeletedMachines})
 	}
@@ -1790,8 +1787,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
 		}
-		if snap.hasThreads && snap.hasCaptains && snap.hasSubagents {
-			st.ShowReopened()
+		if snap.hasThreads {
+			b.askReopened(ctx, st, cli)
 		}
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
@@ -3963,6 +3960,31 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// askReopened asks the hub about the threads of reopened tabs that its lists don't
+// have, and closes the tabs of those that are gone. The next Hydrate asks again
+// about the ones without an answer.
+func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli *client.Client) {
+	ids := st.ReopenedUnlisted()
+	epoch := st.HubEpoch()
+	for _, id := range ids {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			defer cancel()
+			th, err := cli.ThreadGet(ctx, id)
+			b.dispatchUI(st, func() {
+				var rpcErr *protocol.RPCError
+				switch {
+				case st.HubEpoch() != epoch:
+				case err == nil && th != nil:
+					st.ReopenedIs(*th)
+				case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound:
+					st.RemoveThread(id)
+				}
+			})
+		}()
+	}
 }
 
 func syncOpenTabTitles(st *state.AppState) bool {

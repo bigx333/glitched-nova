@@ -24,6 +24,8 @@ type titleAdapter struct {
 	asked  atomic.Int32
 }
 
+func (a *titleAdapter) AnswersQuestions() {}
+
 func (a *titleAdapter) Models(context.Context) ([]protocol.ModelInfo, error) {
 	return []protocol.ModelInfo{
 		{ID: "mock-large", ProviderID: provider.MockDriverID, Enabled: true},
@@ -109,19 +111,20 @@ func TestSmallModelWritesTheTitle(t *testing.T) {
 }
 
 func TestGivenTitlesStay(t *testing.T) {
-	st, ad, id := startTitled(t, provider.MockTurnScript{TextChunks: []string{"Another"}}, protocol.AppPreferences{}, "Mine", titlePrompt)
-	close(ad.gate)
-	waitUntil(t, 5*time.Second, func() bool { return len(ad.started()) > 0 }, "the turn never started")
-	if got := titleOf(t, st, id); got != "Mine" || ad.asked.Load() != 0 {
-		t.Fatalf("title %q, asked %d times", got, ad.asked.Load())
+	for _, given := range []string{"Mine", "Untitled"} {
+		st, ad, id := startTitled(t, provider.MockTurnScript{TextChunks: []string{"Another"}}, protocol.AppPreferences{}, given, titlePrompt)
+		close(ad.gate)
+		waitUntil(t, 5*time.Second, func() bool { return len(ad.started()) > 0 }, "the turn never started")
+		if got := titleOf(t, st, id); got != given || ad.asked.Load() != 0 {
+			t.Fatalf("title %q, asked %d times", got, ad.asked.Load())
+		}
 	}
 
 	// One that is given while the model writes stays as well, even the same one.
 	for _, given := range []string{"Mine", localTitle} {
 		st, ad, id := startTitled(t, provider.MockTurnScript{TextChunks: []string{"Another"}}, protocol.AppPreferences{}, "", titlePrompt)
 		waitUntil(t, 5*time.Second, func() bool { return ad.asked.Load() == 1 }, "the model wasn't asked")
-		custom := true
-		if _, err := st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: id, Title: &given, TitleCustom: &custom}); err != nil {
+		if _, err := st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: id, Title: &given}); err != nil {
 			t.Fatal(err)
 		}
 		dir := ad.started()[slices.IndexFunc(ad.started(), func(r provider.SessionRequest) bool { return r.OneQuestion })].Cwd
@@ -212,5 +215,54 @@ func TestPromptTitle(t *testing.T) {
 		if got := PromptTitle(in); got != want {
 			t.Errorf("PromptTitle(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// floodSession is a session of a real adapter in one respect: its reader waits
+// until each event is taken, and Close waits for the reader.
+type floodSession struct {
+	provider.Session
+	events chan provider.AgentEvent
+	ended  chan struct{}
+}
+
+func (s *floodSession) SendTurn(context.Context, provider.TurnInput) error {
+	go func() {
+		for range 500 {
+			s.events <- provider.AgentEvent{Kind: provider.EventToolCallUpdate}
+		}
+		close(s.events)
+		close(s.ended)
+	}()
+	return nil
+}
+func (s *floodSession) Events() <-chan provider.AgentEvent { return s.events }
+func (s *floodSession) Close() error                       { <-s.ended; return nil }
+
+type floodAdapter struct{ *provider.MockAdapter }
+
+func (floodAdapter) StartSession(context.Context, provider.SessionRequest, *provider.TurnControl) (provider.Session, error) {
+	return &floodSession{events: make(chan provider.AgentEvent), ended: make(chan struct{})}, nil
+}
+
+func TestAQuestionEndsThoughTheAgentGoesOn(t *testing.T) {
+	st := openTestStore(t)
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := eng.askOnce(context.Background(), floodAdapter{provider.NewMockAdapter()}, protocol.Thread{ID: "t"}, "m", "i", "q")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an answer after a tool call")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question never ended")
 	}
 }

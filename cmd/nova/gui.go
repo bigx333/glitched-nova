@@ -481,6 +481,7 @@ func runGUI(args []string) error {
 
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
 		var hubMgr *HubManager
+		keepTabs := !launchCfg.hubOverride().active() // A start with --hub is for once.
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
@@ -494,10 +495,10 @@ func runGUI(args []string) error {
 				AllowKeychain: true,
 			})
 			st.Hubs = hubMgr
-			if !launchCfg.hubOverride().active() {
+			hubMgr.LoadInitialProfiles()
+			if keepTabs {
 				shell.ReopenTabs(st)
 			}
-			hubMgr.LoadInitialProfiles()
 		}
 
 		paneMgr := panes.NewManager()
@@ -564,7 +565,9 @@ func runGUI(args []string) error {
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
-				shell.KeepTabs(st)
+				if keepTabs {
+					shell.KeepTabs(st)
+				}
 				renderGUIRoot(st, routes, paneMgr)
 			}),
 		})

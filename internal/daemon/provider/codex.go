@@ -872,6 +872,9 @@ func codexApprovalAndSandbox(mode protocol.PermissionMode) (approvalPolicy, sand
 	}
 }
 
+// AnswersQuestions implements QuestionAdapter.
+func (a *CodexAdapter) AnswersQuestions() {}
+
 // StartSession launches `codex app-server` over stdio JSON-RPC 2.0, completes
 // the `initialize` / `initialized` handshake, and starts or resumes a thread.
 func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
