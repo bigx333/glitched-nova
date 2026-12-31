@@ -118,6 +118,41 @@ func TestProviderModeEscapeStopsSteering(t *testing.T) {
 	}
 }
 
+func TestLoweringMessageWaitsEvenAfterConfirmation(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), runsOn)
+	e.start()
+	msg := e.send(protocol.MessageSendParams{Text: "read only", PermissionMode: protocol.PermissionPlan})
+	if msg == nil {
+		t.Fatal("a lowering message must be queued")
+	}
+	e.eng.session(e.thread).access.Report(protocol.PermissionPlan)
+	// A concurrent drain finds a busy turn with exactly the right access.
+	// It must still leave the message for its own turn.
+	defer e.eng.threadLocks.Lock(e.thread)()
+	e.eng.sendQueuedLocked(t.Context(), "", *msg)
+	left, err := e.st.ListQueuedMessages(t.Context(), e.thread)
+	if err != nil || len(left) != 1 || left[0].ID != msg.ID {
+		t.Fatalf("automatic drain steered a lowering message: %+v, %v", left, err)
+	}
+}
+
+func TestAccessStopDrainsProviderTurnWithoutARun(t *testing.T) {
+	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+	res, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+	if err != nil || res.Queued == nil {
+		t.Fatalf("follow-up did not hold the lowering message: %+v, %v", res, err)
+	}
+	// The provider leaves Plan before its first output opens a run.
+	as.access.Report(protocol.PermissionPlan)
+	as.access.Report(protocol.PermissionFullAccess)
+	waitPumpDone(t, as)
+	waitUntil(t, 5*time.Second, func() bool {
+		left, err := st.ListQueuedMessages(ctx, th.ID)
+		return err == nil && len(left) == 0 && runCount(t, ctx, st, th.ID) == 2
+	}, "access stop left the queue behind a follow-up")
+}
+
 func TestRunStartReportsLiveAccess(t *testing.T) {
 	for _, notification := range []bool{false, true} {
 		ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true})

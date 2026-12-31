@@ -113,8 +113,8 @@ func TestRunningAccessWaitsForConfirmation(t *testing.T) {
 			// A message itself can lower the thread before it is delivered.
 			a.reply <- nil
 			r, err = app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
-			if err != nil || r.Queued != nil || len(a.asked) != 1 || <-a.asked != protocol.PermissionPlan {
-				t.Fatalf("lower with steer: %+v, %v", r, err)
+			if err != nil || r.Queued == nil || len(a.asked) != 1 || <-a.asked != protocol.PermissionPlan {
+				t.Fatalf("lower with message: %+v, %v", r, err)
 			}
 		})
 	}
@@ -225,11 +225,18 @@ func TestStopDuringMessageAccessChange(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Error("stopped message accepted")
+		if err != nil {
+			t.Error("already queued message was rejected:", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("send stuck after Stop")
+	}
+	waitFor(t, func() bool {
+		got, err := app.ThreadGet(ctx, th.ID)
+		return err == nil && got.ActiveRunID == ""
+	}, "turn did not stop")
+	if queue, err := srv.Store().ListQueuedMessages(ctx, th.ID); err != nil || len(queue) != 1 || queue[0].Text != "read only" {
+		t.Fatalf("Stop must leave the message queued: %+v, %v", queue, err)
 	}
 	if len(a.Sessions()) != 1 || len(a.Sessions()[0].SentTurns()) != 1 || len(a.Sessions()[0].RecordedSteers()) != 0 {
 		t.Fatal("message reached agent despite Stop")
@@ -268,5 +275,79 @@ func TestMessageAccessWaitPreservesNewerChoice(t *testing.T) {
 	if err != nil || got.PermissionMode != newer || got.LivePermissionMode != protocol.PermissionPlan {
 		t.Fatalf("stored %q, live %q, err %v", got.PermissionMode, got.LivePermissionMode, err)
 	}
-	waitFor(t, func() bool { return len(a.Sessions()[0].RecordedSteers()) == 1 }, "message was not steered under Plan")
+	queue, err := srv.Store().ListQueuedMessages(ctx, th.ID)
+	if err != nil || len(queue) != 1 || queue[0].Settings == nil || queue[0].Settings.PermissionMode != protocol.PermissionPlan || len(a.Sessions()[0].RecordedSteers()) != 0 {
+		t.Fatalf("expected one queued Plan message: %+v, %v", queue, err)
+	}
+}
+
+func TestLoweringMessageGetsItsOwnTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply error
+		raise bool
+	}{
+		{"confirmed", nil, false},
+		{"stopped", provider.ErrUnsupported, false},
+		{"approved plan raises access", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			a := newAccessAdapter()
+			a.MockAdapter = provider.NewMockAdapter(planTurn())
+			srv := startTestServer(t, a)
+			app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+			th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess, InitialPrompt: "work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var card protocol.RuntimeRequest
+			waitFor(t, func() bool {
+				requests, err := srv.Store().ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID, Status: protocol.RequestStatusPending})
+				if err != nil || len(requests) != 1 {
+					return false
+				}
+				card = requests[0]
+				return true
+			}, "no plan")
+			a.reply <- tc.reply
+			res, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+			if err != nil || res.Queued == nil || res.Queued.Text != "read only" {
+				t.Fatalf("lowering message: %+v, %v", res, err)
+			}
+			if tc.reply == nil {
+				answer := protocol.RuntimeRequestResolution{Decision: "deny"}
+				if tc.raise {
+					answer = protocol.RuntimeRequestResolution{Decision: "allow", Access: protocol.PermissionAutoEdit}
+				}
+				if _, err := app.RequestResolve(ctx, protocol.RequestResolveParams{ThreadID: th.ID, ID: card.ID, Resolution: answer}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var turns []provider.TurnInput
+			var last *provider.MockSession
+			waitFor(t, func() bool {
+				turns = turns[:0]
+				for _, s := range a.Sessions() {
+					last = s
+					turns = append(turns, s.SentTurns()...)
+					if len(s.RecordedSteers()) != 0 {
+						t.Fatal("lowering message steered")
+					}
+				}
+				return len(turns) >= 2
+			}, "queued message never started")
+			if len(turns) != 2 || turns[1].Text != "read only" || turns[1].RunID == card.RunID || last.Request().Access.State().Upper != protocol.PermissionPlan {
+				t.Fatalf("turns %+v, access %+v", turns, last.Request().Access.State())
+			}
+			if queue, err := srv.Store().ListQueuedMessages(ctx, th.ID); err != nil || len(queue) != 0 {
+				t.Fatalf("queue after delivery: %+v, %v", queue, err)
+			}
+			if tc.raise {
+				if got, err := app.ThreadGet(ctx, th.ID); err != nil || got.PermissionMode != protocol.PermissionAutoEdit {
+					t.Fatalf("the plan did not keep its raise: %+v, %v", got, err)
+				}
+			}
+		})
+	}
 }

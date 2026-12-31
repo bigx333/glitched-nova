@@ -1383,25 +1383,25 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 	}
 
 	unlock := e.threadLocks.Lock(p.ThreadID)
-	defer func() { unlock() }()
-	lower := func(th protocol.Thread) error {
-		as, epoch := e.session(th.ID), e.threadStopEpoch(th.ID)
-		unlock()
-		e.lowerSessionAccess(ctx, as, th)
-		unlock = e.threadLocks.Lock(th.ID)
-		if e.threadStopEpoch(th.ID) != epoch {
-			return fmt.Errorf("%w: thread stopped during access change", store.ErrConflict)
-		}
-		return nil
+	var as *activeSession
+	var change protocol.Thread
+	res, err := e.prepareSendLocked(ctx, commandID, p, existingUserMsg, func(th protocol.Thread) {
+		as, change = e.session(th.ID), th
+	})
+	unlock()
+	// The queue and command receipt are durable before the old process can
+	// exit in response to the change. Stop remains available during the wait.
+	if as != nil {
+		e.lowerSessionAccess(ctx, as, change)
 	}
-	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, lower)
+	return res, err
 }
 
 func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
 	return e.prepareSendLocked(ctx, commandID, p, existingUserMsg, nil)
 }
 
-func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message, lower func(protocol.Thread) error) (_ protocol.MessageSendResult, err error) {
+func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message, lower func(protocol.Thread)) (_ protocol.MessageSendResult, err error) {
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
@@ -1474,27 +1474,6 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
 	}
 
-	if lower != nil && lowers && p.FromQueue == "" && thread.AtWork() {
-		// The settings are saved. Replaying preparation after the wait
-		// would overwrite a newer pick. Keep this message's own limit.
-		run := thread.ActiveRunID
-		if err := lower(thread); err != nil {
-			return protocol.MessageSendResult{}, err
-		}
-		if rec, err := e.receiptOf(ctx, commandID, thread.ID, sendReceiptTypes...); err != nil {
-			return protocol.MessageSendResult{}, err
-		} else if rec != nil {
-			return e.answerSendAgain(ctx, rec, p.Text)
-		}
-		thread, err = e.store.GetThread(ctx, thread.ID)
-		if err != nil {
-			return protocol.MessageSendResult{}, err
-		}
-		if thread.ActiveRunID != run {
-			return protocol.MessageSendResult{}, fmt.Errorf("%w: turn changed during access change", store.ErrConflict)
-		}
-	}
-
 	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
 		defer func() {
 			if err == nil {
@@ -1515,20 +1494,23 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		if p.Continues != "" { // The thread has gone on without it.
 			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
 		}
+		// A message that lowers access always gets its own turn. Even if
+		// the agent confirms, a plan answer may raise access before a steer.
+		if lowers && p.FromQueue == "" {
+			if lower != nil {
+				lower(thread)
+			}
+			p.PermissionMode = permMode
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
 		}
-		if p.FromQueue != "" && !e.turnHasSettingsOf(thread, p, permMode) {
-			// Steered into the turn that runs, it would run with that one's.
-			switch delivery {
-			case "steer": // Send now
-				delivery = "interrupt"
-			case "auto":
-				delivery = "queue"
-			}
+		if p.FromQueue != "" && delivery == "steer" && !e.turnHasSettingsOf(thread, p, permMode) {
+			delivery = "interrupt" // Send now needs a turn with the message's settings.
 		}
 		if e.stoppedTurnEnds(thread) {
 			// The turn that runs is ending: this message gets one of its own.
@@ -4506,7 +4488,8 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	stopEpoch := as.runStopEpoch
 	as.mu.Unlock()
 
-	if as.access.State().Stopping {
+	accessStop := as.access.State().Stopping
+	if accessStop {
 		as.markStop(true)
 		e.insertNotice(ctx, as.threadID, runID, "", "Nova stopped the agent because it couldn't confirm the access change. Your next message will start a new agent with the thread’s current access.")
 	}
@@ -4536,6 +4519,11 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	// A session that exits between turns emits no turn end, so a run still
 	// waiting for a follow-up ends here. Unanswered steers are re-sent below.
 	e.finishFollowUp(as, false)
+	if accessStop {
+		// Continue once the old process is gone, even if its follow-up
+		// had no run to settle. A user Stop still wins via the stop epoch.
+		e.drainAfterProviderTurn(as, stopEpoch)
+	}
 
 	// At-least-once steer ledger drain (Zeron pattern): if steers were queued
 	// into the dying session and never confirmed via EventSteered, re-dispatch
@@ -6173,7 +6161,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
-	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
+	if drain && runStatus == protocol.RunStatusCompleted && !as.access.State().Stopping && !e.closed.Load() {
 		e.drainNextQueued(as.threadID, thread.ProjectID, runID, runStopEpoch, managedSubagent, func(drained bool) {
 			if dequeued != nil {
 				dequeued()
@@ -6284,7 +6272,9 @@ func (e *Engine) sendQueuedLocked(ctx context.Context, projectID string, next pr
 		})
 	}
 	attIDs := attachmentIDs(next.Attachments)
-	p := queuedSendParams(next, attIDs, "auto")
+	// A turn may have started before this drain got the lock. Leave the
+	// message queued for its own turn even if the settings now agree.
+	p := queuedSendParams(next, attIDs, "queue")
 	if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
 		if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), next.ThreadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
 			gone()
@@ -6304,7 +6294,7 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession, runStopEpoch uint64) 
 	closed := as.closed
 	managedSubagent := as.managedSubagent
 	as.mu.Unlock()
-	if closed || e.closed.Load() {
+	if closed && !as.access.State().Stopping || e.closed.Load() {
 		return
 	}
 	thread, err := e.store.GetThread(context.Background(), as.threadID)
