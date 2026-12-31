@@ -124,7 +124,16 @@ func TestBackKeepsScrollPosition(t *testing.T) {
 	if y := sh.InboxScroll.Y(); y < inbox-2 || y > inbox+2 {
 		t.Errorf("the inbox is at %v, was left at %v", y, inbox)
 	}
-	// Opened anew, a chat shows its end.
+	// So it is when the chat is opened anew. Left at its end, it shows that.
+	sh.openThread(st, "n1")
+	advanceFrames(tt, 300*time.Millisecond)
+	if y := sh.ChatScroll.Y(); y > 2 {
+		t.Errorf("the chat opened at %v, was left at its start", y)
+	}
+	tapByLabel(t, tt, "Jump to latest")
+	advanceFrames(tt, 300*time.Millisecond)
+	sh.openThread(st, "n2")
+	advanceFrames(tt, 300*time.Millisecond)
 	sh.openThread(st, "n1")
 	advanceFrames(tt, 300*time.Millisecond)
 	if y := sh.ChatScroll.Y(); y < end-2 {

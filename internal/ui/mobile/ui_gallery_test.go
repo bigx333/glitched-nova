@@ -1778,6 +1778,14 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "captain-form-390", setup: captainScene(390, false)},
 		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-model-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.modelSheetSig.Set(true)
+		}},
+		{name: "captain-access-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.accessSheetSig.Set(true)
+		}},
 		{name: "captain-refused-390", setup: refusedScene(390)},
 		{name: "captain-refused-320", setup: refusedScene(320)},
 		{name: "captain-refused-keyboard", setup: keyboardScene},
