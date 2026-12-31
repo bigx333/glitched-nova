@@ -235,6 +235,36 @@ func openedScene(w, h float32) func(g *mobileGallery) {
 	}
 }
 
+// largerText makes the phone's text scale times larger for the test. The app
+// doesn't follow the system's text size yet.
+func largerText(t *testing.T, scale float32) {
+	usual := typeScale
+	t.Cleanup(func() { typeScale = usual })
+	for i := range typeScale {
+		typeScale[i].Size *= scale
+	}
+}
+
+// statusScene opens a chat on a Boat machine in the state vm, with changes in
+// its folder.
+func statusScene(width float32, id, vm string, scale float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		h, _ := g.st.HostByID("host-gal-boat")
+		boat := *h
+		boat.Sandbox = &protocol.HostSandboxMeta{SandboxID: "sb-gal-1", ProviderID: protocol.SandboxProviderBoat, SandboxState: vm}
+		g.st.UpsertHost(boat)
+		g.st.UpdateThreadCopies(id, func(th *protocol.Thread) {
+			th.HostID, th.Branch, th.WorktreeMode, th.WorktreePath = boat.ID, "main", "checkout", "/work/nova"
+			th.Effort, th.DiffStat = protocol.EffortMedium, &protocol.DiffStat{Additions: 128, Deletions: 14}
+		})
+		openChat(id)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -441,6 +471,21 @@ func usageScene(width float32, n int, open bool) func(*mobileGallery) {
 		g.st.SetRateLimits(list)
 		g.sh.ActiveTab = TabAgents
 		g.tt.Resize(width, galHeight)
+		g.settle()
+		if open {
+			g.tap("Usage limits")
+		}
+	}
+}
+
+// usagePooledScene shows two accounts of the hub's pool, one without usage.
+func usagePooledScene(open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		list := pooledUsage()
+		g.st.Backend = &usageHub{mockMobileBackend: g.be, list: list}
+		g.st.RateLimits = nil
+		g.st.SetRateLimits(list)
+		g.sh.ActiveTab = TabAgents
 		g.settle()
 		if open {
 			g.tap("Usage limits")
@@ -1574,6 +1619,16 @@ func mobileGalleryScenes() []mobileScene {
 			e.loading = func() bool { return true }
 		})},
 
+		// The composer of a chat on a sandbox, and the row below it.
+		{name: "status-captain-360", setup: statusScene(360, galCaptain, "running", 1)},
+		{name: "status-captain-430", setup: statusScene(430, galCaptain, "running", 1)},
+		{name: "status-captain-long-360", setup: statusScene(360, galCaptain, "stopping", 1)},
+		{name: "status-captain-text-360", setup: statusScene(360, galCaptain, "stopped", 1.3)},
+		{name: "status-captain-320", setup: statusScene(320, galCaptain, "running", 1)},
+		{name: "status-chat-360", setup: statusScene(360, galChat, "starting", 1)},
+		{name: "status-chat-430", setup: statusScene(430, galChat, "starting", 1)},
+		{name: "status-chat-text-360", setup: statusScene(360, galChat, "stopping", 1.3)},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
@@ -2051,6 +2106,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "usage", setup: usageScene(galWidth, 2, false)},
 		{name: "usage-many", setup: usageScene(galWidth, 8, false)},
 		{name: "usage-many-320", setup: usageScene(320, 8, false)},
+		{name: "usage-pooled", setup: usagePooledScene(false)},
+		{name: "usage-pooled-sheet", setup: usagePooledScene(true)},
 		{name: "usage-none", setup: usageScene(galWidth, 0, true)},
 		{name: "usage-sheet", setup: usageScene(galWidth, 2, true)},
 		{name: "usage-sheet-many-320", setup: usageScene(320, 8, true)},

@@ -116,10 +116,8 @@ func diffMark(add, del int) {
 
 // diffOf is what diffMark shows of th.
 func diffOf(th protocol.Thread) (add, del int) {
-	if th.DiffStat == nil {
-		return 0, 0
-	}
-	return th.DiffStat.Additions, th.DiffStat.Deletions
+	ds := state.ShownDiff(&th)
+	return ds.Additions, ds.Deletions
 }
 
 // diffWords says what diffMark shows, to follow a row's name.
