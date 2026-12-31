@@ -24,7 +24,7 @@ The first run, on `9140266e` the same day, had only the 80 rows of CHAT, COMP an
 
 - **Better**: CHAT-19 to CHAT-23 (to-do list and compaction), COMP-03 and COMP-04 (drafts), COMP-20 to COMP-22 (lists with the keyboard, Up for the last message).
 - **Worse**: nothing seen.
-- Not every old row was tried again. The scripts repeat about 50 of them. The group `scroll` (CHAT-01 to 05, 07 and 31) last ran on `beeb07fd`. The rest stands as in the first run: CHAT-06, 11, 15, 16, 28, 29 and 30, COMP-02, 08, 12, 16, 17, 18, 26 and 27, PERM-13, 14, 15 and 17.
+- Not every old row was tried again. The scripts repeat 59 of them, and CHAT-21 and CHAT-22 were repeated by hand. The group `scroll` (CHAT-01 to 05, 07 and 31) last ran on `beeb07fd`. The rest stands as in the first run: CHAT-06, 11, 15, 16, 28, 29 and 30, COMP-02, 08, 12, 16, 17, 18, 26 and 27, PERM-13, 14, 15 and 17.
 
 CAP-305 to CAP-308 cover the order and display of a turn, the reading position, the composer's keys, and plans and answers. #677 brings LIST-04 and LIST-06.
 
