@@ -1397,7 +1397,7 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
-		Version:    38,
+		Version:    40,
 		Name:       "runtime_request_files",
 		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
 	},
