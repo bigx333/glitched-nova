@@ -74,6 +74,7 @@ func (h *Hub) noteUsageProblem(id string, p usageProblem) {
 	h.mu.Unlock()
 	if before.text != p.text {
 		h.onUsage()
+		h.onChange() // pool.status shows the failure even when routing is off.
 	}
 }
 

@@ -325,22 +325,28 @@ func (h *Hub) quota(ctx context.Context, id string) protocol.PoolQuota {
 func (h *Hub) updateQuota(ctx context.Context, id string, fn func(protocol.PoolQuota) protocol.PoolQuota) protocol.PoolQuota {
 	ctx = context.WithoutCancel(ctx)
 	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
 	if _, err := h.store.GetPoolAccount(ctx, id); err != nil {
+		h.quotaMu.Unlock()
 		return protocol.PoolQuota{AccountID: id, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
 	}
 	next := fn(h.quota(ctx, id))
 	next.AccountID = id
+	recovered := false
 	if err := h.store.UpsertPoolQuota(ctx, next); err == nil && next.ObservedAt != nil {
 		// Fresh usage from response headers ends a failed refresh streak too.
 		// Keep any backoff for the usage endpoint.
 		h.mu.Lock()
 		if p := h.usageProblems[id]; p.text != "" && *next.ObservedAt > p.since {
 			h.usageProblems[id] = usageProblem{retryAt: p.retryAt}
+			recovered = true
 		}
 		h.mu.Unlock()
 	}
+	h.quotaMu.Unlock()
 	h.onUsage()
+	if recovered {
+		h.onChange()
+	}
 	return next
 }
 
