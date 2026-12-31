@@ -1332,6 +1332,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		InitialPrompt:  prompt,
 		AttachmentIDs:  attIDs,
 	}, ProjectGit{})
+	params.AccessBeforePlan = cs.beforePlan
 	if st.IsCloudProviderHost(params.HostID) {
 		params.BaseBranch = baseBranch
 	}

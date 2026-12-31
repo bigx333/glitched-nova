@@ -601,7 +601,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	}, func(_, _ uint64) {
 		s.leaveTakeovers(st)
 		for tid := range s.TakeoverMinimized {
-			if len(st.RequestsShownIn(tid)) == 0 {
+			if len(st.CardsAboveComposer(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
 			}
 		}

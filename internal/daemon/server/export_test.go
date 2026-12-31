@@ -447,3 +447,6 @@ func (s *Server) StallHubSettings() {
 func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
 	return s.agentSettings(ctx, driverID, model)
 }
+
+// ResumesAfterLimit is resumesAfterLimit.
+func (s *Server) ResumesAfterLimit(ctx context.Context) bool { return s.resumesAfterLimit(ctx) }

@@ -65,6 +65,7 @@ type Launch struct {
 	ProviderID   string       `json:"providerId,omitempty"`
 	ModelID      string       `json:"modelId,omitempty"`
 	Prompt       string       `json:"prompt,omitempty"`
+	Attachments  []Attachment `json:"attachments,omitempty"` // of the first message; filled in by the hub
 	Steps        []LaunchStep `json:"steps,omitempty"`
 	Error        string       `json:"error,omitempty"`
 	CaptainID    string       `json:"captainId,omitempty"`  // of a crew thread
