@@ -10,6 +10,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -27,6 +28,8 @@ type toolPage struct {
 	key     state.ItemKey
 	loading *ui.Signal[bool] // all of the output
 	raw     *ui.Signal[bool] // shows the call as the hub has it
+	steps   *ui.Signal[bool] // shows all steps of its subagent
+	from    *toolPage        // of the subagent whose step it is, or nil
 }
 
 func (sh *toolSheet) leaveHub() {
@@ -35,16 +38,20 @@ func (sh *toolSheet) leaveHub() {
 }
 
 func (s *Shell) openToolCall(threadID, itemID string) {
-	sh := s.tool
+	s.tool.show(threadID, itemID, nil)
+}
+
+func (sh *toolSheet) show(threadID, itemID string, from *toolPage) {
 	key := state.ItemKey{ThreadID: threadID, ItemID: itemID}
 	pg := sh.pages[key]
 	if pg == nil {
-		pg = &toolPage{key: key, loading: ui.NewSignal(false), raw: ui.NewSignal(false)}
+		pg = &toolPage{key: key, loading: ui.NewSignal(false), raw: ui.NewSignal(false), steps: ui.NewSignal(false)}
 		if sh.pages == nil {
 			sh.pages = make(map[state.ItemKey]*toolPage)
 		}
 		sh.pages[key] = pg
 	}
+	pg.from = from
 	sh.page.Set(pg)
 	sh.open.Set(true)
 }
@@ -54,13 +61,14 @@ func renderToolSheet(st *state.AppState, s *Shell) {
 	Sheet(s, sh.open, SheetSpec{Detents: []float32{0.9}, Label: "Tool call"}, func() {
 		ui.DynamicOn(sh.page.Get, func(pg *toolPage) {
 			if pg != nil {
-				renderToolPage(st, sh, pg)
+				renderToolPage(st, s, pg)
 			}
 		})
 	})
 }
 
-func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
+func renderToolPage(st *state.AppState, s *Shell, pg *toolPage) {
+	sh := s.tool
 	var last protocol.TurnItem // stays if the call goes
 	item := ui.NewMemoFunc(func() protocol.TurnItem {
 		_ = st.Track(state.DomainData)
@@ -83,6 +91,9 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 	}
 	ui.DynamicOn(func() titleParts { return newToolCall(item(), names).view }, func(title titleParts) {
 		ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			if pg.from != nil {
+				Button("mobile-tool-back", ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "chevron.left", AccessLabel: "Back"}).OnClick(func() { sh.page.Set(pg.from) })
+			}
 			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Role(ui.RoleHeading).Level(1).Label(title.head + title.tail).Children(func() {
 				title.render(func(s string) ui.Element { return Label(SheetTitle, s, style.Color{}) })
 			})
@@ -116,6 +127,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 				})
 			}, func() {
 				renderToolAsked(st, sh, pg, item, names)
+				renderSubagentSteps(st, s, pg, names)
 				ui.Show(func() bool {
 					track()
 					it := item()
@@ -191,6 +203,49 @@ func renderToolAsked(st *state.AppState, sh *toolSheet, pg *toolPage, item func(
 			}
 		})
 	}, slices.Equal)
+}
+
+// renderSubagentSteps shows what the subagent that the call started wrote,
+// thought and did. A tap on a call shows it, and leads back.
+func renderSubagentSteps(st *state.AppState, s *Shell, pg *toolPage, names toolview.Names) {
+	steps := func() []protocol.TurnItem {
+		steps, _ := chat.Steps(st, pg.key.ThreadID, pg.key.ItemID, pg.steps.Get())
+		return steps
+	}
+	left := func() int {
+		_, left := chat.Steps(st, pg.key.ThreadID, pg.key.ItemID, true)
+		return left
+	}
+	ui.Show(func() bool { return len(steps()) > 0 }, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			Label(MetaStrong, chat.SubagentSteps, theme.Roles.Text)
+			ui.DynamicOn(func() string { return chat.EarlierSteps(left(), pg.steps.Get()) }, func(label string) {
+				if label != "" {
+					Button("mobile-tool-steps", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() { pg.steps.Set(!pg.steps.Peek()) })
+				}
+			})
+			ui.For(steps, func(it protocol.TurnItem) string { return it.ID }, func(it protocol.TurnItem) {
+				switch it.Kind {
+				case protocol.TurnItemSubagentText:
+					s.messageMarkdown(false, func(o *markdown.Options) { markdown.View(it.OutputPreview, o).Style(style.Width(style.Fill)) })
+				case protocol.TurnItemSubagentThought:
+					ui.Column().Style(style.Width(style.Fill)).Children(func() {
+						renderThought(s, "reasoning-"+it.ID, func() string { return it.OutputPreview }, it.ID, chat.FindThinking)
+					})
+				default:
+					call := newToolCall(it, names)
+					Group(func() {
+						GroupRow("mobile-tool-step-"+it.ID, GroupRowSpec{
+							Leading: func() { IconTile(toolview.Of(it, "", names).Icon, nil) }, Title: call.title, Value: nonEmpty(call.failure, call.took), Chevron: true,
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							s.tool.show(pg.key.ThreadID, it.ID, pg)
+						})
+					})
+				}
+			})
+		})
+	})
 }
 
 func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem, names toolview.Names, track func()) {

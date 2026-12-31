@@ -464,6 +464,9 @@ func continues(ev, next protocol.RealtimeEvent) bool {
 		text, from, to = a.Delta, a.Offset, b.Offset
 	} else if a, b := ev.Delta.Reasoning, next.Delta.Reasoning; a != nil && b != nil {
 		text, from, to = a.Delta, a.Offset, b.Offset
+		if !a.SameThought(b) {
+			return false // The next one starts a block.
+		}
 	}
 	return from == nil || to == nil || *from+len(text) == *to
 }

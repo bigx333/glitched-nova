@@ -3,7 +3,10 @@ package provider
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+
+	"glitched-nova/internal/protocol"
 )
 
 // blocksOf joins the pieces that have the same block ID, in order.
@@ -52,6 +55,7 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"thinking","thinking":"Sub thinks."},{"type":"text","text":"Sub says."}]}}`,
 		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_start","index":0,"content_block":{"type":"text"}}}`,
 		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_stop","index":0}}`,
+		`{"type":"user","parent_tool_use_id":"toolu_bg","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_sub","content":"ok"}]}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"rd."}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
 		// The same index in the next message.
@@ -67,35 +71,85 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 		s.handleLine([]byte(line))
 	}
 	evs := drainEvents(s.events)
-	checkBlocks(t, evs, []string{"One word.", "Sub says.", "Two.", "Three.", "Four."}, []string{"Sub thinks.", "Hm."})
-	// Only the subagent's call came in the middle of the agent's text.
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	// Only the subagent's work came in the middle of the agent's text.
+	var work []string
 	for _, ev := range evs {
-		if sub := ev.ToolCallUpdate != nil; ev.MidBlock != sub {
+		sub := ev.ToolCallUpdate
+		if ev.MidBlock != (sub != nil) {
 			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
 		}
-		if d := ev.TextDelta; d != nil && d.Delta == "Sub says." && d.MessageID != "" {
-			t.Errorf("the subagent's text would answer a steer as message %q", d.MessageID)
+		if sub == nil {
+			continue
 		}
+		work = append(work, string(sub.Kind)+" "+string(sub.Phase)+" "+sub.OutputPreview)
+		if sub.ParentID != "toolu_bg" {
+			t.Errorf("%s is under %q, want the call that started the subagent", sub.Kind, sub.ParentID)
+		}
+		if sub.MessageID != "" {
+			t.Errorf("the subagent's %s would answer a steer as message %q", sub.Kind, sub.MessageID)
+		}
+	}
+	if want := []string{"file_read running ", "subagent_thought done Sub thinks.", "subagent_text done Sub says.", "file_read done ok"}; !slices.Equal(work, want) {
+		t.Errorf("the subagent's work is %q, want %q", work, want)
 	}
 }
 
-// A block that is interrupted never stops. What waits for its end must still
-// come before the end of the turn.
-func TestClaudeShowsSubagentTextOfInterruptedTurn(t *testing.T) {
+// The answer to a steer is told by the ID of the agent's message, which a
+// subagent in the background must not change.
+func TestClaudeKeepsItsMessageBesideSubagent(t *testing.T) {
 	s := newContextTestClaudeSession(SessionRequest{})
 	for _, line := range []string{
 		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text"}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One wo"}}}`,
+		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"message_start","message":{"id":"sub1"}}}`,
 		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"text","text":"Sub says."}]}}`,
-		`{"type":"result","subtype":"error_during_execution","is_error":true}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"rd."}}}`,
 	} {
 		s.handleLine([]byte(line))
 	}
-	evs := drainEvents(s.events)
-	checkBlocks(t, evs, []string{"One wo", "Sub says."}, nil)
-	if last := evs[len(evs)-1]; last.Kind != EventTurnCompleted {
-		t.Errorf("%s came after the end of the turn", last.Kind)
+	for _, ev := range drainEvents(s.events) {
+		if d := ev.TextDelta; d != nil && d.MessageID != "m1" {
+			t.Errorf("%q came as message %q, want m1", d.Delta, d.MessageID)
+		}
+	}
+}
+
+// The turn can end while a subagent works on in the background. Its command
+// goes on until its own result, or until the work is over without one.
+func TestClaudeKeepsBackgroundSubagentsCalls(t *testing.T) {
+	sub := func(id string) string {
+		return `{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{"command":"make"}}]}}`
+	}
+	s := newContextTestClaudeSession(SessionRequest{})
+	for _, line := range []string{
+		`{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_bg","is_backgrounded":true}`,
+		sub("toolu_ends"), sub("toolu_stopped"),
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_own","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"result","subtype":"success","result":"Done."}`,
+		`{"type":"user","parent_tool_use_id":"toolu_bg","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_ends","content":"built"}]}}`,
+		sub("toolu_later"),
+		`{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped"}`,
+	} {
+		s.handleLine([]byte(line))
+	}
+	var got []string
+	for _, ev := range drainEvents(s.events) {
+		switch tc := ev.ToolCallUpdate; {
+		case ev.Kind == EventTurnCompleted:
+			got = append(got, "turn over")
+		case ev.CommandOutputChunk != nil:
+			got = append(got, "output "+ev.CommandOutputChunk.Chunk)
+		case tc != nil && tc.Phase == protocol.TurnPhaseDone:
+			got = append(got, strings.TrimSpace(tc.ItemID+" "+tc.ToolName+" "+tc.OutputPreview))
+		}
+	}
+	if len(got) > 2 {
+		slices.Sort(got[len(got)-2:]) // They end together.
+	}
+	if want := []string{"toolu_own Bash", "turn over", "output built", "toolu_ends Bash built", "toolu_later Bash", "toolu_stopped Bash"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
