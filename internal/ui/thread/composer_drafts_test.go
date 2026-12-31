@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -317,6 +318,40 @@ func TestAFileGoesToTheDraftItWasPickedFor(t *testing.T) {
 	}
 	if n := len(a.st.Draft("th-1").Files); n != 2 {
 		t.Errorf("%d files are kept, want 2", n)
+	}
+}
+
+func TestALongPasteThatFailsGoesToTheDraftItWasPastedIn(t *testing.T) {
+	text := strings.Repeat("0123456789\n", 4000) + "end"
+	for name, since := range map[string][]string{"another thread is open": {"th-2"}, "it is open again": {"th-2", "th-1"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir()) // for the file of the paste
+			a := openDraftApp(t, nil, true)
+			a.open("th-1")
+			a.write("Look at this:")
+			a.backend.uploadErr = errors.New("no hub")
+			a.backend.during = func() {
+				for _, id := range since {
+					a.st.Navigate(state.Route{Kind: state.RouteThread, ID: id})
+					ui.Flush()
+				}
+			}
+			a.SetClipboard(text)
+			a.Key(ui.Cmd, ui.KeyV)
+			a.Frame()
+			for _, id := range []string{"th-2", "th-1", "th-2"} {
+				a.open(id)
+			}
+			if len(a.backend.uploads) != 1 {
+				t.Fatalf("%d uploads", len(a.backend.uploads))
+			}
+			if got, want := a.st.Draft("th-1").Text, "Look at this:\n\n"+text; got != want {
+				t.Errorf("its draft has %d bytes, want %d", len(got), len(want))
+			}
+			if got := a.st.Draft("th-2"); !got.Empty() {
+				t.Errorf("the other thread's draft has %d bytes", len(got.Text))
+			}
+		})
 	}
 }
 
