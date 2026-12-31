@@ -178,16 +178,16 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	renderChatFind(st, s, threadID, shown.Get)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
 	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
-		Children(func() { renderChatRows(st, s, threadID, rows, keys, shown) })
+		Children(func() { renderChatRows(st, s, threadID, rows, keys, shown.Get, shown.Set) })
 	return func() float32 { return area.Size().Get().Height }
 }
 
-func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string, shown *ui.Signal[*chat.JumpList]) {
+func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string, shown func() *chat.JumpList, show func(*chat.JumpList)) {
 	chat.Jump{
 		Thread:  threadID,
 		History: func() *chat.History { return s.history(st, threadID) },
 		Row:     func(messageID string) int { return slices.Index(keys(), messageRowKey(messageID)) },
-		List:    shown.Get,
+		List:    shown,
 	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
@@ -273,7 +273,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
 			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
-			shown.Set(&chat.JumpList{
+			show(&chat.JumpList{
 				Show: func(row int) {
 					place.Linked()
 					list.HoldPlace()
@@ -284,7 +284,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				OlderFor: earlier.page,
 			})
 			ui.OnCleanup(func() {
-				shown.Set(nil)
+				show(nil)
 				view.gone = true
 				if s.chatView == view {
 					s.chatView = nil
