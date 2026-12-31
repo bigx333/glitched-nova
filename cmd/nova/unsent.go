@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -91,6 +93,43 @@ func keepUnsent(st *state.AppState, dir string) {
 		_ = lock.Fd() // Held as long as the list is in use.
 		return writeUnsent(path, all)
 	}, nil)
+}
+
+const (
+	firstHubRetry = 5 * time.Second
+	lastHubRetry  = 30 * time.Second
+)
+
+// retryForUnsent has connect try again, less and less often, as long as messages
+// wait for a hub that the app didn't reach. A connection that was cut comes back by
+// itself.
+func retryForUnsent(ctx context.Context, st *state.AppState, connect func(context.Context) error, first time.Duration) {
+	var (
+		mu     sync.Mutex
+		timer  *time.Timer
+		delay  = first
+		wanted time.Time
+	)
+	st.OnHubWanted = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer != nil || ctx.Err() != nil {
+			return
+		}
+		if time.Since(wanted) > 4*lastHubRetry { // The hub was there in between.
+			delay = first
+		}
+		wanted = time.Now()
+		timer = time.AfterFunc(delay, func() {
+			mu.Lock()
+			timer = nil
+			mu.Unlock()
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			_ = connect(ctx) // shown in the window
+		})
+		delay = min(2*delay, lastHubRetry)
+	}
 }
 
 // removeUnsentForHub drops what waits for a hub that was removed. An app that is

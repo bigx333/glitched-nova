@@ -484,6 +484,10 @@ type AppState struct {
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string
+	// OnHubWanted, when set, hears that messages wait for the active hub and
+	// nothing tries to reach it: again after each try that failed.
+	OnHubWanted func()
+
 	// AddToNewThread puts d into the draft of a new thread, and returns what opens
 	// it. If nil, it is that of the desktop.
 	AddToNewThread func(d ComposerDraft) (open func())

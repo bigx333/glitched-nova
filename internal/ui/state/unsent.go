@@ -195,7 +195,25 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	} else {
 		msgs = append(msgs, msg)
 	}
-	return msg, true, s.changeUnsent(threadID, msgs)
+	if err := s.changeUnsent(threadID, msgs); err != nil {
+		return msg, false, err
+	}
+	s.wantHub()
+	return msg, true, nil
+}
+
+// wantHub asks for a connection if there is none, and none on its way, and
+// something waits for it.
+func (s *AppState) wantHub() {
+	if s.Connection != ConnDisconnected || s.OnHubWanted == nil {
+		return
+	}
+	for _, msgs := range s.UnsentMessages {
+		if slices.ContainsFunc(msgs, func(m UnsentMessage) bool { return s.forThisHub(m) && s.GoesOut(m) }) {
+			s.OnHubWanted()
+			return
+		}
+	}
 }
 
 // SentUnsent says that the hub has a message. Those behind it go out.
@@ -278,6 +296,7 @@ func (m UnsentMessage) Draft() ComposerDraft {
 func (s *AppState) SetConnection(now ConnectionStatus) {
 	was := s.Connection
 	s.Connection = now
+	s.wantHub()
 	if now != ConnConnected || was == ConnConnected {
 		return
 	}

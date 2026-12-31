@@ -202,6 +202,7 @@ func main() {
 		})
 		mygo.App.OnQuit(cleanup)
 
+		retryForUnsent(bgCtx, st, hubMgr.Reconnect, firstHubRetry)
 		reconnect := func() {
 			go func() {
 				rCtx, cancel := context.WithTimeout(bgCtx, 5*time.Second)

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
@@ -96,5 +98,27 @@ func TestUnsentMessagesOfAnOlderPhoneApp(t *testing.T) {
 	kept, err := readUnsent(filepath.Join(dir, clientUnsentFileName))
 	if err != nil || len(kept["th"]) != 2 || kept["th"][1].Text != "old" || !kept["th"][1].MayHaveArrived || kept["th"][1].Waiting {
 		t.Errorf("kept %+v, %v", kept, err)
+	}
+}
+
+// The app looks for a hub that it didn't reach, as long as a message waits for it.
+func TestHubIsTriedAgainForWaitingMessages(t *testing.T) {
+	st := awayApp(t.TempDir(), "h")
+	tries := make(chan struct{}, 10)
+	retryForUnsent(t.Context(), st, func(context.Context) error { tries <- struct{}{}; return nil }, time.Millisecond)
+	st.SetConnection(state.ConnDisconnected)
+	time.Sleep(20 * time.Millisecond)
+	if len(tries) != 0 {
+		t.Fatal("tried without need")
+	}
+	st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "hello"}, nil, false, true)
+	for range 3 {
+		select {
+		case <-tries:
+		case <-time.After(5 * time.Second):
+			t.Fatal("not tried")
+		}
+		st.SetConnection(state.ConnReconnecting)
+		st.SetConnection(state.ConnDisconnected) // It failed.
 	}
 }

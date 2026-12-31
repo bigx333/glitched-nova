@@ -860,6 +860,10 @@ func runGUI(args []string) error {
 			routeURL(raw)
 		}
 
+		if hubMgr != nil {
+			retryForUnsent(bgCtx, st, hubMgr.RetryConnection, firstHubRetry)
+		}
+
 		// Background hub connection (remote VPS hub directly, or local daemon discovery/autostart),
 		// hydration, and realtime event stream. Runs strictly off the UI thread so the native
 		// window opens immediately with zero freeze.
