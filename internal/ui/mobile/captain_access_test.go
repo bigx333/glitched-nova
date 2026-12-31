@@ -11,15 +11,12 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// The header of a Captain's chat shows and changes its access, both in a chat
+// The message box of a Captain's chat shows and changes its access, both in a chat
 // opened from a list and on the Chat tab.
 func TestPhoneCaptainAccess(t *testing.T) {
 	const autoEdit = "Approve for me, Edit files automatically; ask before shell commands"
 	for _, onTab := range []bool{false, true} {
 		hub, st, sh, tt := settingsPhone(t)
-		if _, ok := tt.Find("Captain access: Ask for approval"); ok {
-			t.Fatal("a plain chat has the button of a Captain")
-		}
 		st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", PermissionMode: protocol.PermissionFullAccess, Status: protocol.ThreadStatusIdle})
 		sh.openThread(st, "cap-1")
 		if onTab {
@@ -30,7 +27,7 @@ func TestPhoneCaptainAccess(t *testing.T) {
 		advanceFrames(tt, 600*time.Millisecond)
 		has := func() protocol.PermissionMode { th, _ := st.FindThread("cap-1"); return th.PermissionMode }
 
-		tapByLabel(t, tt, "Captain access: Full access")
+		tapByLabel(t, tt, "Access Full access")
 		advanceFrames(tt, 600*time.Millisecond)
 		tapByLabel(t, tt, autoEdit)
 		advanceFrames(tt, 600*time.Millisecond)
@@ -39,11 +36,11 @@ func TestPhoneCaptainAccess(t *testing.T) {
 		}
 
 		hub.refuse = func(int) bool { return true }
-		tapByLabel(t, tt, "Captain access: Approve for me")
+		tapByLabel(t, tt, "Access Approve for me")
 		advanceFrames(tt, 600*time.Millisecond)
 		tapByLabel(t, tt, "Full access, Run commands and edit files without asking")
 		advanceFrames(tt, 600*time.Millisecond)
-		if _, ok := tt.Find("Captain access: Approve for me"); !ok || has() != protocol.PermissionAutoEdit || hub.n != 2 {
+		if _, ok := tt.Find("Access Approve for me"); !ok || has() != protocol.PermissionAutoEdit || hub.n != 2 {
 			t.Fatalf("on the Chat tab %v: after a refusal access = %s after %d calls", onTab, has(), hub.n)
 		}
 		if !slices.ContainsFunc(st.Toasts, func(n state.Toast) bool {
