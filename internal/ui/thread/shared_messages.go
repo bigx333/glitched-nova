@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/timeline"
 )
 
 // What the phone's messages share with the desktop's.
@@ -22,30 +25,66 @@ type MessageFile struct {
 func MessageFiles(m protocol.Message) []MessageFile {
 	var files []MessageFile
 	for _, pt := range m.Parts {
+		if !timeline.NamesFile(pt) {
+			continue
+		}
 		icon := "doc.text"
 		switch pt.Type {
 		case "drive_ref":
 			icon = "externaldrive"
 		case "diff_ref":
 			icon = "doc.on.doc"
-		case "mention":
-		default:
-			if pt.Path == "" {
-				continue
-			}
 		}
 		files = append(files, MessageFile{Part: pt, Label: cmp.Or(pt.Path, pt.Filename, pt.Text), Icon: icon})
 	}
 	return files
 }
 
+// BubbleColors returns the fill and the border of a user's message. While the
+// agent doesn't have it yet, they are quieter: providers such as Claude take one
+// only once their current step ends. The text and its links stay as they are, to
+// be readable.
+func BubbleColors(p theme.Palette, waiting bool) (fill, border mygostyle.Color) {
+	fill, border = p.Card.Mix(p.Accent, 0.094), p.Border.Mix(p.Accent.Alpha(0.38), 0.55)
+	if waiting {
+		return p.Canvas.Mix(fill, 0.35), p.Canvas.Mix(p.Border, 0.7)
+	}
+	return fill, border
+}
+
+// WaitingClock stands beside the time of a message that the agent doesn't have
+// yet.
+func WaitingClock(waiting func() bool, size float32) {
+	ui.Show(waiting, func() {
+		theme.Icon("clock", size, mygostyle.Palette.TextMuted).Label(WaitingLabel).Style(mygostyle.NoShrink(true))
+	})
+}
+
+// WaitingLabel is what the clock is called for assistive technology.
+const WaitingLabel = "Waiting for the agent"
+
 // ModelName is what a message says of the model that wrote it.
 func ModelName(st *state.AppState, modelID string) string { return modelDisplayName(st, "", modelID) }
 
-// AgentMessageTime is when m settled, or zero while it still streams.
-func AgentMessageTime(m *protocol.Message) time.Time {
+// AgentMessageTime is when m, of threadID, settled, or zero while its agent may
+// still write. That is also so for the last message of a run that goes on, in
+// whichever state: it is complete after each block of text, and streams again
+// with the next.
+func AgentMessageTime(st *state.AppState, threadID string, m *protocol.Message) time.Time {
 	if m == nil || m.Status == "streaming" {
 		return time.Time{}
+	}
+	st.Track(state.DomainThreads)
+	if th, ok := st.KnownThread(threadID); ok && m.RunID != "" && th.ActiveRunID == m.RunID {
+		msgs := st.MessagesFor(threadID)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == protocol.RoleAssistant && msgs[i].RunID == m.RunID {
+				if msgs[i].ID == m.ID {
+					return time.Time{}
+				}
+				break
+			}
+		}
 	}
 	if m.UpdatedAt.IsZero() {
 		return m.CreatedAt
@@ -71,7 +110,11 @@ func untilRelativeChange(now, ts time.Time) time.Duration {
 
 // RelativeTime returns how long ago at was, for a label: a view that shows it
 // updates as time passes. Call it while building the label, once at is set.
-func RelativeTime(at func() time.Time) func() string {
+func RelativeTime(at func() time.Time) func() string { return FollowTime(at, state.FormatRelativeAgo) }
+
+// FollowTime is RelativeTime in the words of format, which change no sooner than
+// those of state.FormatRelativeAgo.
+func FollowTime(at func() time.Time, format func(now, at time.Time) string) func() string {
 	c := ui.Current()
 	tick := ui.NewSignal(0)
 	type wake struct {
@@ -91,7 +134,7 @@ func RelativeTime(at func() time.Time) func() string {
 	})
 	return func() string {
 		_ = wakeFn()
-		return state.FormatRelativeAgo(c.Now(), at())
+		return format(c.Now(), at())
 	}
 }
 

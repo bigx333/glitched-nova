@@ -36,6 +36,12 @@ type tokenBox struct {
 
 	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
 	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
+	beforeDial   atomic.Pointer[func()] // Runs once, while the hub connects.
+	other        atomic.Pointer[http.HandlerFunc] // It has novad's port.
+	address      atomic.Pointer[string] // Where the provider says novad is now, if not at proxy.
+	afterSetup   atomic.Pointer[func()] // Runs once, before the hub saves a setup that worked.
+	works        atomic.Bool            // novad says that it has a run.
+	answers      sync.Map               // Part of a command to what it prints.
 
 	mu       sync.Mutex
 	staged   string
@@ -52,6 +58,10 @@ func newTokenBox(t *testing.T) *tokenBox {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
+		if other := b.other.Load(); other != nil {
+			(*other)(w, r)
+			return
+		}
 		if r.Header.Get("Authorization") == b.fail.Load() {
 			if b.proxyRefuses.Load() {
 				http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
@@ -63,6 +73,22 @@ func newTokenBox(t *testing.T) *tokenBox {
 		if r.URL.Path == "/api/ws-ticket" && r.Header.Get("Authorization") == "" {
 			http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
 			return
+		}
+		if r.URL.Path == "/healthz" && b.works.Load() {
+			resp, err := http.Get(novad.URL() + "/healthz")
+			if err != nil {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			var health protocol.HealthStatus
+			_ = json.NewDecoder(resp.Body).Decode(&health)
+			health.ActiveRuns = 1
+			_ = json.NewEncoder(w).Encode(health)
+			return
+		}
+		if before := b.beforeDial.Load(); before != nil && r.URL.Path == "/ws" && b.beforeDial.CompareAndSwap(before, nil) {
+			(*before)()
 		}
 		target, _ := url.Parse(novad.URL())
 		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
@@ -132,6 +158,30 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 			run()
 		}
 	}
+	answer := ""
+	b.answers.Range(func(part, prints any) bool {
+		if strings.Contains(params.Command, part.(string)) {
+			answer = prints.(string)
+		}
+		return answer == ""
+	})
+	if strings.HasSuffix(params.Command, "/host-id") {
+		if f := b.afterSetup.Swap(nil); f != nil {
+			(*f)()
+		}
+		id, err := os.ReadFile(filepath.Join(b.dir, "host-id"))
+		return protocol.SandboxExecResult{Stdout: string(id)}, err
+	}
+	if answer == "" && strings.Contains(params.Command, askPort) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if answer = "nova-port:nobody\n"; b.up {
+			answer = "nova-port:novad\n"
+		}
+	}
+	if answer != "" {
+		return protocol.SandboxExecResult{Stdout: answer}, nil
+	}
 	return b.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
@@ -162,7 +212,11 @@ func (b *tokenBox) setToken(token string) {
 }
 
 func (b *tokenBox) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {
-	return sandbox.EndpointInfo{Transport: sandbox.EndpointHTTPSProxy, HTTPURL: b.proxy.URL, WSURL: "ws" + strings.TrimPrefix(b.proxy.URL, "http") + "/ws"}, nil
+	at := b.proxy.URL
+	if now := b.address.Load(); now != nil {
+		at = *now
+	}
+	return sandbox.EndpointInfo{Transport: sandbox.EndpointHTTPSProxy, HTTPURL: at, WSURL: "ws" + strings.TrimPrefix(at, "http") + "/ws"}, nil
 }
 
 func (b *tokenBox) accepts(token string) bool {

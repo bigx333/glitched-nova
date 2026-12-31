@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
@@ -144,6 +145,17 @@ func galleryScenes() []galleryScene {
 			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
 			openThread(galleryChatThread)(g)
 		}},
+		{name: "home-plan-mode", setup: func(g *gallery) {
+			nav(state.Route{Kind: state.RouteNew})(g)
+			g.settle()
+			g.clickAccessPrefix("Access: ")
+			g.clickAccessPrefix("Plan mode")
+		}},
+		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-approved", setup: planScene("allow", "")},
+		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
+		{name: "chat-answers", setup: answersScene(false)},
+		{name: "chat-answers-dismissed", setup: answersScene(true)},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},
@@ -201,6 +213,10 @@ func galleryScenes() []galleryScene {
 		{name: "settings-project-github", setup: gallerySync("proj-hub", nil)},
 		{name: "settings-project-github-on", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Enabled: true, Repo: "acme/glitched-nova", Account: "maya"})},
 		{name: "settings-project-github-problem", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Repo: "acme/glitched-nova", Account: "maya", Problem: "The repository became public, so the sync stopped. Turn it on again if its issues may be public too."})},
+		{name: "settings-instructions", setup: func(g *gallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+		}},
 		{name: "settings-usage", setup: nav(state.Route{Kind: state.RouteSettings, Section: "usage"})},
 		{name: "command-palette", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
@@ -268,6 +284,20 @@ func galleryScenes() []galleryScene {
 				g.tt.Frame()
 			}
 		}},
+		{name: "delete-work-confirm", setup: func(g *gallery) {
+			g.st.ConfirmWorkLoss("this thread", []protocol.WorkLoss{
+				{ID: "a", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-7f21", Branch: "nova/subagent-7f21", Changed: []string{"internal/store/copy.go", "internal/store/copy_test.go"}, ChangedCount: 2,
+					Ignored: []string{".env", "node_modules/"}, IgnoredCount: 2, Commits: []string{"“Copy the store in one go”"}, CommitCount: 1, CommitsKept: true},
+				{ID: "b", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-90cc", Changed: []string{"a.go", "b.go", "c.go", "d.go", "e.go"}, ChangedCount: 23},
+			}, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+		}},
+		{name: "delete-work-confirm-many", setup: func(g *gallery) {
+			var losses []protocol.WorkLoss
+			for i := range 9 {
+				losses = append(losses, protocol.WorkLoss{ID: fmt.Sprint(i), Path: fmt.Sprintf("/home/user/.glitched-nova/worktrees/atlas/subagent-%d", i), Changed: []string{"main.go"}, ChangedCount: 1})
+			}
+			g.st.ConfirmWorkLoss("this thread", losses, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+		}},
 		{name: "delete-sandbox-confirm", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteThreads})
 			g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{{
@@ -288,7 +318,7 @@ func galleryScenes() []galleryScene {
 		{name: "crew-list-narrow", setup: crewList(860)},
 		{name: "crew-list-nobody-works", setup: func(g *gallery) {
 			crewList(1440)(g)
-			g.st.CaptainRosters = nil
+			g.st.CaptainRosters, g.st.Subagents = nil, nil
 			for i := range g.st.Threads {
 				if th := &g.st.Threads[i]; th.CaptainID == placesCaptain {
 					th.Status, th.ActiveRunID, th.NeedsAttention = protocol.ThreadStatusIdle, "", false
@@ -570,5 +600,47 @@ func crewList(width float32) func(*gallery) {
 		}
 		g.st.Touch(state.DomainThreads, state.DomainMessages)
 		g.settle()
+	}
+}
+
+const galleryPlan = "## Wrap long code lines\n\nThe chat cuts off code that is wider than the column. Lines should wrap up to 200 columns and scroll beyond that.\n\n### Steps\n\n1. Add `WrapCode` to `markdown.Options`, on by default.\n2. In `code.go`, measure the longest line first: Wrap up to 200 columns, scroll beyond.\n3. Keep the line numbers beside the first row of a wrapped line.\n\n### Checks\n\n- `go test ./internal/ui/markdown`\n- Pictures of a wide block, light and dark"
+
+// planScene has the agent of a thread hand in a plan, answered with decision
+// and note.
+func planScene(decision, note string) func(*gallery) {
+	return func(g *gallery) {
+		tid := galleryChatThread
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
+		phase := protocol.TurnPhaseRunning
+		g.st.ActiveRequests[tid] = nil
+		if decision == "" {
+			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}
+		} else {
+			phase = protocol.TurnPhaseDone
+		}
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. This is the plan."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openThread(tid)(g)
+	}
+}
+
+// answersScene has the user answer or dismiss questions of the agent.
+func answersScene(dismissed bool) func(*gallery) {
+	return func(g *gallery) {
+		tid := galleryChatThread
+		asked := protocol.AskedCall{Dismissed: dismissed, Asked: []protocol.AskedQuestion{{Question: "Which index should the sidebar use?"}, {Question: "What else belongs in this change?"}}}
+		if !dismissed {
+			asked.Asked[0].Answers = []string{"Partial index on active threads"}
+			asked.Asked[1].Answers = []string{"A test with 5,000 threads", "Keep the old index until the next release, so that a hub can go back"}
+		}
+		meta, _ := json.Marshal(asked)
+		g.st.ActiveRequests[tid] = nil
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. Two things are for you to decide."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-ask", ThreadID: tid, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: protocol.ToolAskUser, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openThread(tid)(g)
 	}
 }

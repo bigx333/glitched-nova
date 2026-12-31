@@ -241,7 +241,10 @@ func renderTouchComposer(
 				theme.ContourGlow(workingFn, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
 				renderDraftFiles(st, s)
+				renderSendWait(s)
+				s.watchSendWait()
 
+				inputW := ui.NewSignal(float32(0))
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					if pl := st.PendingLaunch(threadID); pl != nil {
@@ -256,10 +259,19 @@ func renderTouchComposer(
 						}
 						return "Queue a follow-up…"
 					}
-					return "Message Glitched Nova…"
+					// The box is one line high until something is written.
+					hints := []string{"Ask anything, / for commands, @ for context", "Ask anything, or use / and @", "Ask anything"}
+					room := inputW.Get()
+					for _, hint := range hints {
+						if room == 0 || navTextWidth(Body, hint)*typeScale[RowTitle].Size/typeScale[Body].Size <= room {
+							return hint
+						}
+					}
+					return hints[len(hints)-1]
 				}
 				clip := ui.Current().Clipboard()
-				input := ui.TextArea(s.draftTextSig).
+				field := ui.TextArea(s.draftTextSig)
+				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).
 					OnPaste(func(text string) bool { return s.attachPasted(st, threadID, clip, text) }).
@@ -276,19 +288,38 @@ func renderTouchComposer(
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
+				ui.Watch(func() float32 { return input.Size().Get().Width }, func(w, _ float32) { inputW.Set(max(w-12-2, 0)) }) // its padding
+				field.TextRanges(func() (out []ui.TextRange) {
+					chip := theme.Current().Tone(theme.ToneAccent)
+					for _, r := range s.chips.Ranges(s.draftTextSig.Get()) {
+						out = append(out, ui.TextRange{Start: r[0], End: r[1], Color: chip.Ink, Background: chip.Soft, Radius: 4, PaddingX: 3})
+					}
+					return out
+				})
+				ui.Watch(s.draftTextSig.Get, func(now, before string) {
+					if start, end, ok := s.chips.Cut(before, now); ok {
+						field.ReplaceText(start, end, "")
+					}
+				})
 
-				// Control row: the model, speed and access chips in one row that
-				// scrolls sideways, then the attach button beside the notch.
+				// Control row: the model with its effort and speed, and the access,
+				// then the attach button beside the notch.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
-						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
-						edgeScroll(chips, 0, 6, func() {
+						// The gap is in the access button's hit area.
+						chips, nameRoom := ui.Row(), ui.NewSignal(float32(0))
+						chips.Key("mobile-composer-chips").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6), mygostyle.Align(mygostyle.Center)).Children(func() {
 							ui.Dynamic(func() {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								_ = s.track()
-								provID, modelID, effort, speed, perm, hostID, _, _, isCaptain, _, _ := configOf()
-								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
+								provID, modelID, effort, speed, perm, hostID, _, th, isCaptain, _, _ := configOf()
+								if th != nil {
+									perm = st.ThreadAccess(th) // also a Captain's that is the default
+								}
+								// The hub can't change a Captain that it is still making.
+								access := !isCaptain || !state.IsPendingLaunchID(threadID)
+								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, access, chips, nameRoom)
 							})
 						})
 						renderAttachButton(st, s, threadID)
@@ -305,18 +336,17 @@ func renderTouchComposer(
 			})
 
 			// Target line under the composer -> opens the Project & Host sheet.
-			ctxTextFn := func() string {
+			placeFn := func() (host, project string) {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
 				_, _, _, _, _, hostID, projID, _, _, _, _ := configOf()
-				hostName := st.HostDisplayName(hostID)
-				if status := st.BoatHostStatus(hostID); status.Label != "" {
-					return status.Label + " · " + hostName
-				}
-				if projName := projectNameByID(st, projID); projName != "" {
-					return hostName + " · " + projName
-				}
-				return hostName + " · Scratch workspace"
+				return st.HostDisplayName(hostID), cmp.Or(projectNameByID(st, projID), "Scratch workspace")
+			}
+			machineFn := func() state.BoatStatus {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				_, _, _, _, _, hostID, _, _, _, _, _ := configOf()
+				return st.SandboxStatus(hostID)
 			}
 			noteFn := func() string {
 				_ = st.Track(state.DomainThreads, state.DomainData)
@@ -328,11 +358,18 @@ func renderTouchComposer(
 					Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 					Role(ui.RoleButton).
 					Label(func() string {
-						if threadID == "" {
-							return "Project and host " + ctxTextFn() + " · " + noteFn()
+						label := "Project and host "
+						if status := machineFn().Label; status != "" {
+							label += status + " · "
 						}
-						return "Project and host " + ctxTextFn()
+						host, project := placeFn()
+						label += host + " · " + project
+						if threadID == "" {
+							label += " · " + noteFn()
+						}
+						return label
 					}).
+					Description(func() string { return machineFn().Detail }).
 					OnClick(func() {
 						mygo.Haptics.Selection()
 						s.ProjectSheetOpen = true
@@ -340,9 +377,36 @@ func renderTouchComposer(
 						s.touch()
 					})
 				PressFill(bar, theme.Palette{}).Children(func() {
-					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(1)).Children(func() {
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
-						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						// The name goes under a state that leaves it no room.
+						const gap float32 = 6
+						row, chipW := ui.Row(), ui.NewSignal(float32(0))
+						row.Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.GapX(gap)).Children(func() {
+							ui.DynamicOn(machineFn, func(status state.BoatStatus) {
+								if status.Label != "" {
+									chip := Chip(thread.MachineStatusChip(status)).Key("mobile-machine-status").Style(mygostyle.Height(22), mygostyle.NoShrink(false), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+									ui.Watch(func() float32 { return chip.Size().Get().Width }, func(w, _ float32) { chipW.Set(w) })
+								}
+							})
+							LabelBind(Meta, func() string {
+								host, project := placeFn()
+								both := host + " · " + project
+								if machineFn().Label == "" {
+									return both
+								}
+								// The project shows beside a state only if it fits on
+								// the line that the name is on without it.
+								room := row.Size().Get().Width
+								if beside := room - chipW.Get() - gap; navTextWidth(Meta, host) <= beside {
+									room = beside
+								}
+								if navTextWidth(Meta, both) > room {
+									return host
+								}
+								return both
+							}, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						})
 						if threadID != "" {
 							ui.Show(func() bool { return threadWorkPlace(st, threadID) != "" }, func() {
 								LabelBind(Meta, func() string { return threadWorkPlace(st, threadID) }, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
@@ -406,6 +470,7 @@ func composerChip(key, label string, fill mygostyle.Color, content func(face ui.
 		face := ui.Row().
 			Style(
 				mygostyle.Height(CompactHeight),
+				mygostyle.MinWidth(0),
 				mygostyle.Padding(0, 10),
 				mygostyle.Gap(6),
 				mygostyle.Align(mygostyle.Center),
@@ -435,7 +500,9 @@ func renderComposerChips(
 	effort protocol.ReasoningEffort,
 	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
-	isCaptain bool,
+	access bool,
+	row ui.Element, // that they are in
+	nameRoom *ui.Signal[float32], // for the model's name, 0 until it is known
 ) {
 	openModel := func() {
 		mygo.Haptics.Selection()
@@ -447,9 +514,12 @@ func renderComposerChips(
 	// Model: provider tile, short name, effort as a tonal chip. As on the
 	// desktop, the chip itself carries the speed: an electric border and a
 	// bolt for Fast and Superfast, the effort border otherwise.
-	name := shortModelLabel(st, hostID, modelID)
+	name := modelLabel(st, hostID, modelID)
 	if modelID == "" && provID != "" {
 		name = strings.TrimSpace(theme.LabName(provID) + " Default")
+	}
+	if !thread.ModelHasEffort(st, hostID, provID, modelID) {
+		effort = ""
 	}
 	label := name
 	if effort != "" {
@@ -457,7 +527,8 @@ func renderComposerChips(
 	}
 	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
 	spLabel, spFG, _ := speedModeVisuals(speed)
-	composerChip("mobile-model-pill", "Model "+label, mygostyle.Color{}, func(face ui.Element) {
+	var nameEl, accessEl ui.Element
+	model := composerChip("mobile-model-pill", "Model "+label, mygostyle.Color{}, func(face ui.Element) {
 		glowFn := func() float32 {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			_ = s.track()
@@ -471,34 +542,55 @@ func renderComposerChips(
 			theme.ElectricBorder(string(speed), s.SpeedChangedAt, RadiusChip)
 		}
 		theme.ProviderTile(provID, 20)
-		Label(MetaStrong, name, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
+		// Where the room is short the name loses its maker, then gives way to
+		// nothing, and only then the effort.
+		nameEl = LabelBind(MetaStrong, func() string {
+			room := nameRoom.Get()
+			if room == 0 || navTextWidth(MetaStrong, name) <= room {
+				return name
+			}
+			if short := withoutMaker(name); room >= min(navTextWidth(MetaStrong, short), 30) {
+				return short
+			}
+			return "" // only the dots would show
+		}, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Shrink(1e6))
 		if effort != "" {
-			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).Style(mygostyle.Height(22))
+			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).
+				Style(mygostyle.Height(22), mygostyle.NoShrink(false), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 		}
 		if hasSpeed {
 			theme.ZapIcon("mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
 		}
-	}).OnClick(openModel)
+	}).Style(mygostyle.NoShrink(false), mygostyle.Shrink(1), mygostyle.MinWidth(0)).OnClick(openModel)
 
-	// Access: strictly 3 levels. A Captain's is in the header.
-	if !isCaptain {
-		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
-		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
-			// The default level is a quiet ghost chip, not a muted one.
-			accFG, accBG = p.TextSecondary, mygostyle.Color{}
-		}
-		composerChip("mobile-access-pill", "Access "+accLabel, accBG, func(ui.Element) {
-			if accIcon != nil {
-				ui.Icon(accIcon).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(accFG))
-			}
-			Label(MetaStrong, accLabel, accFG).Style(mygostyle.SingleLine(true))
-		}).OnClick(func() {
+	// Access: the icon in its color, as there is no room for the words.
+	if access {
+		accLabel, accFG, accBG := accessModeVisuals(p, perm)
+		accessEl = composerChip("mobile-access-pill", thread.AccessName+" "+accLabel, accBG, func(ui.Element) {
+			thread.AccessIcon(perm, 16, func() mygostyle.Color { return accFG })
+		}).Style(mygostyle.Width(HitMin), mygostyle.Justify(mygostyle.Center)).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.AccessSheetOpen = true
 			s.accessSheetSig.Set(true)
 			s.touch()
 		})
 	}
+	// What the name has and what the row has left over is the same whichever
+	// name shows.
+	ui.Watch(func() float32 {
+		used := model.Size().Get().Width
+		if used == 0 {
+			return 0 // not laid out yet
+		}
+		if access {
+			used += accessEl.Size().Get().Width
+		}
+		return max(nameEl.Size().Get().Width+row.Size().Get().Width-used, 1)
+	}, func(room, _ float32) {
+		if room > 0 {
+			nameRoom.Set(room + 0.5)
+		}
+	})
 }
 
 // renderMobileQueue lists the messages waiting for the turn to end, each to
@@ -631,7 +723,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
+		return draftedFn() && !s.waits() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
 	}
 	stopFn := func() bool { return !draftedFn() && workingFn() }
 	stop := func() {
@@ -874,10 +966,11 @@ func sendMobileMessage(
 	hostID, projectID string,
 	busyDelivery string,
 ) {
-	text := strings.TrimSpace(s.draftTextSig.Peek())
-	if text == "" {
-		text = strings.TrimSpace(s.DraftText)
+	draft := s.draftTextSig.Peek()
+	if strings.TrimSpace(draft) == "" {
+		draft = s.DraftText
 	}
+	text := strings.TrimSpace(draft)
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
@@ -904,6 +997,10 @@ func sendMobileMessage(
 	if !ok || s.sendBlocked(st, providerID, hostID) {
 		return
 	}
+	if slices.ContainsFunc(s.shownFiles(), DraftFile.waiting) {
+		s.waitToSend(&sendWait{threadID: threadID, text: draft, delivery: busyDelivery})
+		return
+	}
 	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {
 		text = prompt
 	}
@@ -913,15 +1010,8 @@ func sendMobileMessage(
 
 	if threadID == "" {
 		// Create new thread immediately with a live PendingLaunch chat view.
-		title := text
-		if len(title) > 56 {
-			title = title[:56] + "…"
-		}
-		if title == "" {
-			title = "New thread"
-		}
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
-		// It has no title: another thread of that title would share its worktree.
+		// It has no title: the hub makes one, and keeps a given one as it is.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
 			ProjectID:      projectID,
@@ -933,10 +1023,13 @@ func sendMobileMessage(
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
 		})
+		if s.DraftSettingsOf == "" { // Otherwise they are of the thread that was open.
+			params.AccessBeforePlan = s.draftBeforePlan
+		}
 		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
 			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
 		}
-		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
 	th, ok := chatThread(st, threadID)

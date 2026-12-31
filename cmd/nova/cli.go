@@ -198,6 +198,13 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	}
 	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 
+	claim, err := lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddr, allowEphemeralFallback, lifecycle.ClaimWait)
+	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
+	} else if err != nil {
+		return err
+	}
+	defer claim.Release()
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
 	}
@@ -221,15 +228,16 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	defer requestStop()
 
 	srv, err := server.New(server.Config{
-		DataDir:                paths.DataDir,
-		ListenAddr:             listenAddr,
-		Version:                appVersion,
-		BuildID:                lifecycle.ExecutableBuildID(buildID),
-		SocketPath:             paths.SocketFile,
-		Tokens:                 tokens,
-		RemoteToken:            remoteTok,
-		AllowEphemeralFallback: allowEphemeralFallback,
-		StrictListenAddr:       strictListenAddr,
+		Listener:         claim.Listener,
+		SkipLock:         true, // has it, like the port
+		DataDir:          paths.DataDir,
+		ListenAddr:       listenAddr,
+		Version:          appVersion,
+		BuildID:          lifecycle.ExecutableBuildID(buildID),
+		SocketPath:       paths.SocketFile,
+		Tokens:           tokens,
+		RemoteToken:      remoteTok,
+		StrictListenAddr: strictListenAddr,
 		// Signals stay caught: a stop also sends SIGTERM, which would end the
 		// daemon in the middle of its shutdown.
 		OnShutdown: requestStop,
@@ -239,12 +247,6 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if err := srv.Start(ctx); err != nil {
-		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-			return &cliExitError{
-				code: lifecycle.ExitCodeAlreadyOwned,
-				err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
-			}
-		}
 		return err
 	}
 
@@ -1033,6 +1035,9 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if err := client.RemoveClientCacheForHub(filepath.Join(paths.DataDir, client.ClientCacheFileName), prof.ID); err != nil {
+		return err
+	}
+	if err := removeDraftsForHub(filepath.Join(paths.DataDir, clientDraftsFileName), prof.ID); err != nil {
 		return err
 	}
 

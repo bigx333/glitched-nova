@@ -85,7 +85,7 @@ func homeThreadTitle(th protocol.Thread) string {
 }
 
 func homeThreadActivity(th protocol.Thread) time.Time {
-	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+	if th.LastMessageAt != nil {
 		return *th.LastMessageAt
 	}
 	return th.UpdatedAt
@@ -234,7 +234,7 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 					hostplace.Mark(st, th)
 				})
 				ui.Row().Style(style.Width(82), style.Justify(style.End), style.Gap(theme.Space6), style.NoShrink(true), style.Overflow(style.Clip)).Children(func() {
-					if ds := th.DiffStat; ds != nil && (ds.Additions != 0 || ds.Deletions != 0) {
+					if ds := state.ShownDiff(&th); ds.Additions != 0 || ds.Deletions != 0 {
 						theme.Readout.Apply(ui.Text(fmt.Sprintf("+%d", ds.Additions))).Style(style.TextColor(func() style.Color { return theme.Current().DiffAdd }), style.SingleLine(true))
 						theme.Readout.Apply(ui.Text(fmt.Sprintf("−%d", ds.Deletions))).Style(style.TextColor(func() style.Color { return theme.Current().DiffDel }), style.SingleLine(true))
 					}

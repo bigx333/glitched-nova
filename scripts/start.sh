@@ -22,6 +22,8 @@ REMOTE_MODE=0
 PAIR_MODE=0
 HUB_ONLY=0
 STOP_MODE=0
+NO_PAIR=0
+START_WAIT=""
 
 info() {
   printf '[nova] %s\n' "$*"
@@ -54,6 +56,10 @@ Options:
   --pair               Generate and print a fresh NOVA-XXXX-XXXX pairing code
   --hub-only           Start only the hub daemon without launching the GUI window
   --stop               Stop the running hub daemon cleanly
+  --no-pair            With --remote: don't create a pairing code
+  --wait <seconds>     Start a new hub and give it this long to get ready. If it
+                       doesn't, end it and fail. Fail too if another hub runs.
+                       Exit code 3: it was ready and ended; 4: it can't be ended
   -h, --help           Show this help message
 
 Examples:
@@ -323,6 +329,15 @@ while [[ $# -gt 0 ]]; do
       STOP_MODE=1
       shift
       ;;
+    --no-pair)
+      NO_PAIR=1
+      shift
+      ;;
+    --wait)
+      [[ $# -ge 2 && -n "$2" && -z "${2//[0-9]/}" ]] || die "--wait requires a number of seconds"
+      START_WAIT="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -389,9 +404,47 @@ LOG_FILE="${EFFECTIVE_DATA_DIR}/daemon.log"
 DAEMON_INFO_FILE="${EFFECTIVE_DATA_DIR}/daemon.json"
 REMOTE_TOKEN_FILE="${EFFECTIVE_DATA_DIR}/remote-token"
 
+# save_options keeps the ID of the hub's process, how its folder was chosen (which
+# decides its port), and its other options, one word per line, so that update.sh can
+# start the next version the same way.
+save_options() {
+  local file="${EFFECTIVE_DATA_DIR}/start-options" folder=()
+  if [[ "${DEV_MODE}" -eq 1 ]]; then folder+=(--dev); fi
+  if [[ -n "${CUSTOM_DATA_DIR}${NOVA_DATA_DIR:-}" ]]; then folder+=(--data-dir "${EFFECTIVE_DATA_DIR}"); fi
+  {
+    printf '%s\n' "$1" "${folder[*]-}"
+    if [[ "${REMOTE_MODE}" -eq 1 ]]; then printf '%s\n' --remote; fi
+    if [[ -n "${LISTEN_ADDR}" ]]; then printf '%s\n' --listen "${LISTEN_ADDR}"; fi
+  } >"${file}.tmp.$$" && mv -f "${file}.tmp.$$" "${file}" || warn "couldn't save the start options for update.sh"
+}
+
+# end_child ends the hub that this script has started, and waits until it has.
+end_child() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    # Its number may be another program's by now.
+    [[ "$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')" == "$$" ]] || return 0
+    case "${i}" in
+      0) kill -TERM "$1" 2>/dev/null || true ;;
+      200) kill -KILL "$1" 2>/dev/null || true ;;
+    esac
+    sleep 0.1
+  done
+  warn "the new hub (pid=$1) can't be ended"
+  exit 4
+}
+
+# was_ready says whether hub $1 has got ready, also if it has ended since: then
+# its database can have new work. An orderly end removes daemon.json, not the log.
+was_ready() {
+  grep -Eq "\"pid\": *$1(,|\$)" "${DAEMON_INFO_FILE}" 2>/dev/null ||
+    grep -q "listening on .*pid=$1)" "${LOG_FILE}" 2>/dev/null
+}
+
 start_hub() {
   local status_json=""
   if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
+    [[ -z "${START_WAIT}" ]] || die "another hub runs already"
     local running_pid running_url running_port running_build_id expected_build_id
     running_pid="$(json_get_int "${status_json}" "pid")"
     running_url="$(json_get_string "${status_json}" "httpUrl")"
@@ -451,18 +504,25 @@ start_hub() {
 
   local attempt=0
   local max_attempts=40
+  if [[ -n "${START_WAIT}" ]]; then max_attempts=$((START_WAIT * 4)); fi
   while [[ "${attempt}" -lt "${max_attempts}" ]]; do
     if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
       local ready_pid ready_url
       ready_pid="$(json_get_int "${status_json}" "pid")"
       ready_url="$(json_get_string "${status_json}" "httpUrl")"
+      if [[ "${ready_pid}" == "${daemon_pid}" ]]; then
+        save_options "${daemon_pid}"
+      elif [[ -n "${START_WAIT}" ]]; then
+        end_child "${daemon_pid}"
+        die "another hub (pid=${ready_pid:-?}) answers instead of the new one"
+      fi
       info "Hub daemon ready (pid=${ready_pid:-${daemon_pid}}, url=${ready_url:-unknown})"
       return 0
     fi
 
     if ! kill -0 "${daemon_pid}" 2>/dev/null; then
       # Re-check status once in case another instance won the lock.
-      if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
+      if [[ -z "${START_WAIT}" && -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
         local ready_pid ready_url
         ready_pid="$(json_get_int "${status_json}" "pid")"
         ready_url="$(json_get_string "${status_json}" "httpUrl")"
@@ -475,6 +535,7 @@ start_hub() {
         tail -n 40 "${LOG_FILE}" >&2 || true
         printf '%s\n' '-------------------------' >&2
       fi
+      if [[ -n "${START_WAIT}" ]] && was_ready "${daemon_pid}"; then exit 3; fi
       exit 1
     fi
 
@@ -482,12 +543,14 @@ start_hub() {
     attempt=$((attempt + 1))
   done
 
-  printf '[nova] error: hub daemon did not report healthy within 10s (log: %s)\n' "${LOG_FILE}" >&2
+  printf '[nova] error: hub daemon did not report healthy within %ss (log: %s)\n' "$((max_attempts / 4))" "${LOG_FILE}" >&2
+  if [[ -n "${START_WAIT}" ]]; then end_child "${daemon_pid}"; fi
   if [[ -f "${LOG_FILE}" ]]; then
     printf '%s\n' '--- daemon.log (tail) ---' >&2
     tail -n 40 "${LOG_FILE}" >&2 || true
     printf '%s\n' '-------------------------' >&2
   fi
+  if [[ -n "${START_WAIT}" ]] && was_ready "${daemon_pid}"; then exit 3; fi
   exit 1
 }
 
@@ -612,7 +675,7 @@ launch_gui() {
 
 start_hub
 
-if [[ "${PAIR_MODE}" -eq 1 ]]; then
+if [[ "${PAIR_MODE}" -eq 1 && "${NO_PAIR}" -eq 0 ]]; then
   print_pairing_info
 fi
 

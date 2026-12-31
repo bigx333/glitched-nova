@@ -137,7 +137,7 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 			shown := func(w string) bool { return accessContains(g.tt, w) }
 			want = slices.DeleteFunc(want, shown)
 			if tc.name == "overview crew" { // The idle ones are behind the filter.
-				if err := g.tt.Click("Idle 3"); err != nil {
+				if err := g.tt.Click("Idle 4"); err != nil {
 					t.Fatal(err)
 				}
 				g.settle()

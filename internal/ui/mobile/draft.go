@@ -16,25 +16,18 @@ import (
 func (s *Shell) syncDraft(st *state.AppState) {
 	hub, _, _ := strings.Cut(s.DraftChat, " ")
 	hub = cmp.Or(st.ActiveHub.ID, hub) // It is empty until the hubs are loaded.
-	now := func(chat string) string {
-		of, id, ok := strings.Cut(chat, " ")
-		if ok && cmp.Or(of, hub) == hub {
-			// A chat that was launching goes on as its thread.
-			return hub + " " + cmp.Or(st.LaunchedThread(id), id)
-		}
-		return chat
-	}
-	for chat, text := range s.Drafts {
-		if to := now(chat); to != chat {
-			delete(s.Drafts, chat)
-			s.Drafts[to] = joinDrafts(s.Drafts[to], text)
-		}
-	}
+	now := func(chat string) string { return st.DraftKeyNow(chat, hub) }
+	state.MoveDrafts(st, s.Drafts, hub, state.JoinDrafts)
+	state.MoveDrafts(st, s.sendWaits, hub, func(_, w *sendWait) *sendWait { return w })
 	shows := now(s.DraftChat)
-	if s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat {
-		shows = now(hub + " " + s.currentChatThreadID(st))
+	open := s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat
+	if open {
+		shows = now(state.DraftKey(hub, s.currentChatThreadID(st)))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
+	if w := s.sendWaits[from]; w != nil && w.threadID == "" && (!open || shows != from) {
+		s.cancelSendWait(from) // It would take the user to its new chat.
+	}
 	files, same := slices.Clone(s.files().Peek()), shows == s.DraftChat && s.Drafts[shows] == ""
 	for i, f := range files {
 		files[i].Chat = cmp.Or(now(f.Chat), from)
@@ -52,22 +45,90 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		}
 		s.DraftText = ""
 	}
-	s.DraftText = joinDrafts(s.DraftText, s.Drafts[shows])
+	s.DraftText = state.JoinDrafts(s.DraftText, s.Drafts[shows])
 	delete(s.Drafts, shows)
 	s.DraftChat = shows
 	s.files().Set(files)
 }
 
-// joinDrafts keeps both texts, as when a thread had a draft before Nova knew
-// that it came from a launch that had one too.
-func joinDrafts(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
-	}
-	return a + "\n\n" + b
-}
-
 // shownFiles are the files of the draft in the composer.
 func (s *Shell) shownFiles() []DraftFile {
 	return slices.DeleteFunc(slices.Clone(s.files().Get()), func(f DraftFile) bool { return f.Chat != s.DraftChat })
+}
+
+// ChatPlace is where a new chat is to run.
+type ChatPlace struct{ HostID, ProjectID string }
+
+// hasNewDraft reports whether something unsent waits in the new chat.
+func (s *Shell) hasNewDraft() bool {
+	hub, _, _ := strings.Cut(s.DraftChat, " ")
+	chat := state.DraftKey(hub, "")
+	return s.Drafts[chat] != "" || slices.ContainsFunc(s.files().Peek(), func(f DraftFile) bool { return f.Chat == chat })
+}
+
+// dismissLaunch dismisses a launch and puts what it was to do into the draft of
+// a new chat, which opens if the launch was on the screen.
+func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
+	if s == nil {
+		st.DismissPendingLaunch(id)
+		return
+	}
+	s.syncDraft(st)
+	hub, _, _ := strings.Cut(s.DraftChat, " ")
+	from, to := state.DraftKey(hub, id), state.DraftKey(hub, "")
+	shown := s.currentChatThreadID(st) == id
+	typed := s.Drafts[from]
+	if s.DraftChat == from {
+		typed, s.DraftText = s.DraftText, ""
+	}
+	delete(s.Drafts, from)
+
+	d := st.DismissPendingLaunch(id)
+	d.Text = state.JoinDrafts(d.Text, typed)
+	if captain { // whose first message isn't one for a new chat
+		s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != from })
+		d = state.ComposerDraft{}
+	}
+	files, kept := slices.Clone(s.files().Peek()), !d.Empty()
+	for i := range files {
+		if files[i].Chat == from {
+			files[i].Chat, kept = to, true
+		}
+	}
+	add := func(f DraftFile) {
+		s.draftFileKey++
+		f.Chat, f.key = to, s.draftFileKey
+		files = append(files, f)
+	}
+	for _, f := range d.Files {
+		add(DraftFile{Attachment: f, HubID: st.ActiveHub.ID})
+	}
+	for _, th := range d.Links {
+		add(DraftFile{Thread: th})
+	}
+	s.files().Set(files)
+	s.leaveThread(st, id, captain)
+	if s.DraftChat == to {
+		s.DraftText = state.JoinDrafts(d.Text, s.DraftText)
+	} else if d.Text != "" {
+		if s.Drafts == nil {
+			s.Drafts = make(map[string]string)
+		}
+		s.Drafts[to] = state.JoinDrafts(d.Text, s.Drafts[to])
+	}
+	switch {
+	case !kept:
+	case shown:
+		s.startNewThread(st)
+		if d.Start != nil {
+			s.DraftHostID, s.DraftProjectID = d.Start.HostID, d.Start.ProjectID
+		}
+	default:
+		if d.Start != nil && s.DraftChat != to {
+			s.LeftIn = &ChatPlace{d.Start.HostID, d.Start.ProjectID}
+		}
+		st.PushToast(state.ToastInfo, "Your message is kept", "It is in the composer of a new thread.")
+	}
+	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
+	s.touch()
 }

@@ -124,8 +124,8 @@ func main() {
 				status, err := permissionflow.Request(bgCtx, permissionflow.Notifications)
 				return err == nil && status == permissionflow.Granted
 			},
-			show: func(id, title, subtitle, body string) error {
-				shown[id] = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body})
+			show: func(id, title, body string) error {
+				shown[id] = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Body: body})
 				return shown[id].Show()
 			},
 			remove: func(id string) {
@@ -214,6 +214,7 @@ func main() {
 			}
 		})
 		mygo.App.OnDidBecomeActive(func() {
+			st.DispatchQuiet(st.WindowFocused)
 			reconnect()
 		})
 

@@ -29,7 +29,7 @@ func homeTestState() (*state.AppState, *mockBackend) {
 	st.Sound.SetMuted(true)
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
-		Models: []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+		Models: []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 	}})
 	return st, mb
 }
@@ -90,6 +90,20 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 func TestHomeSetupChecklist(t *testing.T) {
 	st, _ := homeTestState()
 	tt := homeTester(t, st)
+	if tt.HasText("Get started") {
+		t.Fatal("the checklist shows before the hub said which projects there are")
+	}
+	threads := st.Threads
+	st.Threads, st.ThreadsListed = nil, false
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{})
+	st.Touch(state.DomainData, state.DomainThreads)
+	tt.Frame()
+	if tt.HasText("Get started") {
+		t.Fatal("the checklist shows before the hub said which threads there are")
+	}
+	st.ShowThreads(threads)
+	st.Touch(state.DomainThreads)
+	tt.Frame()
 
 	if !tt.HasText("Get started") || !tt.HasText("1 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the checklist with the provider step done; texts=%q", tt.Texts())
@@ -107,6 +121,7 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	st, _ := homeTestState()
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.ShowThreads(nil)
 	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
 	tt := homeTester(t, st)
 	click := func(name string) {

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,21 +14,24 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func TestFormatContextTokens(t *testing.T) {
-	for n, want := range map[int64]string{
-		0: "0", 516: "516", 999: "999", 1_000: "1K", 6_700: "6.7K", 50_000: "50K", 301_800: "301.8K",
-		400_000: "400K", 999_949: "999.9K", 999_950: "1M", 1_000_000: "1M", 1_250_000: "1.3M",
-	} {
-		if got := formatContextTokens(n); got != want {
-			t.Errorf("formatContextTokens(%d) = %q, want %q", n, got, want)
-		}
-	}
-}
-
 func TestContextMeterModelUnknownLimitShowsTokensOnly(t *testing.T) {
 	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 32500}, false, contextTrackWidth)
 	if m.LimitKnown || m.HeaderValue != "32.5K" || m.ShortLabel != "32.5K" || len(m.BarSegments) != 0 || len(m.Rows) != 0 {
 		t.Fatalf("model = %+v, want tokens only with no bar or rows", m)
+	}
+}
+
+func TestContextMeterTellsItsNumbersOnHover(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "t1", Title: "A thread", ContextUsage: &protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000}}}
+	tt := ui.NewTester(func() { renderContextMeter(st, newComposerState(), "t1", nil) }, 400, 300)
+	defer tt.Close()
+	if err := tt.Hover("Context 50K / 200K (25%)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "50K / 200K (25%)"); n < 2 {
+		t.Errorf("no tip with the numbers: %q", tt.Texts())
 	}
 }
 

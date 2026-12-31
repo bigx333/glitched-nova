@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -394,7 +395,7 @@ type claudeWireModel struct {
 	ResolvedModel            string   `json:"resolvedModel"`
 	DisplayName              string   `json:"displayName"`
 	Description              string   `json:"description"`
-	SupportsEffort           bool     `json:"supportsEffort"`
+	SupportsEffort           *bool    `json:"supportsEffort"`
 	SupportedEffortLevels    []string `json:"supportedEffortLevels"`
 	SupportsAdaptiveThinking bool     `json:"supportsAdaptiveThinking"`
 	SupportsFastMode         bool     `json:"supportsFastMode"`
@@ -462,7 +463,7 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 	// (or the CLI exits); nil when no rate-limit store is attached.
 	const usageID = "nova-usage-probe"
 	var usageDone chan struct{}
-	if a.rateLimits.store() != nil {
+	if a.rateLimits.store() != nil && !a.usesLoginToken(nil) {
 		usageDone = make(chan struct{})
 	}
 	usageAsked := false
@@ -512,8 +513,8 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 						u := claudeUsageFailed()
 						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
 							u = parseClaudeUsageResponse(body.Response.Response)
-							u.AccountKey = a.loginAccountKey(nil)
 						}
+						u.AccountKey = a.loginKey()
 						a.rateLimits.apply(u)
 						return
 					}
@@ -604,6 +605,12 @@ func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInf
 		}
 	}
 
+	// An older CLI says it of no model.
+	hasEffort := func(e claudeWireModel) bool {
+		return e.SupportsEffort != nil && *e.SupportsEffort || len(e.SupportedEffortLevels) > 0
+	}
+	tellsEffort := slices.ContainsFunc(entries, func(e claudeWireModel) bool { return e.SupportsEffort != nil || hasEffort(e) })
+
 	var out []protocol.ModelInfo
 	indexByID := make(map[string]int, len(entries))
 	var defaultModel string
@@ -624,7 +631,7 @@ func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInf
 
 		name := deriveClaudeModelDisplayName(id, concreteLabels[id], e.DisplayName, e.Description)
 		inCost, outCost := parseClaudePricingFromDescription(e.Description)
-		supportsEffort := e.SupportsEffort || len(e.SupportedEffortLevels) > 0
+		supportsEffort := !tellsEffort || hasEffort(e)
 
 		if idx, exists := indexByID[id]; exists {
 			// Prefer a non-default row's richer name/pricing over the "default" alias row.
@@ -847,7 +854,7 @@ func parseClaudeAuthStatus(raw []byte, info *protocol.ProviderInfo) {
 
 	for _, key := range []string{"loggedIn", "authenticated", "logged_in"} {
 		if b, ok := payload[key].(bool); ok {
-			info.Authenticated = b
+			info.Authenticated, info.SignedOut = b, !b
 			break
 		}
 	}
@@ -907,10 +914,15 @@ func claudeEffortLevel(e protocol.ReasoningEffort) string {
 	}
 }
 
+// AnswersQuestions implements QuestionAdapter.
+func (a *ClaudeAdapter) AnswersQuestions() {}
+
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
-	cacheSt := claudeIdleSettings(req.Cwd, append(append([]string(nil), a.cfg.ExtraArgs...), req.ExtraArgs...), a.cfg.Env, req.Env)
+	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
+	sessionSettings := claudeSessionSettings(fastMode, req.Skills.Off, claudeHubSettings(req.Hub.Claude, req.Cwd))
+	cacheSt := claudeIdleSettings(req.Cwd, slices.Concat(a.cfg.ExtraArgs, []string{"--settings", sessionSettings}, req.ExtraArgs), a.cfg.Env, req.Env)
 	cacheSt.limited = &a.rateLimited
 
 	if req.ResumeOnly {
@@ -949,9 +961,18 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if eff := claudeEffortLevel(req.Effort); eff != "" {
 		args = append(args, "--effort", eff)
 	}
-	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off))
-	if req.DisableTools {
+	if req.OneQuestion {
+		args = append(args,
+			"--settings", `{"alwaysThinkingEnabled":false,"disableAllHooks":true}`,
+			"--permission-mode", "dontAsk", // In plan mode, Claude Code runs Haiku as Sonnet.
+			"--tools", "",
+			"--strict-mcp-config",
+			"--setting-sources", "user", // They can have the login.
+			"--disable-slash-commands",
+			"--no-session-persistence",
+			"--system-prompt", req.SystemPrompt,
+		)
+	} else if args = append(args, "--settings", sessionSettings); req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
 			"--tools", "",
@@ -973,7 +994,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			args = append(args, "--plugin-dir", root)
 		}
 	}
-	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !req.OneQuestion {
 		args = append(args, "--append-system-prompt", sp)
 	}
 	args = append(args, req.ExtraArgs...)
@@ -983,7 +1004,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
-	cmd.Env = buildCommandEnv(a.cfg.Env, req.Env)
+	cmd.Env = buildCommandEnv(claudePlanEnv, a.cfg.Env, req.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1079,6 +1100,14 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	return s, nil
 }
 
+// claudePlanEnv gives Claude Code its to-do tool, which newer versions leave out
+// unless told. Of its two kinds this is TodoWrite, which always has the whole
+// list; the other one (TaskCreate, TaskUpdate) tells single changes.
+var claudePlanEnv = map[string]string{
+	"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+	"CLAUDE_CODE_ENABLE_TASKS":      "0",
+}
+
 type claudeBlockState struct {
 	ID        string // Unique in the session, unlike the block's index.
 	BlockType string
@@ -1094,7 +1123,8 @@ type claudeOpenTool struct {
 	Kind         protocol.TurnItemKind
 	InputSummary string
 	TouchedPaths []string
-	Command      string // Bash only.
+	Command      string          // Bash only.
+	Plan         json.RawMessage // The agent's own list, with TodoWrite only.
 	StartedAt    time.Time
 }
 
@@ -1119,9 +1149,9 @@ type claudeLiveAutoCompact struct {
 type claudeSession struct {
 	adapter *ClaudeAdapter
 	cmd     *exec.Cmd
-	stdin io.WriteCloser
-	ctrl  *TurnControl
-	req   SessionRequest
+	stdin   io.WriteCloser
+	ctrl    *TurnControl
+	req     SessionRequest
 
 	writeMu sync.Mutex
 
@@ -1136,15 +1166,16 @@ type claudeSession struct {
 	lastSettledRunID   string
 	lastSettledOutcome string
 	closed             bool
-	openTools         map[string]*claudeOpenTool
-	pendingRequests   map[string]*claudePendingRequest
-	allowedTools      map[string]bool
+	openTools          map[string]*claudeOpenTool
+	pendingRequests    map[string]*claudePendingRequest
+	allowedTools       map[string]bool
+	allowAll           bool // after a plan, in a thread with full access
 	// What ending the process would lose, see Rest.
-	tasks       map[string]BackgroundWork // by ID
-	crons       int
-	wakesUntil  time.Time
-	granted     bool   // The user allowed something that only the CLI knows.
-	grantedMode string // The mode an answer led to.
+	tasks             map[string]BackgroundWork // by ID
+	crons             int
+	wakesUntil        time.Time
+	granted           bool   // The user allowed something that only the CLI knows.
+	grantedMode       string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
 	blockSeq          int
 	streamedTextMsgs  map[string]bool
@@ -1627,17 +1658,26 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			respBody["updatedInput"] = updatedInput
 		}
 	default:
-		if isDenyDecision(decision) {
+		plan := strings.EqualFold(pending.ToolName, protocol.ToolExitPlan)
+		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionPlan))).OrPlan()
+		if isDenyDecision(decision) || plan && !protocol.Allows(decision) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
 				if decision == "later" || decision == "dismiss" {
 					msg = "Deferred by user"
 				} else {
-					msg = "Denied by user"
+					msg = protocol.DeniedByUser
 				}
 			}
+			if plan && strings.TrimSpace(asString(resolution["note"])) != "" {
+				// The agent takes a bare note for the error of a tool.
+				msg = planChangesText + msg
+			}
 			respBody["message"] = msg
+		} else if plan && after == protocol.PermissionPlan {
+			respBody["behavior"] = "deny"
+			respBody["message"] = planReadOnlyText
 		} else {
 			respBody["behavior"] = "allow"
 			if updated, exists := resolution["updatedInput"]; exists {
@@ -1648,17 +1688,22 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				respBody["updatedInput"] = map[string]any{}
 			}
 
-			if strings.EqualFold(pending.ToolName, "ExitPlanMode") {
-				afterMode := "acceptEdits"
-				if s.req.PermissionMode == protocol.PermissionSupervised {
-					afterMode = "default"
-				} else if s.req.PermissionMode == protocol.PermissionFullAccess {
-					afterMode = "bypassPermissions"
+			if plan {
+				mode := claudePermissionMode(after)
+				full := after == protocol.PermissionFullAccess
+				if full && s.req.PermissionMode != protocol.PermissionFullAccess {
+					// Claude Code gets full access only as it starts. Until it
+					// starts again, its questions are answered with yes.
+					mode = claudePermissionMode(protocol.PermissionAutoEdit)
 				}
+				s.stateMu.Lock()
+				s.allowAll = full
+				s.grantedMode = "" // The mode is the thread's own, not one more right.
+				s.stateMu.Unlock()
 				respBody["updatedPermissions"] = []map[string]any{
 					{
 						"type":        "setMode",
-						"mode":        afterMode,
+						"mode":        mode,
 						"destination": "session",
 					},
 				}
@@ -1690,7 +1735,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		}
 	}
 
-	if updates, ok := respBody["updatedPermissions"]; ok {
+	if updates, ok := respBody["updatedPermissions"]; ok && !strings.EqualFold(pending.ToolName, protocol.ToolExitPlan) {
 		s.stateMu.Lock()
 		s.noteRightsLocked(updates)
 		s.stateMu.Unlock()
@@ -1709,6 +1754,12 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	}
 	return nil
 }
+
+const (
+	planChangesText = "The user has read the plan and wants it changed before it is carried out. Change the plan and hand it in again. The user's own words:\n\n"
+	// planReadOnlyText answers an agent that has to stay in plan mode.
+	planReadOnlyText = "You may only read here, so this plan isn't carried out by you. Give the whole plan as your final report."
+)
 
 func isDenyDecision(decision string) bool {
 	switch strings.ToLower(strings.TrimSpace(decision)) {
@@ -2207,7 +2258,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 		s.adapter.rateLimited.Store(true)
 	}
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
-		u.AccountKey = s.accountKey()
+		u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 		s.adapter.rateLimits.apply(u)
 	}
 }
@@ -2321,11 +2372,19 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 	case "status":
 		// The turn of a compaction that failed may still end as a success.
 		var frame struct {
-			Result string `json:"compact_result"`
-			Error  string `json:"compact_error"`
+			ParentToolUseID string `json:"parent_tool_use_id"`
+			Status          string `json:"status"`
+			Result          string `json:"compact_result"`
+			Error           string `json:"compact_error"`
 		}
-		if json.Unmarshal(raw, &frame) == nil && frame.Result == "failed" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: cmp.Or(strings.TrimSpace(frame.Error), "Claude Code gives no reason")}})
+		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
+			return
+		}
+		if frame.Status == "compacting" {
+			s.emit(AgentEvent{Kind: EventCompacting})
+		}
+		if frame.Result == "failed" {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: claudeCompactProblem(frame.Error)}})
 		}
 	case "steered", "steer_ack":
 		acked, ok := s.ctrl.AckSteer(steerID)
@@ -2658,10 +2717,19 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			if blk.Name == "Bash" {
 				command, _ = parsed["command"].(string)
 			}
+			var plan json.RawMessage
+			if blk.Name == "TodoWrite" && !subagent {
+				var in struct {
+					Todos json.RawMessage `json:"todos"`
+				}
+				_ = json.Unmarshal(blk.Input, &in)
+				plan = in.Todos
+			}
 			if existing, ok := s.openTools[blk.ID]; ok {
 				existing.InputSummary = summary
 				existing.TouchedPaths = paths
 				existing.Command = command
+				existing.Plan = plan
 			} else {
 				s.openTools[blk.ID] = &claudeOpenTool{
 					ItemID:       blk.ID,
@@ -2671,6 +2739,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 					InputSummary: summary,
 					TouchedPaths: paths,
 					Command:      command,
+					Plan:         plan,
 					StartedAt:    time.Now(),
 				}
 			}
@@ -2757,6 +2826,11 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 			toolName = ot.ToolName
 			durationMs = time.Since(ot.StartedAt).Milliseconds()
 			paths = ot.TouchedPaths
+			if !blk.IsError {
+				if ev, ok := planEvent(ot.Plan, nil); ok {
+					s.emit(ev)
+				}
+			}
 		}
 
 		if kind == protocol.TurnItemCommand && outputText != "" {
@@ -2798,6 +2872,11 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 	}
 }
 
+// claudeAsksUser is Nova's own tool that asks the user a question: to ask them first
+// whether it may ask is one question too many. The config that Nova passes has
+// its server under this name, and goes before the user's and the project's.
+const claudeAsksUser = "mcp__nova__clarify_questions"
+
 // handleControlCancel closes a question that the agent no longer waits for.
 func (s *claudeSession) handleControlCancel(reqID string) {
 	s.stateMu.Lock()
@@ -2826,6 +2905,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		DecisionReason        string            `json:"decision_reason"`
 		// Set for a check that also asks in bypassPermissions mode.
 		SuppressAlwaysAllow bool `json:"suppress_always_allow_rule"`
+		NeedsUser           bool `json:"requires_user_interaction"`
 	}
 	_ = json.Unmarshal(rawReq, &cr)
 
@@ -2848,10 +2928,11 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	// Honor in-session "Always allow" standing allowlist for regular tools.
 	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") && !cr.SuppressAlwaysAllow &&
 		cr.ToolName != "" &&
-		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
-		!strings.EqualFold(cr.ToolName, "ExitPlanMode") {
+		!strings.EqualFold(cr.ToolName, protocol.ToolAskUser) &&
+		!strings.EqualFold(cr.ToolName, protocol.ToolExitPlan) {
 		s.stateMu.Lock()
-		alwaysOK := s.allowedTools[cr.ToolName]
+		alwaysOK := s.allowedTools[cr.ToolName] || s.allowAll && !cr.NeedsUser ||
+			cr.ToolName == claudeAsksUser && s.req.MCPConfigPath != ""
 		s.stateMu.Unlock()
 		if alwaysOK {
 			inp := cr.Input
@@ -2874,7 +2955,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	}
 
 	kind := protocol.RequestKindPermission
-	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, "AskUserQuestion") {
+	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, protocol.ToolAskUser) {
 		kind = protocol.RequestKindClarify
 	} else if cr.Subtype == "env_request" {
 		kind = protocol.RequestKindEnvRequest
@@ -2887,13 +2968,14 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 
 	title := strings.TrimSpace(cr.Title)
 	desc := strings.TrimSpace(cr.Description)
-	if strings.EqualFold(cr.ToolName, "ExitPlanMode") {
-		if title == "" {
-			title = "Approve plan"
+	// What the call itself said can be an older plan than this one.
+	planText := ""
+	if strings.EqualFold(cr.ToolName, protocol.ToolExitPlan) {
+		if planText = strings.TrimSpace(asString(cr.Input["plan"])); planText != "" {
+			title, desc = "", planText
 		}
-		if desc == "" {
-			desc = "Claude wants to exit plan mode and start implementing."
-		}
+		title = cmp.Or(title, "Approve plan")
+		desc = cmp.Or(desc, "Claude wants to exit plan mode and start implementing.")
 	} else if kind == protocol.RequestKindClarify {
 		if title == "" {
 			title = "Claude has a question"
@@ -2917,7 +2999,8 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Description: desc,
 		ToolName:    cr.ToolName,
 		Reason:      strings.TrimSpace(cr.DecisionReason),
-		OnceOnly:    cr.SuppressAlwaysAllow,
+		OnceOnly:    cr.SuppressAlwaysAllow || planText != "",
+		RawInput:    planText != "",
 		CreatedAt:   time.Now().UTC(),
 	}
 
@@ -2982,7 +3065,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: claudeFileEdits(cr.ToolName, cr.Input, s.req.Cwd)},
 	})
 }
 
@@ -3495,19 +3578,32 @@ func (s *claudeSession) contextUsageForPromptLocked(prompt, limit int64) *protoc
 	return cu
 }
 
+// claudeCompactProblem says why Claude Code didn't compact. Of a compaction that it
+// began by itself it only gives a code.
+func claudeCompactProblem(why string) string {
+	switch why = strings.TrimSpace(why); why {
+	case "":
+		return "Claude Code gives no reason"
+	case "too_few_groups":
+		return "The conversation has too few messages"
+	}
+	return why
+}
+
 // handleCompactBoundary drops the context size to the compacted prompt as
 // soon as Claude Code reports a compaction, instead of at the next turn.
 func (s *claudeSession) handleCompactBoundary(raw []byte) {
 	var frame struct {
 		ParentToolUseID string `json:"parent_tool_use_id"`
 		Meta            struct {
+			PreTokens  int64 `json:"pre_tokens"`
 			PostTokens int64 `json:"post_tokens"`
 		} `json:"compact_metadata"`
 	}
 	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 		return
 	}
-	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: frame.Meta.PreTokens, After: frame.Meta.PostTokens}})
 	if frame.Meta.PostTokens <= 0 {
 		s.stateMu.Lock()
 		s.liveSegments = nil
@@ -3832,7 +3928,7 @@ func (a *ClaudeAdapter) ProbeRateLimits(ctx context.Context, spawn bool) error {
 	if ok, err := a.rateLimits.probeLive(ctx); ok {
 		return err
 	}
-	if !spawn || a.rateLimits.store() == nil {
+	if !spawn || a.rateLimits.store() == nil || a.usesLoginToken(nil) {
 		return nil
 	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
@@ -3866,6 +3962,21 @@ func (s *claudeSession) idleForProbe() bool {
 	return !s.turnActive
 }
 
+func (s *claudeSession) pooled() bool { return s.req.Env[accountpool.ParentURLEnv] != "" }
+
+// answersUsage: behind the account pool or with a login token, Claude Code says
+// that the account has no limits, as it doesn't know better.
+func (s *claudeSession) answersUsage() bool {
+	return !s.pooled() && !s.adapter.usesLoginToken(s.req.Env)
+}
+
+// usesLoginToken reports whether the CLI's login is a token in the environment.
+// Its usage comes only with the turns.
+func (a *ClaudeAdapter) usesLoginToken(sessionEnv map[string]string) bool {
+	set := func(key string) bool { return strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" }
+	return set("CLAUDE_CODE_OAUTH_TOKEN") && !set("ANTHROPIC_AUTH_TOKEN") && !set("ANTHROPIC_API_KEY")
+}
+
 // probeRateLimits sends `get_usage` on this session's control channel and
 // waits for the matching control_response.
 func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
@@ -3895,10 +4006,10 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		if !ok {
 			return RateLimitUpdate{}, ErrSessionClosed
 		}
-		if body == nil {
-			return claudeUsageFailed(), nil
+		u := claudeUsageFailed()
+		if body != nil {
+			u = parseClaudeUsageResponse(body)
 		}
-		u := parseClaudeUsageResponse(body)
 		u.AccountKey = s.accountKey()
 		return u, nil
 	case <-ctx.Done():
@@ -3926,9 +4037,11 @@ func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
 	return accountpool.ClaudeLoginKey(raw)
 }
 
+func (a *ClaudeAdapter) loginKey() string { return a.loginAccountKey(nil) }
+
 // accountKey identifies the account that answers this session's turns.
 func (s *claudeSession) accountKey() string {
-	if s.req.Env[accountpool.ParentURLEnv] == "" {
+	if !s.pooled() {
 		return s.adapter.loginAccountKey(s.req.Env)
 	}
 	s.stateMu.Lock()
@@ -3948,17 +4061,16 @@ func (s *claudeSession) failControlWaiters() {
 }
 
 // claudeSessionSettings are the settings of one session. Claude Code knows a
-// skill to leave out by the name of its folder.
-func claudeSessionSettings(fastMode bool, off []SkillOff) string {
-	settings := struct {
-		FastMode       bool              `json:"fastMode"`
-		SkillOverrides map[string]string `json:"skillOverrides,omitempty"`
-	}{FastMode: fastMode}
-	for _, sk := range off {
-		if settings.SkillOverrides == nil {
-			settings.SkillOverrides = make(map[string]string)
+// skill to leave out by the name of its folder. more are other settings.
+func claudeSessionSettings(fastMode bool, off []SkillOff, more map[string]any) string {
+	settings := map[string]any{"fastMode": fastMode}
+	maps.Copy(settings, more)
+	if len(off) > 0 {
+		skills := make(map[string]string, len(off))
+		for _, sk := range off {
+			skills[sk.Folder] = "off"
 		}
-		settings.SkillOverrides[sk.Folder] = "off"
+		settings["skillOverrides"] = skills
 	}
 	raw, _ := json.Marshal(settings)
 	return string(raw)

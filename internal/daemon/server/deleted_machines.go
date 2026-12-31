@@ -325,12 +325,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 		if err != nil {
 			return nil, err
 		}
-		return s.changeKeptThread(ctx, id, hostID, func(th *protocol.Thread) {
-			th.UnreadCount = 0
-			if p.Unread {
-				th.UnreadCount = 1
-			}
-		})
+		return s.markThreadRead(ctx, p)
 
 	case protocol.MethodThreadDelete:
 		return s.deleteKeptThread(ctx, id, hostID)

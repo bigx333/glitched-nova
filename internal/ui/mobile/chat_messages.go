@@ -363,10 +363,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 						OnClick(func() {
 							mygo.Haptics.Medium()
-							st.DismissPendingLaunch(pendingID)
-							if s != nil {
-								s.leaveThread(st, pendingID, isCaptain)
-							}
+							s.dismissLaunch(st, pendingID, isCaptain)
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
 				})
@@ -428,7 +425,7 @@ func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
 			Children(func() {
 				theme.Icon(n.Icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					Label(MetaStrong, n.Title, mygostyle.Color{})
+					Label(MetaStrong, n.Title, theme.Role(func(p theme.Palette) mygostyle.Color { return p.Tone(n.Tone).Ink }))
 					if n.Detail != "" {
 						Label(Meta, n.Detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
 					}
@@ -505,7 +502,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 	ui.DynamicOn(func() timeline.Kind { return timeline.MessageKind(msgFn()) }, func(kind timeline.Kind) {
 		switch kind {
 		case timeline.KindErrorRow:
-			renderMobileErrorBubble(st, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
+			renderMobileErrorBubble(st, s, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
 		case timeline.KindSummaryCard:
 			renderMobileSummary(s, key, msgFn)
 		case timeline.KindCaptainBootstrap:
@@ -520,6 +517,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 
 func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message) {
 	p := ui.Untrack(theme.Current)
+	waiting := func() bool { return msgFn().SteerPending }
 	ui.Column().Key("u-"+key).
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
@@ -532,17 +530,16 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 				bubble := ui.Column().
 					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
 				CardFill(bubble, p).Style(
-					mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
+					mygostyle.Background(func() mygostyle.Color { fill, _ := thread.BubbleColors(theme.Current(), waiting()); return fill }),
 					mygostyle.BorderWidth(theme.HairlineWidth),
-					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
+					mygostyle.BorderColor(func() mygostyle.Color { _, border := thread.BubbleColors(theme.Current(), waiting()); return border }),
 				).Children(func() {
 					s.messageMarkdown(true, func(o *markdown.Options) {
-						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
+						s.find.Mark(markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-"+key), key, chat.FindText)
 					})
 				})
 			})
-			ui.Show(func() bool { return msgFn().SteerPending }, func() { renderPendingSteer(st, threadID, ui.Untrack(msgFn).ID) })
-			renderMessageFoot(st, mygostyle.End, key, func() string {
+			renderMessageFoot(st, mygostyle.End, key, waiting, func() string {
 				if version, of := chat.Version(msgFn()); of > 1 {
 					return fmt.Sprintf("%d/%d", version, of)
 				}
@@ -566,12 +563,12 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
 				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() {
-					LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{})
+					s.find.Mark(LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{}), key, chat.FindThinking)
 				})
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
 				s.messageMarkdown(false, func(o *markdown.Options) {
-					markdown.Stream(src, done, o).Key("md-" + key)
+					s.find.Mark(markdown.Stream(src, done, o).Key("md-"+key), key, chat.FindText)
 				})
 			})
 			ui.Dynamic(func() {
@@ -588,24 +585,33 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 			renderMobileReplyActions(st, s, "a-actions-"+key, threadID, func() []protocol.ReplyAction {
 				return st.ReplyActionsForMessage(threadID, msgFn().ID)
 			})
-			ui.Show(func() bool { return msgFn().Status == "aborted" }, func() {
-				Label(Meta, "Stopped.", mygostyle.Color{})
+			ui.Dynamic(func() {
+				if why := chat.StoppedLabel(msgFn()); why != "" {
+					Label(Meta, why+".", mygostyle.Color{})
+				}
 			})
-			renderMessageFoot(st, mygostyle.Start, key, func() string {
-				if id := msgFn().ModelID; id != "" {
+			// Reasoning alone, or only that it was stopped, has none.
+			answered := func() bool { return timeline.HasAnswer(st, threadID, msgFn()) }
+			renderMessageFoot(st, mygostyle.Start, key, func() bool { return false }, func() string {
+				if id := msgFn().ModelID; id != "" && answered() {
 					return thread.ModelName(st, id)
 				}
 				return ""
 			}, func() time.Time {
 				m := msgFn()
-				return thread.AgentMessageTime(&m)
+				if !answered() {
+					return time.Time{}
+				}
+				return thread.AgentMessageTime(st, threadID, &m)
 			})
 		})
 }
 
 // renderMessageFoot says under a message about, which is the model that wrote it
-// or the version that shows, and how long ago, once at is set. A tap on the time shows the exact one instead.
-func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, about func() string, at func() time.Time) {
+// or the version that shows, and how long ago, once at is set, with a clock
+// while the agent doesn't have it yet. A tap on the time shows the exact one
+// instead.
+func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, waiting func() bool, about func() string, at func() time.Time) {
 	timed := func() bool { return !at().IsZero() }
 	ui.Show(func() bool { return timed() || about() != "" }, func() {
 		ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
@@ -616,6 +622,7 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 						Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 				}
 			})
+			thread.WaitingClock(waiting, 14)
 			ui.Show(timed, func() {
 				exact := ui.NewSignal(false)
 				ago := thread.RelativeTime(at)
@@ -643,26 +650,18 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 // messageFootHeight is what the line takes; a finger has HitMin.
 const messageFootHeight float32 = 24
 
-// renderPendingSteer says that the agent hasn't taken the message yet, and
-// lets the user stop its step for that.
-func renderPendingSteer(st *state.AppState, threadID, msgID string) {
-	ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-		theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
-		Label(Meta, thread.PendingSteerNote, mygostyle.Color{}).Style(mygostyle.Shrink(1), mygostyle.MinWidth(0))
-		Button("m-steer-"+msgID, ButtonSpec{Variant: ButtonDanger, Compact: true, Label: "Interrupt now"}).OnClick(func() {
-			mygo.Haptics.Warning()
-			thread.InterruptPendingSteer(st, threadID, msgID)
-		})
-	})
-}
-
 // renderMobileSummary is the line of a compaction or a move to another machine,
-// which a tap opens to what the agent was told.
+// which a tap opens to what the agent was told, if it says more than the line.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
+		title := timeline.SummaryTitle(ui.Untrack(msgFn))
+		if timeline.SummaryDetail(ui.Untrack(msgFn)) == "" {
+			Label(MetaStrong, title, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.TextAlign(mygostyle.Center))
+			return
+		}
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, title, func() {
 			s.messageMarkdown(false, func(o *markdown.Options) {
-				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
+				s.find.Mark(markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-"+key), key, chat.FindText)
 			})
 		})
 	})
@@ -740,21 +739,13 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 			})
 
 			ui.Show(isOpen, func() {
-				body := strings.TrimSpace(msg.Text)
-				if body == "" {
-					for _, pt := range msg.Parts {
-						if t := strings.TrimSpace(pt.Text); t != "" {
-							body = t
-							break
-						}
-					}
-				}
+				body := timeline.BootstrapText(msg)
 				if body != "" {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
 					CardFill(well, theme.Current()).Children(func() {
 						s.messageMarkdown(false, func(o *markdown.Options) {
-							markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-" + key)
+							s.find.Mark(markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-"+key), key, chat.FindText)
 						})
 					})
 				}
@@ -771,7 +762,7 @@ func dangerWell(el ui.Element, _ theme.Palette) ui.Element {
 	)
 }
 
-func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key string, msg protocol.Message) {
+func renderMobileErrorBubble(st *state.AppState, s *Shell, p theme.Palette, threadID, key string, msg protocol.Message) {
 	detail := cmp.Or(timeline.ErrorDetail(msg), "An unexpected error occurred during this run.")
 	dangerWell(ui.Column().Key("err-"+key), p).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Gap(6)).
@@ -780,7 +771,7 @@ func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key 
 				theme.Icon("exclamationmark.triangle", 14, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 				Label(MetaStrong, "Run ended with an error.", theme.Roles.DangerInk)
 			})
-			Label(Body, detail, theme.Roles.TextSecondary)
+			s.find.Mark(Label(Body, detail, theme.Roles.TextSecondary), key, chat.FindError)
 			if msg.ID != "" {
 				ui.DynamicOn(func() bool { return st.CanRetry(threadID) }, func(can bool) {
 					Button("err-retry-"+key, ButtonSpec{Label: "Retry", Disabled: !can}).OnClick(func() {
@@ -852,7 +843,7 @@ func renderMobileErrorBanner(
 							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
-								deleteMobileThread(st, s, th, threadID)
+								deleteMobileThread(st, s, th, threadID, protocol.ThreadDeleteParams{})
 							})
 					})
 				})
@@ -892,7 +883,7 @@ func listTab(captain bool) int {
 	return TabInbox
 }
 
-func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
+func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string, how protocol.ThreadDeleteParams) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -909,8 +900,7 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
 	if state.IsPendingLaunchID(threadID) {
-		st.DismissPendingLaunch(threadID)
-		gone()
+		s.dismissLaunch(st, threadID, isCaptain)
 		return
 	}
 	toastTitle := "Thread deleted"
@@ -920,7 +910,8 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
 		runBackendWithTimeout(st, timeout, work, done)
 	}
-	st.DeleteThread(run, threadID, func(err error) {
+	how.ID = threadID
+	st.DeleteThreadAsAgreed(run, how, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return
@@ -983,7 +974,10 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			).Children(func() {
 				ui.Icon(mobileNotifBellSVG).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(tc.Ink))
 			})
-			Label(RowTitle, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			title := Label(RowTitle, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			if s != nil {
+				s.find.Mark(title, it.ID, chat.FindTitle)
+			}
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: data.StatusLabel})
 			chev := "chevron.right"
 			if expanded {
@@ -1010,7 +1004,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 		}
 		ui.Column().Key("m-ntf-body-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Padding(0, 14, 14, 14)).Children(func() {
 			s.markdownView(func(o *markdown.Options) {
-				markdown.View(data.FullBody, o).Key("m-ntf-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
+				s.find.Mark(markdown.View(data.FullBody, o).Key("m-ntf-md-"+key).Style(mygostyle.Width(mygostyle.Fill)), it.ID, chat.FindText)
 			})
 			if data.FromThreadID != "" {
 				targetID := data.FromThreadID

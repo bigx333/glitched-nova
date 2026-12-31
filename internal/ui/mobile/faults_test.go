@@ -131,6 +131,40 @@ func TestConnectionProblemIsShown(t *testing.T) {
 	}
 }
 
+// An open chat says it too, once: the one of the Chat tab, one from the Inbox and
+// one from a page.
+func TestConnectionProblemIsShownInAChat(t *testing.T) {
+	for name, open := range map[string]func(*state.AppState, *Shell){
+		"chat tab": func(st *state.AppState, sh *Shell) { sh.LastThreadID = st.Threads[0].ID; sh.openTab(TabChat) },
+		"inbox":    func(st *state.AppState, sh *Shell) { sh.openThread(st, st.Threads[0].ID) },
+		"issues":   func(st *state.AppState, sh *Shell) { sh.openTab(TabIssues); sh.openThread(st, st.Threads[0].ID) },
+		"threads page": func(st *state.AppState, sh *Shell) {
+			sh.openTab(TabMore)
+			sh.openPage(threadsPage, "")
+			sh.openThread(st, st.Threads[0].ID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, st, sh, tt := faultRig(t)
+			open(st, sh)
+			sh.touch()
+			advanceFrames(tt, 600*time.Millisecond)
+			st.Connection = state.ConnReconnecting
+			st.Touch(state.DomainConnection)
+			advanceFrames(tt, 200*time.Millisecond)
+			wantNoTexts(t, tt, "Reconnecting to hub")
+			advanceFrames(tt, reconnectGrace)
+			if n := strings.Count(allText(tt), "Reconnecting to hub (Prod VPS)"); n != 1 {
+				t.Errorf("it shows %d times: %q", n, tt.Texts())
+			}
+			st.Connection = state.ConnConnected
+			st.Touch(state.DomainConnection)
+			advanceFrames(tt, 200*time.Millisecond)
+			wantNoTexts(t, tt, "Reconnecting to hub")
+		})
+	}
+}
+
 func TestInboxSaysWhyAThreadFailed(t *testing.T) {
 	_, st, _, tt := faultRig(t)
 	th := protocol.Thread{ID: "bad", Title: "Broken", Status: protocol.ThreadStatusError, LastError: "rate limit exceeded", UpdatedAt: time.Now()}
@@ -168,7 +202,7 @@ func TestChatBanners(t *testing.T) {
 func TestRenamedCaptainInAgents(t *testing.T) {
 	st := state.NewAppState(nil)
 	th := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", CaptainMeta: &protocol.CaptainMeta{Alias: "jim"}}
-	if got := captainItem(st, th).title; got != "Kirk" {
+	if got := captainItem(st, th, st.CrewGrouper()).title; got != "Kirk" {
 		t.Errorf("Agents shows %q", got)
 	}
 }

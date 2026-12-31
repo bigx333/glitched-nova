@@ -319,6 +319,24 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 	if strings.Contains(params.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
 	}
+	if strings.HasPrefix(params.Command, "cat ") && strings.HasSuffix(params.Command, "/host-id") && target != nil {
+		return protocol.SandboxExecResult{Stdout: target.HostID() + "\n"}, nil
+	}
+	if strings.HasPrefix(params.Command, "curl -fsS -m 4") && target != nil { // sandbox.AskNovad
+		resp, err := http.Get(target.URL() + "/healthz")
+		if err != nil {
+			return protocol.SandboxExecResult{ExitCode: 7}, nil
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return protocol.SandboxExecResult{Stdout: string(body)}, err
+	}
+	if strings.Contains(params.Command, askPort) {
+		if target == nil {
+			return protocol.SandboxExecResult{Stdout: "nova-port:nobody\n"}, nil
+		}
+		return protocol.SandboxExecResult{Stdout: "nova-port:novad\n"}, nil
+	}
 	return protocol.SandboxExecResult{
 		ExitCode: 0,
 		Stdout:   "exec:" + params.Command,
@@ -1503,6 +1521,13 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 		t.Fatalf("ThreadCreate t2: %v", err)
 	}
 
+	// Only both of them take the sandbox along, and one question can say so first.
+	for want, ids := range [][]string{{t1.ID}, {t1.ID, t2.ID}} {
+		var goes protocol.ThreadDeletePreviewResult
+		if err := cli.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &goes); err != nil || len(goes.Sandboxes) != want {
+			t.Fatalf("with %d threads: %+v, %v", len(ids), goes, err)
+		}
+	}
 	if _, err := cli.ThreadDelete(ctx, t1.ID); err != nil {
 		t.Fatalf("ThreadDelete t1: %v", err)
 	}
@@ -1516,6 +1541,9 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	// The last one takes the sandbox along, so it needs a confirmation.
 	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
+		t.Fatalf("a yes for another sandbox: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("sandbox deleted without confirmation")

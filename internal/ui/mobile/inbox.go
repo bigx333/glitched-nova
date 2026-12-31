@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/threads"
 )
 
@@ -84,6 +85,9 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 						_ = s.track()
 						_ = s.searchQuerySig.Get()
 						_ = st.Track(state.DomainThreads, state.DomainData)
+						if strings.TrimSpace(s.SearchQuery) != "" {
+							return // The results are of all of them.
+						}
 						bucket := activeMobileBucket(s)
 						counts := countActivityBuckets(st, s.SearchQuery, c.Now())
 						renderActivityBucketBar(s, bucket, counts)
@@ -134,15 +138,24 @@ type inboxView struct {
 func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	_ = s.track()
 	bucket, folds := activeMobileBucket(s), perHub(s, newGroupsUI).foldsFor(s.SearchQuery) // also if it finds nothing
-	shown := filterBucketThreads(st, s.SearchQuery, bucket, now)
-	if len(shown) == 0 {
+	var groups []state.ThreadGroup
+	of := func(state.ThreadGroup) string { return bucket }
+	view := s.SearchQuery + "\n" + st.SidebarView()
+	if strings.TrimSpace(s.SearchQuery) == "" {
+		groups = tabGroups(st.ShowGroups("inbox", view, groupsOfTabs(st, now)), bucket)
+	} else {
+		groups = st.ShowGroups("inbox", view, foundGroups(st, s.SearchQuery, now))
+		of = func(g state.ThreadGroup) string { return g.Key }
+	}
+	if len(groups) == 0 {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
 	}
-	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
+	v := inboxView{threads: make(map[string]protocol.Thread)}
 	subagents := st.SubagentsByParent()
 	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
 	found := st.SubagentSearch(s.SearchQuery, "")
-	for i, g := range inboxGroups(st, bucket, shown) {
+	for i, g := range groups {
+		bucket := of(g)
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
 		if g.Key != needsYouGroup && folds[g.Key] {
 			continue
@@ -157,10 +170,66 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	return v
 }
 
+var inboxTabs = []string{bucketInbox, bucketWorking, bucketSnoozed, bucketSettled}
+
+// groupsOfTabs are the groups of all tabs, so that a thread that changes its tab
+// can stay in its place too. Their keys start with the tab.
+func groupsOfTabs(st *state.AppState, now time.Time) (out []state.ThreadGroup) {
+	for _, bucket := range inboxTabs {
+		for _, g := range inboxGroups(st, bucket, filterBucketThreads(st, "", bucket, now)) {
+			g.Key = bucket + "\n" + g.Key
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// tabGroups are the groups of one tab, with their own keys.
+func tabGroups(all []state.ThreadGroup, bucket string) (out []state.ThreadGroup) {
+	for _, g := range all {
+		if key, ok := strings.CutPrefix(g.Key, bucket+"\n"); ok {
+			g.Key = key
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// foundGroups are the threads that the query finds, whatever tab they are on, by
+// tab.
+func foundGroups(st *state.AppState, query string, now time.Time) (out []state.ThreadGroup) {
+	for _, bucket := range inboxTabs {
+		var found []protocol.Thread
+		for _, part := range inboxGroups(st, bucket, filterBucketThreads(st, query, bucket, now)) {
+			found = append(found, part.Threads...)
+		}
+		if len(found) > 0 {
+			out = append(out, state.ThreadGroup{Key: bucket, Title: bucketDisplayTitle(bucket), Threads: found})
+		}
+	}
+	return out
+}
+
+// touchRest ends the hold of a finger whose release nobody saw, as over a sheet
+// that opened under it.
+const touchRest = 10 * time.Second
+
+// releaseRows lets the rows move again that a finger held.
+func releaseRows(st *state.AppState) {
+	if st.HoldRows(false) {
+		st.Touch(state.DomainThreads)
+	}
+}
+
 // renderInboxList draws the open list. Only the rows in view are made, and each
 // follows its thread by itself.
 func renderInboxList(st *state.AppState, s *Shell) {
 	c := ui.Current()
+	stop := func() {}
+	ui.OnCleanup(func() {
+		stop()
+		st.HoldRows(false)
+	})
 	view := ui.NewMemoFunc(func() inboxView {
 		_ = s.track()
 		_ = s.searchQuerySig.Get()
@@ -215,6 +284,7 @@ func renderInboxList(st *state.AppState, s *Shell) {
 				ui.Dynamic(func() {
 					_ = s.track()
 					_ = s.searchQuerySig.Get()
+					_ = st.Track(state.DomainThreads, state.DomainConnection)
 					renderInboxEmpty(st, s, it.bucket)
 				})
 			})
@@ -223,6 +293,14 @@ func renderInboxList(st *state.AppState, s *Shell) {
 		// At the top, what comes first shows. Further down, the rows in view stay.
 		KeepOffset(func() bool { return s.InboxScroll.Y() <= 0 }).
 		Key("mobile-inbox-scroll").
+		// The rows stay where they are under a finger.
+		ObserveInput(func(ev ui.InputEvent) {
+			if ev.Kind == ui.InputPointerDown {
+				stop()
+				st.HoldRows(true)
+				stop = c.After(touchRest, func() { releaseRows(st) })
+			}
+		}).
 		TrackScroll(s.InboxScroll).
 		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
@@ -286,7 +364,9 @@ func renderInboxEmpty(st *state.AppState, s *Shell, bucket string) {
 				})
 		},
 	}
-	if strings.TrimSpace(s.SearchQuery) != "" {
+	if unknown := st.ThreadsUnknown(); unknown != "" {
+		spec = theme.EmptyStateSpec{Icon: "tray.full", Title: unknown}
+	} else if strings.TrimSpace(s.SearchQuery) != "" {
 		spec = theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matching threads.", Body: "Try another keyword or clear your search."}
 	} else {
 		switch bucket {
@@ -504,7 +584,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 			}
 			Label(RowTitle, title, titleCol).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
-				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
+				theme.Tabular(theme.Readout.Apply(ui.Text(thread.FollowTime(func() time.Time { return threadActivityTime(th) }, shortAgo)))).Style(style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
 		renderRowDetails(parts)
@@ -683,14 +763,7 @@ func setDisposition(st *state.AppState, threadID, failed string, to protocol.Thr
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	_, run := st.OnHub(phoneRunCall(st))
-	st.ArchiveThread(func(timeout time.Duration, work func(context.Context) error, done func(error)) {
-		run(timeout, work, func(err error) {
-			if done(err); err == nil {
-				st.PushToast(state.ToastSuccess, "Archived", "")
-			}
-		})
-	}, threadID)
+	st.ArchiveThread(phoneRunCall(st), threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {
@@ -810,9 +883,9 @@ func projectAndBranch(st *state.AppState, th protocol.Thread) string {
 	return strings.Trim(projectNameByID(st, th.ProjectID)+" · "+th.Branch, " ·")
 }
 
-// threadActivityTime is when a thread last changed.
+// threadActivityTime is when a thread was last active, as the lists sort them.
 func threadActivityTime(th protocol.Thread) time.Time {
-	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+	if th.LastMessageAt != nil {
 		return *th.LastMessageAt
 	}
 	return th.UpdatedAt
@@ -846,10 +919,10 @@ func threadStatus(st *state.AppState, th protocol.Thread) Status {
 		return StatusRunning
 	case th.Status == protocol.ThreadStatusError:
 		return StatusFailed
-	case th.Disposition == protocol.DispositionSettled || th.Settled:
-		return StatusSettled
 	case th.UnreadCount > 0:
 		return StatusUnread
+	case th.Disposition == protocol.DispositionSettled || th.Settled:
+		return StatusSettled
 	}
 	return StatusIdle
 }

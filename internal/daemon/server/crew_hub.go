@@ -101,6 +101,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
+			s.agentSettings(ctx, "", "")
 			s.sendIssueChanges(ctx)
 			return
 		}
@@ -344,6 +345,8 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
 	case r.URL.Path == hubCaptainPath:
 		answerHubCall(w, r, func(ctx context.Context, ask captainAsk) (any, error) { return s.answerCaptainAsk(ctx, hostID, ask) })
+	case r.URL.Path == hubSettingsPath:
+		answerHubCall(w, r, func(ctx context.Context, ask hubSettingsAsk) (any, error) { return s.agentSettingsHere(ctx, ask), nil })
 	case r.URL.Path == hubIssueChangePath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssueChange(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:
@@ -536,6 +539,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		return protocol.HostListResult{Hosts: machines}, err
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
+		s.threadFacts(ctx, crew)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err
 	case protocol.MethodCaptainCrewRemove:
 		p, err := decodeParams[protocol.CaptainCrewParams](call.Params)
@@ -595,7 +599,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if !isUnsetMode(p.PermissionMode) {
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
 		}
-		p.MayAskUser = false
+		p.MayAskUser, p.StartedBy = false, protocol.RunByItself
 		if t.Here {
 			// The files took a while. On the way to another machine, mayStillSend asks.
 			if now, err := mayReach(p.ThreadID); err != nil {
@@ -721,7 +725,7 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
 		starter := captainInstead(reports[0]) != "" && captainInstead(reports[0]) != target
-		err := s.prepareMessageHost(ctx, hostID)
+		ctx, err := s.prepareMessageHost(ctx, hostID)
 		if err == nil && starter {
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: target}, nil)
 		}

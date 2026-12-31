@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -41,7 +42,7 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 }
 
 // renderDiffStatButton shows how many lines a thread changed, below the composer
-// as on the desktop. A tap opens Diffs.
+// as on the desktop, if it changed any. A tap opens Diffs.
 func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
 	ui.DynamicOn(func() [2]int {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -51,6 +52,9 @@ func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
 		}
 		return [2]int{}
 	}, func(n [2]int) {
+		if n == [2]int{} {
+			return
+		}
 		btn := ui.Column().Key("mobile-diffstat-btn").
 			Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 6), style.Align(style.End), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
 			Role(ui.RoleButton).
@@ -160,7 +164,26 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 					Button("mobile-archived-delete-"+threadID, ButtonSpec{Variant: ButtonGhost, Tone: theme.ToneDanger, Compact: true, Icon: "trash", AccessLabel: chat.Delete}).OnClick(func() {
 						mygo.Haptics.Selection()
 						th, _ := st.KnownThread(threadID)
-						chat.ConfirmDelete(st, th, func() { deleteMobileThread(st, s, th, threadID) })
+						chat.ConfirmDelete(st, th, func(how protocol.ThreadDeleteParams) { deleteMobileThread(st, s, th, threadID, how) })
+					})
+				})
+		})
+	})
+}
+
+// renderCutOffNotice says above the composer that a restart ended the last run.
+func renderCutOffNotice(st *state.AppState, threadID string) {
+	chat.CutOffNotice(st, threadID, func(text string) {
+		ui.Column().Key("mobile-cut-off-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 4, 4, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center),
+				style.Background(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Soft })).
+				Children(func() {
+					theme.Icon("arrow.clockwise", 16, style.Palette.TextMuted).Style(style.NoShrink(true))
+					Label(Body, text, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0),
+						style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Ink }))
+					Button("mobile-cut-off-continue-"+threadID, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: chat.Continue}).OnClick(func() {
+						mygo.Haptics.Selection()
+						chat.ContinueCutOff(st, phoneRunCall(st), threadID)
 					})
 				})
 		})

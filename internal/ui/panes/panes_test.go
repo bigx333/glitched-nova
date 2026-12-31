@@ -29,7 +29,6 @@ type mockPaneBackend struct {
 	listParams  []protocol.FSListParams
 	readParams  []protocol.FSReadParams
 	writeParams []protocol.FSWriteParams
-	todoUpdates []panes.ThreadTodosUpdateParams
 	setupRuns   int
 
 	listEntries []protocol.FileEntry
@@ -80,15 +79,6 @@ func (b *mockPaneBackend) Call(_ context.Context, method string, params any, res
 		}
 		return nil
 	case protocol.MethodThreadUpdate:
-		if p, ok := params.(panes.ThreadTodosUpdateParams); ok {
-			b.todoUpdates = append(b.todoUpdates, p)
-		}
-		if res, ok := result.(*protocol.Thread); ok {
-			if p, ok := params.(panes.ThreadTodosUpdateParams); ok {
-				res.ID = p.ID
-				res.Todos = append([]protocol.TodoItem(nil), p.Todos...)
-			}
-		}
 		return nil
 	case protocol.MethodProjectSetupRun:
 		b.setupRuns++
@@ -332,10 +322,17 @@ func TestPaneDiffsPatchSplitAndUnified(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 
-	// Render Split mode in Light & Dark
+	// The pane is too narrow for two sides. Render Split mode in Light & Dark
+	// once it is picked.
 	tt, _, _ := renderInBothModes(t, diffView)
+	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffUnified {
+		t.Fatalf("expected initial DiffUnified layout in a narrow pane")
+	}
+	if err := tt.Click("Split"); err != nil {
+		t.Fatalf("click Split button failed: %v", err)
+	}
 	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffSplit {
-		t.Fatalf("expected initial DiffSplit layout")
+		t.Fatalf("expected DiffSplit after click")
 	}
 	if !tt.HasText("greeter.go") || !tt.HasText("Uncommitted") {
 		t.Fatalf("expected file sidebar and TurnPicker; texts=%q", tt.Texts())
@@ -636,64 +633,6 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 
 	// PruneThread cleans up tabs no longer in the thread layout
 	mgr.PruneThread(tid, st.LayoutForThread(tid))
-}
-
-func TestOverviewTodosPersistenceAddToggleDelete(t *testing.T) {
-	backend := &mockPaneBackend{}
-	st := state.NewAppState(backend)
-	tid := "th-todos-persist"
-	st.Threads = []protocol.Thread{
-		{
-			ID:     tid,
-			Title:  "Todo Persistence Thread",
-			Status: protocol.ThreadStatusIdle,
-			Todos: []protocol.TodoItem{
-				{ID: "td-1", Title: "Write tests", Status: "pending"},
-			},
-		},
-	}
-
-	mgr := panes.NewManager()
-	defer mgr.Close()
-
-	tab := state.PaneTab{ID: "tab-ov-persist", Kind: state.PaneOverview, Title: "Overview", Closable: true}
-	view := func() {
-		theme.ApplySystemTheme(theme.Overrides{})
-		mgr.RenderPane(st, tid, tab, "side", true)
-	}
-	tt := ui.NewTester(view, 960, 720)
-	t.Cleanup(tt.Close)
-
-	// 1. Toggle existing todo -> persists via thread.update with Status="completed".
-	if err := tt.Click("Toggle Write tests"); err != nil {
-		t.Fatalf("click toggle todo failed: %v", err)
-	}
-	if len(backend.todoUpdates) != 1 || len(backend.todoUpdates[0].Todos) != 1 || backend.todoUpdates[0].Todos[0].Status != "completed" {
-		t.Fatalf("expected persisted completed todo after toggle, got %+v", backend.todoUpdates)
-	}
-
-	// 2. Add a new todo -> persists via thread.update with 2 todos.
-	if err := tt.Click("Add"); err != nil {
-		t.Fatalf("click Add todo failed: %v", err)
-	}
-	if err := tt.Click("Add thread todo..."); err != nil {
-		t.Fatalf("focus todo input failed: %v", err)
-	}
-	tt.Type("Ship wave 1")
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("click Save todo failed: %v", err)
-	}
-	if len(backend.todoUpdates) != 2 || len(backend.todoUpdates[1].Todos) != 2 || backend.todoUpdates[1].Todos[1].Title != "Ship wave 1" {
-		t.Fatalf("expected persisted 2 todos after add, got %+v", backend.todoUpdates)
-	}
-
-	// 3. Delete first todo -> persists via thread.update with 1 remaining todo.
-	if err := tt.Click("Delete Write tests"); err != nil {
-		t.Fatalf("click Delete todo failed: %v", err)
-	}
-	if len(backend.todoUpdates) != 3 || len(backend.todoUpdates[2].Todos) != 1 || backend.todoUpdates[2].Todos[0].Title != "Ship wave 1" {
-		t.Fatalf("expected persisted 1 todo after delete, got %+v", backend.todoUpdates)
-	}
 }
 
 func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
@@ -1040,5 +979,45 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	})
 	if !ttOv.HasText("Docker Sandbox") {
 		t.Fatalf("expected Docker sandbox host pill in Overview; texts=%q", ttOv.Texts())
+	}
+}
+
+// The agent's list is the agent's: the user sees it and has nothing to press.
+func TestOverviewTodosAreDisplayOnly(t *testing.T) {
+	st := state.NewAppState(&mockPaneBackend{})
+	st.Threads = []protocol.Thread{{ID: "t", Title: "T", Status: protocol.ThreadStatusWorking, Todos: []protocol.TodoItem{
+		{ID: "1", Title: "Read the code", Status: "completed"}, {ID: "2", Title: "Write the fix", Status: "in_progress"},
+		{ID: "3", Title: "Run the tests", Status: "pending"}, {ID: "4", Title: "Port the queue", Status: "canceled"},
+	}}}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "t", state.PaneTab{ID: "o", Kind: state.PaneOverview, Title: "Overview", Closable: true}, "side", true)
+	}, 960, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	for _, row := range []string{"Read the code, Done", "Write the fix, In progress", "Run the tests, Open", "Port the queue, Canceled"} {
+		if _, ok := tt.AccessByRole(ui.RoleListItem, row); !ok {
+			t.Errorf("no row %q; texts=%q", row, tt.Texts())
+		}
+		title, _, _ := strings.Cut(row, ",")
+		for _, control := range []string{"Toggle " + title, "Delete " + title} {
+			if _, ok := tt.Find(control); ok {
+				t.Errorf("the user can press %q", control)
+			}
+		}
+		if _, ok := tt.AccessByRole(ui.RoleCheckBox, title); ok {
+			t.Errorf("%q is a check box", title)
+		}
+	}
+	if _, ok := tt.Find("Add"); ok {
+		t.Error("the user can add a to-do")
+	}
+	st.Threads[0].Status = protocol.ThreadStatusIdle
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Write the fix, Open"); !ok {
+		t.Error("an item still looks in progress when the agent is idle")
 	}
 }

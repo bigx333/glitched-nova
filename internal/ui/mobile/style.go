@@ -633,13 +633,12 @@ func Chip(spec theme.ChipSpec) ui.Element {
 	if spec.Kind != theme.ChipDot {
 		attrs = append(attrs, mygostyle.Padding(0, 9), mygostyle.Background(func() mygostyle.Color { _, fill, _ := colors(theme.Current()); return fill }))
 	}
-	ink0, _, _ := colors(ui.Untrack(theme.Current))
 	row := ui.Row().Style(attrs...)
 	return row.Children(func() {
 		if spec.Kind == theme.ChipDot {
 			ui.Box().Style(mygostyle.Width(6), mygostyle.Height(6), mygostyle.Radius(3), mygostyle.Background(func() mygostyle.Color { _, _, solid := colors(theme.Current()); return solid }), mygostyle.NoShrink(true))
 		} else if spec.Icon != "" {
-			theme.Icon(spec.Icon, 13, ink0)
+			theme.Icon(spec.Icon, 13, theme.Role(func(p theme.Palette) mygostyle.Color { ink, _, _ := colors(p); return ink })).Style(mygostyle.NoShrink(true))
 		}
 		theme.Tabular(Label(MetaStrong, spec.Label, mygostyle.Color{})).Style(
 			mygostyle.TextColor(func() mygostyle.Color { ink, _, _ := colors(theme.Current()); return ink }),
@@ -894,7 +893,8 @@ type Status uint8
 
 const (
 	StatusIdle       Status = iota // read and at rest: a faint dot
-	StatusUnread                   // at rest with something new: a hollow dot
+	StatusUnread                   // at rest with something new: a hollow dot in the accent
+	StatusOff                      // switched off: a hollow dot
 	StatusRunning                  // an agent is working: activity display
 	StatusBackground               // its work in the background runs: the display stands still
 	StatusNeedsYou                 // waiting for the user: an amber dot
@@ -917,13 +917,18 @@ func StatusGlyph(s Status) ui.Element {
 			theme.Icon("checkmark", 14, mygostyle.Palette.Success)
 		case StatusFailed:
 			theme.Lamp(mygostyle.Palette.Danger)
-		case StatusUnread:
+		case StatusUnread, StatusOff:
 			ui.Box().Style(
 				mygostyle.Width(8),
 				mygostyle.Height(8),
 				mygostyle.Radius(4),
 				mygostyle.BorderWidth(1.5),
-				mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
+				mygostyle.BorderColor(func() mygostyle.Color {
+					if s == StatusUnread {
+						return theme.Current().Accent
+					}
+					return theme.Current().TextMuted
+				}),
 			)
 		default:
 			ui.Box().Style(mygostyle.Width(6), mygostyle.Height(6), mygostyle.Radius(3), mygostyle.Background(func() mygostyle.Color { return theme.Current().TextFaint }))

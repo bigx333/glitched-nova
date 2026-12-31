@@ -1,13 +1,16 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -21,10 +24,14 @@ const (
 	// AntigravityCacheTTL is how long Antigravity keeps a Gemini session's prompt
 	// cache warm after its last turn ends (1 hour).
 	AntigravityCacheTTL = time.Hour
-	// CompactLapse is how late an idle compaction may start after its 90% window
-	// opens. Past this lapse (for example after waking from sleep), compaction is
-	// skipped so we never cold-read an expired cache.
-	CompactLapse = time.Minute
+	// CompactReserve is how long before the cache expires an idle compaction must
+	// have begun, so that it never reads an expired one. Claude Code 2.1.358 took 43
+	// to 50 seconds for one of 370k tokens.
+	CompactReserve = 2 * time.Minute
+
+	// compactClockCheck is how often the clock is looked at. A timer alone comes
+	// late: it stands still while the machine sleeps.
+	compactClockCheck = 10 * time.Second
 
 	maxIdleCompactions = 2
 )
@@ -53,7 +60,7 @@ type IdleCompactLastTurn struct {
 // IdleCompactWindow reports the [start, end) window in which thread t may run
 // automatic silent /compact while idle, or ok=false when t is ineligible.
 // The window opens at 90% of cache TTL (54m for 1h caches) and closes
-// CompactLapse (1m) later so waking from sleep past expiry skips compaction.
+// CompactReserve before the cache expires (58m), also for a machine that slept.
 func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time.Time) (start, end time.Time, ok bool) {
 	if strings.TrimSpace(t.ID) == "" || t.Archived {
 		return time.Time{}, time.Time{}, false
@@ -116,7 +123,7 @@ func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time
 	}
 
 	start = expires.Add(-ttl / 10)
-	end = start.Add(CompactLapse)
+	end = expires.Add(-CompactReserve)
 	if t.Disposition == protocol.DispositionSnoozed && t.SnoozedUntil != nil && t.SnoozedUntil.After(start) {
 		start = t.SnoozedUntil.UTC()
 	}
@@ -132,9 +139,9 @@ type compactDue struct {
 }
 
 type compactTimer struct {
-	afterRun string
-	start    time.Time
-	timer    *time.Timer
+	afterRun   string
+	start, end time.Time
+	timer      *time.Timer
 }
 
 type activeIdleCompaction struct {
@@ -305,7 +312,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 			return
 		}
 		now := e.nowFn()
-		start, _, ok := IdleCompactWindow(t, lastTurn, now)
+		start, end, ok := IdleCompactWindow(t, lastTurn, now)
 		if !ok {
 			stopOne(id)
 			return
@@ -329,6 +336,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		timers[id] = &compactTimer{
 			afterRun: lastTurn.RunID,
 			start:    start,
+			end:      end,
 			timer: time.AfterFunc(wait, func() {
 				select {
 				case e.compactDueCh <- d:
@@ -402,6 +410,13 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		}
 	}
 
+	clock := e.compactClock
+	if clock == nil {
+		ticker := time.NewTicker(compactClockCheck)
+		defer ticker.Stop()
+		clock = ticker.C
+	}
+
 	rescan()
 	dispatch()
 
@@ -409,6 +424,17 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-clock:
+			now := e.nowFn()
+			for id, ct := range timers {
+				if now.Before(ct.start) {
+					continue
+				}
+				stopOne(id)
+				if now.Before(ct.end) {
+					due[id] = compactDue{threadID: id, afterRun: ct.afterRun}
+				}
+			}
 		case <-e.compactRescan:
 			rescan()
 		case id := <-e.compactCheck:
@@ -524,9 +550,15 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	unlock()
 
 	wanted := func() bool {
+		// The machine may have slept while the agent started.
+		if now := e.nowFn(); now.Before(start) || !now.Before(end) {
+			return false
+		}
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
 	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)
+	// A message that calls this off waits until it has ended, so the line goes above it.
+	e.noteIdleCompaction(fresh, out, err, compactCtx.Err() != nil)
 	if err != nil {
 		if errors.Is(err, provider.ErrCompactDeclined) || compactCtx.Err() == nil {
 			e.markSilentCompacted(fresh.ID, freshLast.RunID)
@@ -555,9 +587,13 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 type compactOutcome struct {
 	calledOff bool // before the agent was asked
 	completed bool // the turn ended
+	settled   bool // and nothing cut it short
 	compacted bool // the agent said that it has compacted
 	problem   string
 	context   *protocol.ContextUsage
+
+	before, after int64     // tokens, or 0 if the agent doesn't say
+	at            time.Time // when the agent told how it went
 }
 
 // compactConversation has the agent compact the conversation sessionID, in a
@@ -569,11 +605,26 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
 	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread)
 
+	sections := e.threadInstructions(ctx, thread, cwd, false)
+	// Codex then has these, though it may not say so. Not knowing has the next start
+	// tell it all.
+	told, err := e.store.InstructionsTold(ctx, thread.ID, sessionID)
+	if err != nil {
+		return out, err
+	}
+	if told != nil && !maps.Equal(told, provider.FingerprintInstructions(sections)) {
+		if err := e.store.SetInstructionsTold(ctx, thread.ID, "", store.InstructionsTold{Session: sessionID}); err != nil {
+			return out, err
+		}
+	}
+
 	ctrl := provider.NewTurnControl(ctx)
 	defer ctrl.Cancel()
 	req := provider.SessionRequest{
 		ThreadID:          thread.ID,
 		ProviderSessionID: sessionID,
+		SystemPrompt:      provider.JoinInstructions(sections), // Codex keeps only these.
+		Instructions:      sections,
 		Cwd:               cwd,
 		Model:             model,
 		Effort:            thread.Effort,
@@ -582,6 +633,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Env:               envVars,
+		Hub:               e.askHubSettings(ctx, adapter, model),
 		ResumeOnly:        true,
 		CompactAsked:      asked,
 	}
@@ -622,6 +674,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 			if !open {
 				return out, nil
 			}
+			ev = redactAgentEvent(ev, e.redactValues(thread.ID))
 			switch ev.Kind {
 			case provider.EventUsageUpdate:
 				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
@@ -629,13 +682,21 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 					out.context = &cu
 				}
 			case provider.EventCompacted:
+				out.at = e.nowFn()
 				if ev.Compacted != nil && ev.Compacted.Error != "" {
 					out.problem = ev.Compacted.Error
 				} else {
 					out.compacted = true
+					if ev.Compacted != nil {
+						out.before, out.after = ev.Compacted.Before, ev.Compacted.After
+					}
 				}
 			case provider.EventTurnCompleted:
 				out.completed = true
+				out.settled = ev.TurnCompleted != nil && ev.TurnCompleted.Outcome == "settled"
+				if ev.TurnCompleted != nil && !out.compacted {
+					out.problem = cmp.Or(out.problem, ev.TurnCompleted.Error)
+				}
 				return out, nil
 			case provider.EventError:
 				if ev.Error != nil {

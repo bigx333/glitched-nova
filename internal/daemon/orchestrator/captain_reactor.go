@@ -370,10 +370,18 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
-	return e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+	res, err := e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+	if errors.Is(err, errThreadArchived) {
+		return protocol.MessageSendResult{}, nil
+	}
+	return res, err
 }
 
-func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string) (protocol.MessageSendResult, error) {
+var errThreadArchived error = protocol.NewRPCError(protocol.ErrCodeConflict, "The thread is archived.", false)
+
+// sendWithoutUserMessageLocked commits projections along with whatever takes the
+// text: a turn, a steer or the queue. Without an error, one of them did.
+func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string, projections ...sqlite.Statement) (protocol.MessageSendResult, error) {
 	e.preemptIdleCompaction(threadID)
 	e.NotifyThreadChanged(threadID)
 
@@ -382,7 +390,7 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 		return protocol.MessageSendResult{}, err
 	}
 	if target.Archived || target.ArchivedAt != nil {
-		return protocol.MessageSendResult{}, nil
+		return protocol.MessageSendResult{}, errThreadArchived
 	}
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
@@ -392,23 +400,23 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 		}
 		switch delivery {
 		case "queue":
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode, projections...)
 		case "steer":
-			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, nil)
+			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, projections)
 		case "interrupt":
 			if err := e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
 				return protocol.MessageSendResult{}, err
 			}
 		default:
 			if e.canSteer(target.ID, attachmentIDs) {
-				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, nil)
+				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, projections)
 			}
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode, projections...)
 		}
 	}
 
 	runID := uuid.NewString()
-	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification)
+	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification, projections...)
 }
 
 func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem) (protocol.TurnItem, error) {
@@ -521,6 +529,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		Attachments: attachments,
 		Mode:        mode,
 		CreatedAt:   now,
+		StartedBy:   starterOf(ctx, mode == queuedMessageModeNotification),
 	}
 
 	hint := protocol.HintEvent{
@@ -537,9 +546,9 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ThreadID:    thread.ID,
 		ProjectionStatements: append([]sqlite.Statement{
 			{
-				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
-				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano()},
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, started_by)
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), string(qm.StartedBy)},
 			},
 		}, projections...),
 		Events: []store.EventInput{
@@ -575,6 +584,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		Notification:  notification,
 		News:          len(news) > 0,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
+		StartedBy:     starterOf(ctx, notification),
 	})
 	if len(news) > 0 {
 		e.steeredNews.Store(steerID, news)
@@ -587,6 +597,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 				SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
+			joins(starterOf(ctx, notification), thread.ActiveRunID),
 		}, projections...),
 		Effects: []store.EffectInput{
 			{
@@ -645,6 +656,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
+		StartedBy:  starterOf(ctx, notification),
 	}
 
 	e.turnModes.Store(run.ID, permMode)
@@ -693,11 +705,11 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+					status, error, usage_json, started_at, completed_at, started_by
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(),
+					string(run.Status), now.UnixNano(), string(run.StartedBy),
 				},
 			},
 			{

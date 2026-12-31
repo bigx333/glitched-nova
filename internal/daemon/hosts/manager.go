@@ -818,6 +818,22 @@ const (
 	wakeNoSandboxes
 )
 
+// ErrAsleep is a machine that isn't used because WithoutWaking forbids to wake it.
+var ErrAsleep = errors.New("the machine is asleep")
+
+type withoutWakingKey struct{}
+
+// WithoutWaking has nothing that runs with the returned context wake hostID, or set
+// it up, whatever it calls here.
+func WithoutWaking(ctx context.Context, hostID string) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, strings.TrimSpace(hostID))
+}
+
+// SameWaking returns ctx with what WithoutWaking says in from.
+func SameWaking(ctx, from context.Context) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, from.Value(withoutWakingKey{}))
+}
+
 // Connect establishes a live peer connection to hostID, transparently waking
 // stopped sandbox hosts via SandboxWaker, opening SSH tunnels for ssh hosts,
 // verifying /healthz identity before sending credentials, and starting realtime
@@ -868,6 +884,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	}
+	if ctx.Value(withoutWakingKey{}) == hostID && NeedsWake(host) {
+		return protocol.Host{}, ErrAsleep
 	}
 	// A stop can finish while a background read waits for this host lock.
 	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
@@ -1165,7 +1184,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	host.Status = protocol.HostStatusOnline
 	if host.Sandbox != nil {
 		sb := *host.Sandbox
-		sb.CachedThreads, sb.NeedsBootstrap = nil, false
+		sb.CachedThreads = nil
 		host.Sandbox = &sb
 	}
 	host.LastError = ""
@@ -1192,7 +1211,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
 		h.HasToken = h.HasToken || newToken
 		if h.Sandbox != nil {
-			h.Sandbox.CachedThreads, h.Sandbox.NeedsBootstrap = nil, false
+			h.Sandbox.CachedThreads = nil // NeedsBootstrap is not the connection's to clear.
 		}
 	})
 	if errors.Is(err, ErrHostNotFound) { // Its sandbox was deleted meanwhile.
@@ -1618,14 +1637,17 @@ func (m *Manager) currentRoute(host protocol.Host) (protocol.BootstrapConfig, *p
 	return cfg, pc, err
 }
 
-// VerifiedEndpoint returns where hostID answers now and how to send it a token,
-// once its identity is verified. It doesn't connect.
+// VerifiedEndpoint returns where the next connection to hostID would go, and how to
+// send it a token, once its identity is verified. It doesn't connect.
 func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL string, extraHeaders map[string]string, tokenHeader string, err error) {
 	host, err := m.loadHost(ctx, strings.TrimSpace(hostID))
 	if err != nil {
 		return "", nil, "", err
 	}
-	cfg, pc, err := m.currentRoute(host)
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	cfg, err := m.route(host) // An open connection can still use an older one.
 	if err == nil {
 		err = m.verifyRoute(ctx, pc, host, &cfg)
 	}
@@ -1794,6 +1816,13 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
+		if len(protocol.WorkLossesToConfirm(err)) > 0 { // Whoever gets it must know where the work is.
+			name := ""
+			if h, herr := m.GetHost(ctx, protocol.HostGetParams{ID: hostID}); herr == nil {
+				name = h.Name
+			}
+			err = protocol.WorkLossFrom(err, name)
+		}
 		return nil, err
 	}
 	if m.cfg.OnProxyActivity != nil {
@@ -1954,9 +1983,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	if err != nil {
 		return protocol.Host{}, "", err
 	}
-	if health.HostID != "" || redeemRes.HostID != "" {
-		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
-	}
+	m.ReplaceIdentity(saved, firstNonEmpty(redeemRes.HostID, health.HostID))
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)
 	return m.enrichHost(saved), redeemRes.Token, nil
@@ -2120,48 +2147,60 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 		return health, latencyMs, errors.New("hosts: remote daemon /healthz reported ready=false")
 	}
 
-	remoteID := strings.TrimSpace(health.HostID)
-	pinned := m.getPinnedHostID(host.ID)
-	expected := pinned
-	if expected == "" && host.Kind != protocol.HostKindSandbox && host.ID != "" && !m.IsLocalHost(host.ID) && !m.isUnpinnedAutoID(host.ID) {
-		expected = host.ID
-	}
-
-	if expected != "" {
-		if remoteID != "" && remoteID != expected {
-			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID))
-		}
-		if pinned != "" && remoteID == "" {
-			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned))
-		}
-	}
-
-	if remoteID != "" && host.ID != "" {
-		m.pinHostID(host.ID, remoteID)
+	if err := m.CheckIdentity(host, health.HostID); err != nil {
+		return health, latencyMs, unreached(host, err)
 	}
 	return health, latencyMs, nil
 }
 
-func (m *Manager) pinHostID(hostKey, remoteHostID string) {
-	if hostKey == "" || remoteHostID == "" {
-		return
-	}
+// CheckIdentity returns an error if remoteID isn't who the hub knows host as. If it
+// doesn't know that yet, it learns it here, and otherwise this changes nothing.
+func (m *Manager) CheckIdentity(host protocol.Host, remoteID string) error {
+	return m.identify(host, remoteID, false)
+}
+
+// ReplaceIdentity notes that host is remoteID from now on. It is for a machine that
+// was just paired, and for a sandbox where the hub has set novad up. host is the
+// record as it was saved then: until its new address is saved, only the one from
+// before counts, as a redial could find anybody at the old address. An empty remoteID
+// changes nothing.
+func (m *Manager) ReplaceIdentity(host protocol.Host, remoteID string) {
+	_ = m.identify(host, remoteID, true)
+}
+
+// identify is the only place that writes who a host is. It checks and writes under one
+// lock, so that a check from before a replacement can't bring the old one back.
+func (m *Manager) identify(host protocol.Host, remoteID string, replace bool) error {
+	remoteID = strings.TrimSpace(remoteID)
 	m.mu.Lock()
-	m.pinnedHostIDs[hostKey] = remoteHostID
-	delete(m.unpinnedAutoIDs, hostKey)
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	if !replace {
+		pinned := m.pinnedHostIDs[host.ID]
+		expected := pinned
+		if expected == "" && host.Kind != protocol.HostKindSandbox && !m.IsLocalHost(host.ID) && !m.unpinnedAutoIDs[host.ID] {
+			expected = host.ID
+		}
+		if expected != "" && remoteID != "" && remoteID != expected {
+			return fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID)
+		}
+		if pinned != "" && remoteID == "" {
+			return fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned)
+		}
+		if pinned != "" {
+			return nil
+		}
+	}
+	if host.ID != "" && remoteID != "" {
+		m.pinnedHostIDs[host.ID] = remoteID
+		delete(m.unpinnedAutoIDs, host.ID)
+	}
+	return nil
 }
 
 func (m *Manager) getPinnedHostID(hostKey string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.pinnedHostIDs[hostKey]
-}
-
-func (m *Manager) isUnpinnedAutoID(hostKey string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.unpinnedAutoIDs[hostKey]
 }
 
 // lookupSecret returns host's token and headers. The headers of a machine are
@@ -2410,6 +2449,11 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 		m.memHosts[id] = h
 	}
 	m.mu.Unlock()
+}
+
+// NoteFailure has the apps show why host can't be used. The caller holds its lock.
+func (m *Manager) NoteFailure(ctx context.Context, host protocol.Host, err error) {
+	m.noteFailure(ctx, host, err)
 }
 
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {

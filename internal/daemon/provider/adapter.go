@@ -144,6 +144,9 @@ func FormatPromptSkillList(s SessionSkills) string {
 	return b.String()
 }
 
+// QuestionAdapter is a ProviderAdapter that supports SessionRequest.OneQuestion.
+type QuestionAdapter interface{ AnswersQuestions() }
+
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
 	ThreadID          string                   `json:"threadId,omitempty"`
@@ -155,6 +158,12 @@ type SessionRequest struct {
 	Speed             protocol.ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
+	// Instructions is SystemPrompt in sections, and InstructionsTold what the
+	// conversation ProviderSessionID last got of them. A provider that keeps
+	// instructions in the conversation tells it of the changes, and sends an
+	// EventInstructionsTold once the conversation has them.
+	Instructions     []InstructionSection `json:"instructions,omitempty"`
+	InstructionsTold InstructionsTold     `json:"instructionsTold,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
 	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
 	Skills            SessionSkills            `json:"skills,omitempty"`
@@ -166,9 +175,15 @@ type SessionRequest struct {
 	CompactAsked bool `json:"compactAsked,omitempty"`
 	// Rights are what the user allowed for the session that this one resumes.
 	Rights SessionRights `json:"rights,omitzero"`
+	// Hub is what the user chose on the hub, on a sandbox of it.
+	Hub AgentSettings `json:"hub,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
+	// OneQuestion is for a session that Nova asks something itself: SystemPrompt is
+	// all that the model is told, it can change nothing, and the provider keeps no
+	// record of the conversation. Only a QuestionAdapter can do that.
+	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }
@@ -213,6 +228,9 @@ type Compacter interface {
 // why it couldn't.
 type CompactedEvent struct {
 	Error string `json:"error,omitempty"`
+	// The tokens in the context before and after, or 0 if the agent doesn't say.
+	Before int64 `json:"before,omitempty"`
+	After  int64 `json:"after,omitempty"`
 }
 
 // AgentEventKind discriminates normalized provider session stream events.
@@ -233,8 +251,12 @@ const (
 	EventError              AgentEventKind = "error"
 	EventHeartbeat          AgentEventKind = "heartbeat"
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
+	EventCompacting         AgentEventKind = "compacting" // It begins to; an EventCompacted follows.
 	EventCompacted          AgentEventKind = "compacted"
 	EventBackgroundWork     AgentEventKind = "background_work"
+	EventPlanUpdated        AgentEventKind = "plan_updated"
+	// The conversation has the session's Instructions.
+	EventInstructionsTold AgentEventKind = "instructions_told"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -266,6 +288,7 @@ type AgentEvent struct {
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
+	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has
@@ -331,6 +354,7 @@ type ToolCallUpdateEvent struct {
 	ExitCode      *int                   `json:"exitCode,omitempty"`
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
 }
 
 // CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.
@@ -347,6 +371,9 @@ type CommandOutputChunkEvent struct {
 // RuntimeRequestEvent wraps an interactive approval, clarify, or env prompt.
 type RuntimeRequestEvent struct {
 	Request protocol.RuntimeRequest `json:"request"`
+	// Edits are what it wants to change in files. The engine makes the
+	// request's Files of them, once the secrets in them are hidden.
+	Edits []FileEdit `json:"-"`
 }
 
 // canceledRequestEvent tells that the agent took a request back.

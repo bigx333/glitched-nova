@@ -227,6 +227,8 @@ type AppState struct {
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
 	messageEdits map[string]*MessageEdits // by thread
+	drafts composerDrafts // unsent, of the desktop's composers
+	draftUploads  map[string]*DraftUploads   // by DraftKey
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -234,11 +236,15 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
+	chats []*shownChat   // See ShowChat.
+	// Away is set while the phone has another app in front, see SetAway.
+	Away bool
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
 	domainSigs    [domainCount]*ui.Signal[uint64]
 	threadMsgSigs map[string]*ui.Signal[uint64]
+	focusSig      *ui.Signal[uint64] // of WindowFocused
 	windWakeSig   *ui.Signal[uint64]
 
 	idSeq atomic.Int64
@@ -295,6 +301,8 @@ type AppState struct {
 	Tabs         []Tab
 	ActiveTabID  string
 	LastThreadID string // thread context for pages such as Drive
+	reopened     []string // Threads of the last start's tabs that no list had yet.
+	reopenedLate bool     // Their pages no longer wait for the hub.
 	ClosedTabs   []Tab
 
 	// Left Sidebar
@@ -311,16 +319,18 @@ type AppState struct {
 	issueEdits   map[issueOnHub]*issueEdits
 	issueSending InFlight // of relations, by hub and issue
 
-	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
-	// why the last one failed (see ChangeThreadTodo).
-	todoEdits  map[string]*todoEdits
-	todoErrors map[string]string
 
 	// asyncDispatch, set by tests, runs RenameThread's backend call on a
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
 
-	pendingComposerFocusThreadID string
+	keyboard   keyboardAsk
+	byKeyboard bool // see ByKeyboard
+	// Typing reports whether the user is in a field that takes text.
+	Typing func() bool
+
+	addedProject   string // see ComposeInProject
+	projectAdded   bool   // and the composer that shows has yet to take it
 
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
@@ -383,6 +393,9 @@ type AppState struct {
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
+	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
+	promptsBefore   map[string]map[string]bool // by thread, see noteSend
+	newestAsked     map[string]int             // by thread, see ShowNewest
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
@@ -407,7 +420,6 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
-	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string
@@ -441,6 +453,8 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	ThreadsListed           bool // the hub has said which threads there are, now or before
+	still                   stillRows
 	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
 	projectsAnswered        []string // see protocol.ProjectListResult
 	projectReads            atomic.Uint64 // see StartProjectRead
@@ -506,6 +520,7 @@ type AppState struct {
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
 	rateLimitClock     func() time.Time
 	rateLimitsLoading  bool
+	rateLimitsAgain    bool // something changed while it was loading
 	threadUsage        map[string]protocol.UsageThreadResult
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
@@ -516,6 +531,7 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	afterPulls      map[*ProjectPullsSync][]func() // run once the fetch under way has ended
 	issuesListed    bool   // see IssuesListed
 	issuesProblem   string // see IssuesProblem
 	issuesApplied   IssuesApplied
@@ -626,6 +642,15 @@ func (s *AppState) AttachWindow(win *mygo.Window) {
 	s.winMu.Unlock()
 }
 
+// SetAway notes whether the phone has another app in front. A window tells that
+// by itself (ui.Context.WindowActive), but on a phone it stays active.
+func (s *AppState) SetAway(away bool) {
+	if s.Away != away {
+		s.Away = away
+		s.Touch(DomainNav)
+	}
+}
+
 // Window returns the attached *mygo.Window, or nil in headless mode.
 func (s *AppState) Window() *mygo.Window {
 	s.winMu.RLock()
@@ -681,6 +706,12 @@ func (s *AppState) nextID(prefix string) string {
 // catalogs attached to each provider.
 func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	s.Providers = providers
+	// What was asked of one machine before is older.
+	for hostID := range s.HostProviders {
+		if fresh := providersOf(providers, hostID); len(fresh) > 0 {
+			s.HostProviders[hostID] = fresh
+		}
+	}
 	s.ProvidersLoaded = true
 	s.ProvidersLoading = false
 	models := make([]protocol.ModelInfo, 0, len(providers)*4)
@@ -992,6 +1023,36 @@ func (s *AppState) IsSandboxHost(hostID string) bool {
 	return false
 }
 
+// AntigravitySignIn says what is missing before Antigravity can run on hostID,
+// and what to do. Its sign-in belongs to one machine: the hub's isn't shared.
+func (s *AppState) AntigravitySignIn(hostID string) (title, body string, missing bool) {
+	if s == nil {
+		return "", "", false
+	}
+	if id, ok := ParseCloudProviderHostID(hostID); ok {
+		if SandboxProviderIsLocal(id) {
+			return "", "", false // Docker's sandboxes share a sign-in, which only they know.
+		}
+		return "A new sandbox isn't signed in to Antigravity",
+			"The hub's sign-in isn't shared with sandboxes. Once the sandbox runs, run agy acp --login in its terminal.", true
+	}
+	for _, pr := range s.ProvidersForHost(hostID) {
+		if !strings.EqualFold(strings.TrimSpace(pr.ID), "antigravity") || !pr.Available || pr.Authenticated {
+			continue
+		}
+		if s.IsSandboxHost(hostID) {
+			return "Antigravity isn't signed in on this sandbox",
+				"The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.", true
+		}
+		where := "the hub"
+		if h, ok := s.HostByID(hostID); ok && s.IsRemoteHost(hostID) && h.Name != "" {
+			where = h.Name
+		}
+		return "Antigravity isn't signed in on " + where, "Run agy acp --login in a terminal there.", true
+	}
+	return "", "", false
+}
+
 // HasLocalAntigravityProvider reports whether the Antigravity (Gemini)
 // provider is present locally with models or availability.
 func (s *AppState) HasLocalAntigravityProvider() bool {
@@ -1164,13 +1225,26 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 			return slices.Clone(cached)
 		}
 	}
-	out := make([]protocol.ProviderInfo, 0, len(s.Providers))
-	for _, pr := range s.Providers {
+	return providersOf(s.Providers, hostID)
+}
+
+func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.ProviderInfo {
+	out := make([]protocol.ProviderInfo, 0, len(providers))
+	for _, pr := range providers {
 		if pr.HostID == hostID {
 			out = append(out, pr)
 		}
 	}
 	return out
+}
+
+// CatalogHost is the machine whose models to offer on hostID: the hub, until
+// that machine has reported its own.
+func (s *AppState) CatalogHost(hostID string) string {
+	if s != nil && s.IsRemoteHost(hostID) && len(s.ProvidersForHost(hostID)) == 0 && len(s.ModelsForHost(hostID)) == 0 {
+		return ""
+	}
+	return hostID
 }
 
 // ModelsForHost returns deduplicated models available on hostID, falling back
@@ -1806,6 +1880,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
+	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
 		delete(s.heldText, m.ID)
@@ -1817,6 +1892,7 @@ func (s *AppState) RemoveThread(id string) {
 	}
 	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
+	s.forgetChatPlace(id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
 	delete(s.ActiveRequests, id)
@@ -2005,6 +2081,9 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	}
 	if s.LastThreadID == pendingID {
 		s.LastThreadID = real.ID
+	}
+	if r := s.ActiveRoute(); r.Kind == RouteThread && r.ID == real.ID {
+		s.askKeyboardFor(r) // Its view is made anew.
 	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }
@@ -2428,6 +2507,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 			req := pending[0]
 			title := s.PendingRequestTitle(th.ID)
 			desc := strings.TrimSpace(req.Description)
+			if req.Plan() != "" {
+				desc = "" // It is as long as a page.
+			}
 			if title != "" && desc != "" && !strings.EqualFold(title, desc) {
 				return title + "\n" + desc
 			}
@@ -3014,43 +3096,32 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 		return false
 	}
 	found := false
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			fn(&s.Threads[i])
+	s.eachListedThread(func(th *protocol.Thread) {
+		if th.ID == threadID {
+			fn(th)
 			found = true
 		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			fn(&s.Captains[i])
-			found = true
-		}
-	}
-	for i := range s.Subagents {
-		if s.Subagents[i].ID == threadID {
-			fn(&s.Subagents[i])
-			found = true
-		}
-	}
-	for i := range s.Archived.List {
-		if s.Archived.List[i].ID == threadID {
-			fn(&s.Archived.List[i])
-			found = true
-		}
-	}
-	for _, roster := range s.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == threadID {
-				fn(&roster[i])
-				found = true
-			}
-		}
-	}
+	})
 	if th := s.read.byID[threadID]; th != nil {
 		fn(th)
 		found = true
 	}
 	return found
+}
+
+// eachListedThread calls fn for every copy of a thread but those that were read
+// on their own.
+func (s *AppState) eachListedThread(fn func(*protocol.Thread)) {
+	for _, list := range [][]protocol.Thread{s.Threads, s.Captains, s.Subagents, s.Archived.List} {
+		for i := range list {
+			fn(&list[i])
+		}
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			fn(&roster[i])
+		}
+	}
 }
 
 // ApplyPendingRequestSnapshot replaces the pending runtime requests with the
@@ -3845,6 +3916,14 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 	}
 }
 
+// deltaTime is when d happened.
+func deltaTime(d *protocol.DeltaEvent) time.Time {
+	if d.Timestamp.IsZero() {
+		return time.Now()
+	}
+	return d.Timestamp
+}
+
 func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
@@ -3861,6 +3940,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
+			started := deltaTime(d)
+			th.LastRunStatus, th.LastRunCutOff, th.LastRunStartedAt = protocol.RunStatusRunning, "", &started
+			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -3918,6 +4000,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.ActiveRunID = ""
 			th.Status = nextStatus
+			if d.RunEnd != nil {
+				ended := deltaTime(d)
+				th.LastRunStatus, th.LastTurnEndedAt = d.RunEnd.Status, &ended
+			}
 			if nextStatus == protocol.ThreadStatusError {
 				if runErr != "" {
 					th.LastError = runErr
@@ -3927,7 +4013,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, *d.RunEnd) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 
@@ -4023,6 +4109,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if len(ta.TouchedPath) > 0 {
 				it.TouchedPaths = ta.TouchedPath
 			}
+			if len(ta.Meta) > 0 {
+				it.Meta = ta.Meta
+			}
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
@@ -4046,6 +4135,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				TouchedPaths:  ta.TouchedPath,
 				DurationMs:    ta.DurationMs,
 				Error:         ta.Error,
+				Meta:          ta.Meta,
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			})
@@ -4106,7 +4196,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		show := func(th *protocol.Thread) {
-			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
@@ -4116,11 +4206,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 			}
 		}
-		for i := range s.Threads {
-			show(&s.Threads[i])
-		}
+		s.eachListedThread(show)
 		for _, th := range s.read.byID {
-			show(th)
+			if th != nil {
+				show(th)
+			}
 		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)
@@ -4199,6 +4289,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				rl.HostID = h
 			}
 			s.UpsertRateLimits(*rl)
+			if s.rateLimitsLoading {
+				s.rateLimitsAgain = true // The answer may be from before or after this.
+			}
+		} else {
+			s.ReloadRateLimits(time.Now()) // Accounts of an account pool changed.
 		}
 
 	case protocol.DeltaPromptSuggestion:

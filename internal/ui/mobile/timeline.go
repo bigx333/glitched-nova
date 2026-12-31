@@ -86,13 +86,13 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan, timeline.KindAnswers:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent
 				add(e.Key, chatRow{entry: e})
 			} else {
-				add(rowThinking, chatRow{})
+				add(rowThinking+e.Title, chatRow{entry: e})
 			}
 		case timeline.KindBackgroundMarker:
 			add(rowBackground, chatRow{})
@@ -153,15 +153,15 @@ func (s *Shell) holdChat() {
 }
 
 // renderChatTimeline is the conversation. It makes only the rows in view, opens
-// at its end and follows it while it shows it. Elsewhere the row at the top
+// at its end or where it was left scrolled up, and follows its end while it shows
+// it (chat.Place). Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
 // renderChatTimeline returns the height that the other parts of the chat leave
 // to the messages.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
 	s.ensureMaps()
-	// Its own for every opening, for the chat to open at its end. Only the way
-	// back leads to where it was left.
+	// Its own for every opening. Where the chat opens is up to its chat.Place.
 	s.ChatScroll = s.screenScroll(st)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -173,24 +173,34 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 		return built.Get().withOpenCalls(s.ExpandedItems)
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
+	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
 
+	renderChatFind(st, s, threadID, shown.Get)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
 	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
-		Children(func() { renderChatRows(st, s, threadID, rows, keys) })
+		Children(func() { renderChatRows(st, s, threadID, rows, keys, shown.Get, shown.Set) })
 	return func() float32 { return area.Size().Get().Height }
 }
 
-func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
-	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
+func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string, shown func() *chat.JumpList, show func(*chat.JumpList)) {
 	chat.Jump{
 		Thread:  threadID,
 		History: func() *chat.History { return s.history(st, threadID) },
 		Row:     func(messageID string) int { return slices.Index(keys(), messageRowKey(messageID)) },
-		List:    shown.Get,
+		List:    shown,
 	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+			listed := ui.NewMemoFunc(func() []string {
+				all := keys()
+				if len(all) > 0 && chat.HasRoom(st, threadID) {
+					all = append(slices.Clip(all), chat.RoomKey)
+				}
+				return all
+			}, slices.Equal).Get
+			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin}
+			s.find.Place = place
+			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
@@ -199,6 +209,12 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				}
 				// The gap above a row is its own: the calls of a group have none.
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
+					if row.entry.Kind == timeline.KindWaitingMarker && len(row.entry.Items) == 0 {
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WorkingSign(row.entry.Title, "", typeScale[Meta].Size)
+						})
+						return
+					}
 					switch k {
 					case rowReplyActions:
 						renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
@@ -211,11 +227,6 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 							if pl := st.PendingLaunch(threadID); pl != nil {
 								renderMobileSetupProgressCard(st, s, theme.Current(), pl)
 							}
-						})
-						return
-					case rowThinking:
-						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
-							theme.WorkingSign(state.WorkingTitle, "", typeScale[Meta].Size)
 						})
 						return
 					case rowNeedsYou:
@@ -243,28 +254,37 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						renderWorkRow(st, s, theme.Current(), threadID, same.Get())
 					})
 				})
+			}
+			list := ui.List(listed, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+				place.Row(k, func() { drawRow(k) })
 			}).
 				FollowEnd()
 			s.chatHold = list.HoldPlace
-			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
-				list.HoldPlace() // back where it was left, not at its end
+			if ui.Untrack(func() bool { _, _, asked := s.ChatScroll.Target(); return !asked && s.ChatScroll.Y() > 0 }) {
+				// The place knows better where the chat was left: rows may
+				// have come above that since.
+				s.scroll = ui.NewScrollState()
+				s.ChatScroll = s.scroll
 			}
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side))
+			chat.WatchPlace(st, place, list)
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
 			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
-			shown.Set(&chat.JumpList{
+			show(&chat.JumpList{
 				Show: func(row int) {
+					place.Linked()
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
-				Loading: earlier.loading,
-				Older:   earlier.load,
+				Loading:  earlier.loading,
+				Older:    earlier.load,
+				OlderFor: earlier.page,
 			})
 			ui.OnCleanup(func() {
-				shown.Set(nil)
+				show(nil)
 				view.gone = true
 				if s.chatView == view {
 					s.chatView = nil
@@ -278,6 +298,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			})
 			renderJumpToLatest(list.AtEnd, list.ScrollBy, func() {
 				st.ClearPendingMessageJump(threadID)
+				place.Stay()
 				list.ScrollToEnd()
 			})
 		})
@@ -296,7 +317,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						return s.history(st, threadID).Loading()
 					}, func() {
 						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
-							theme.Spinner(IconTab, theme.Current().TextMuted)
+							theme.Spinner(IconTab, theme.Roles.TextMuted)
 							Label(Body, "Loading messages…", mygostyle.Color{})
 						})
 					}, func() { renderNoMessages(st, s, threadID) })
@@ -336,6 +357,8 @@ type earlierMessages struct {
 	loading func() bool
 	failed  func() string
 	load    func()
+	// page is load for a search, which gets to know how it ended.
+	page func(done func(error))
 }
 
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
@@ -344,7 +367,7 @@ type earlierMessages struct {
 func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) earlierMessages {
 	loading, failed, near := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(false)
 	source := 0 // counts changes of where messages come from
-	load := func() {
+	page := func(done func(error)) {
 		if loading.Peek() || !st.HasEarlierMessages(threadID) {
 			return
 		}
@@ -354,11 +377,15 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			if err != nil && from == source {
 				failed.Set(err.Error())
 			}
+			if done != nil {
+				done(err)
+			}
 			if message != "" {
 				chat.OlderFailed(st, threadID, message, err)
 			}
 		})
 	}
+	load := func() { page(nil) }
 	ui.AfterFrame(func() {
 		first, last := visible()
 		near.Set(last > 0 && first <= earlierFrom)
@@ -390,9 +417,8 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			theme.PopoverSurface(card, theme.Current()).Style(mygostyle.Radius(HitMin / 2))
 			card.Children(func() {
 				ui.DynamicOn(failed.Get, func(why string) {
-					p := theme.Current()
 					if why == "" {
-						theme.Spinner(16, p.TextSecondary)
+						theme.Spinner(16, theme.Roles.TextSecondary)
 						Label(Meta, "Loading earlier messages…", theme.Roles.TextSecondary)
 						return
 					}
@@ -405,7 +431,7 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			})
 		})
 	})
-	return earlierMessages{loading: loading.Get, failed: failed.Get, load: load}
+	return earlierMessages{loading: loading.Get, failed: failed.Get, load: load, page: page}
 }
 
 // renderWorkRow draws the work that is not collapsed: cards and visuals.
@@ -421,6 +447,10 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 	switch e.Kind {
 	case timeline.KindNotificationCard:
 		renderMobileNotificationCard(st, s, p, key, e.Items[0])
+	case timeline.KindPlan:
+		renderPlanCard(st, s, threadID, key, key)
+	case timeline.KindAnswers:
+		renderAnswersCard(key, e.Items[0])
 	case timeline.KindVisualError:
 		renderMobileVisualError(p, key, e.Visual.Title, e.Visual.ErrorText, nil)
 	case timeline.KindImageGallery:
@@ -527,6 +557,9 @@ type toolCall struct {
 
 func newToolCall(it protocol.TurnItem) toolCall {
 	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	if timeline.Denied(it) {
+		call.phase = "" // It says so, and nothing failed.
+	}
 	if it.DurationMs > 0 {
 		call.took = timeline.FormatDuration(it.DurationMs)
 	}
@@ -568,7 +601,7 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 			}
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
-					Label(MetaStrong, call.title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					s.find.Mark(Label(MetaStrong, call.title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)), call.id, chat.FindTitle)
 					if call.failure != "" {
 						Label(MetaStrong, call.failure, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 					}
@@ -577,11 +610,12 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 					}
 				})
 				if call.detail != "" {
-					Label(Mono, call.detail, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
+					s.find.Mark(Label(Mono, call.detail, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true)), call.id, chat.FindArgument)
 				}
 				if call.err != "" {
-					Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3))
+					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3)), call.id, chat.FindError)
 				}
+				renderFoundInCall(s, call.id)
 			})
 		})
 	})

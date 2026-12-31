@@ -102,7 +102,11 @@ func (s *Shell) togglePlan(st *state.AppState, threadID string) {
 // draftLinks are the threads that the draft links. ok is false, and the user
 // told why, if one of them can't be linked in this chat any more.
 func (s *Shell) draftLinks(st *state.AppState, threadID, hostID string) (links []protocol.LinkedThreadRef, ok bool) {
-	for _, f := range s.shownFiles() {
+	return linksOf(st, threadID, hostID, s.shownFiles())
+}
+
+func linksOf(st *state.AppState, threadID, hostID string, files []DraftFile) (links []protocol.LinkedThreadRef, ok bool) {
+	for _, f := range files {
 		if f.Thread.ThreadID != "" {
 			links = append(links, f.Thread)
 		}
@@ -196,6 +200,8 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 				text, linked := m.Insert(s.draftTextSig.Peek())
 				if linked != "" {
 					s.linkThread(st, threadID, hostID, linked)
+				} else {
+					s.chips.Add(m.Value)
 				}
 				s.setDraftText(text)
 			}})

@@ -212,7 +212,7 @@ func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartPara
 		return protocol.SubagentResult{}, fmt.Errorf("%w: placement must be shared or fresh", store.ErrInvalidInput)
 	}
 	provider, model, effort, speed, perm, _ := e.resolveThreadExecutionConfigLocked(ctx, child)
-	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: d.Prompt, AttachmentIDs: p.InitialAttachments}, provider, model, effort, speed, perm, nil,
+	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: d.Prompt, AttachmentIDs: p.InitialAttachments, StartedBy: protocol.RunByItself}, provider, model, effort, speed, perm, nil,
 		store.SubagentStartProjections(child, d, e.nowFn())...)
 	if err != nil {
 		if cleanup != nil {
@@ -246,7 +246,7 @@ func (e *Engine) MessageSubagent(ctx context.Context, p protocol.SubagentMessage
 	e.ClearPromptSuggestion(child.ID)
 	e.NotifyThreadChanged(child.ID)
 	provider, model, effort, speed, perm, child := e.resolveThreadExecutionConfigLocked(ctx, child)
-	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: p.Text}, provider, model, effort, speed, perm, nil)
+	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: p.Text, StartedBy: protocol.RunByItself}, provider, model, effort, speed, perm, nil)
 	if err != nil {
 		return protocol.SubagentResult{}, err
 	}

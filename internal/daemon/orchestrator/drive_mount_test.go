@@ -398,7 +398,7 @@ func TestDriveMountScopeChange(t *testing.T) {
 	mountTestFile(t, filepath.Join(capRoot, "captain", "AGENTS.md"), "Owner instructions")
 	mountTestFile(t, filepath.Join(capRoot, "project", "AGENTS.md"), "Project instructions")
 	flushTestThread(t, e, captain)
-	prompt := e.buildSystemPrompt(ctx, captain, protocol.AppPreferences{}, th.WorktreePath)
+	prompt := provider.JoinInstructions(e.buildInstructions(ctx, captain, protocol.AppPreferences{}, th.WorktreePath))
 	if strings.Count(prompt, "Owner instructions") != 1 {
 		t.Fatalf("Captain instructions missing or repeated: %s", prompt)
 	}

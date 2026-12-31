@@ -351,7 +351,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"todos_set",
-		"Replace the current thread's agent todo list.",
+		"Replace the current thread's agent todo list. Not for agents with `TodoWrite`, `update_plan` or an ACP plan, whose list Nova shows by itself.",
 		objSchema(map[string]any{
 			"todos": map[string]any{
 				"type":        "array",
@@ -1838,6 +1838,9 @@ func (s *Server) handleCrewRead(ctx context.Context, raw json.RawMessage) (any, 
 			msgs = msgRes.Messages
 		}
 		reqs = msgRes.Requests
+		for i := range reqs {
+			reqs[i].Files = nil // For the user, who decides.
+		}
 		hasMore = msgRes.HasMore
 		highSeq = msgRes.HighSeq
 	}

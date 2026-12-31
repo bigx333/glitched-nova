@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
@@ -235,6 +236,71 @@ func openedScene(w, h float32) func(g *mobileGallery) {
 	}
 }
 
+// largerText makes the phone's text scale times larger for the test. The app
+// doesn't follow the system's text size yet.
+func largerText(t *testing.T, scale float32) {
+	usual := typeScale
+	t.Cleanup(func() { typeScale = usual })
+	for i := range typeScale {
+		typeScale[i].Size *= scale
+	}
+}
+
+// statusScene opens a chat on a Boat machine in the state vm, with changes in
+// its folder.
+func statusScene(width float32, id, vm string, scale float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		h, _ := g.st.HostByID("host-gal-boat")
+		boat := *h
+		boat.Sandbox = &protocol.HostSandboxMeta{SandboxID: "sb-gal-1", ProviderID: protocol.SandboxProviderBoat, SandboxState: vm}
+		g.st.UpsertHost(boat)
+		g.st.UpdateThreadCopies(id, func(th *protocol.Thread) {
+			th.HostID, th.Branch, th.WorktreeMode, th.WorktreePath = boat.ID, "main", "checkout", "/work/nova"
+			th.Effort, th.DiffStat = protocol.EffortMedium, &protocol.DiffStat{Additions: 128, Deletions: 14}
+		})
+		openChat(id)(g)
+	}
+}
+
+// modelScene shows the models of a provider among many, some of which can't be
+// used.
+func modelScene(width, scale float32, family string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		if family != "claude" {
+			g.st.SetProviders(manyProviders())
+		}
+		withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })(g)
+		g.sh.Sync()
+		g.settle()
+		g.sh.modelFamily.Set(family)
+	}
+}
+
+// manyProviders are more than fit in the sheet, one with more models than fit,
+// one that isn't signed in and one that isn't there.
+func manyProviders() []protocol.ProviderInfo {
+	open := protocol.ProviderInfo{ID: "opencode", Name: "OpenCode", Available: true, Authenticated: true}
+	for i := range 24 {
+		open.Models = append(open.Models, protocol.ModelInfo{ID: fmt.Sprint("m", i), ProviderID: "opencode", Name: fmt.Sprintf("Model %d with a longer name", i), Enabled: true, SupportsEffort: true})
+	}
+	return append(galProviders()[:2],
+		protocol.ProviderInfo{ID: "antigravity", Name: "Antigravity", Available: true},
+		open,
+		protocol.ProviderInfo{ID: "grok", Name: "Grok", Error: "grok: executable file not found in $PATH"},
+		protocol.ProviderInfo{ID: "cursor", Name: "Cursor", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "copilot", Name: "Copilot", Available: true, Error: "Not logged in"},
+		protocol.ProviderInfo{ID: "kimi", Name: "Kimi", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "qwen", Name: "Qwen", Available: true, Authenticated: true})
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -430,6 +496,16 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// deleteWorkScene asks on a chat about the work that goes with its subagents.
+func deleteWorkScene(w, h float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmWorkLoss("this thread", askWork, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+	}
+}
+
 // usageScene opens the Agents tab with the usage of n accounts, and their
 // details if open.
 func usageScene(width float32, n int, open bool) func(*mobileGallery) {
@@ -441,6 +517,21 @@ func usageScene(width float32, n int, open bool) func(*mobileGallery) {
 		g.st.SetRateLimits(list)
 		g.sh.ActiveTab = TabAgents
 		g.tt.Resize(width, galHeight)
+		g.settle()
+		if open {
+			g.tap("Usage limits")
+		}
+	}
+}
+
+// usagePooledScene shows two accounts of the hub's pool, one without usage.
+func usagePooledScene(open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		list := pooledUsage()
+		g.st.Backend = &usageHub{mockMobileBackend: g.be, list: list}
+		g.st.RateLimits = nil
+		g.st.SetRateLimits(list)
+		g.sh.ActiveTab = TabAgents
 		g.settle()
 		if open {
 			g.tap("Usage limits")
@@ -654,7 +745,12 @@ func threadsScenes() []mobileScene {
 		scene("select", selected)
 		scene("captains", func(g *mobileGallery, _ *threadsUI) { g.tap("Agents"); g.sh.AgentsScroll.ScrollTo(0, 300) })
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
-		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("g1"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) {
+			m.TagFilter.Set("g1")
+			m.FolderFilter.Set("f2")
+			g.settle()
+			g.tap("Filter · 2")
+		})
 		if w == galWidth {
 			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
 		}
@@ -889,30 +985,49 @@ func openCrew(width float32, threadID, tap string) func(*mobileGallery) {
 	}
 }
 
-// agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
-// few work and one needs the user, or nobody.
+// agentsCrew shows the crew on the Agents tab: some twenty of them in every
+// state, of whom a few work and one needs the user, or nobody.
 func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
 	return func(g *mobileGallery) {
-		g.tt.Resize(width, 844)
-		g.st.Threads = slices.DeleteFunc(g.st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
-		g.st.Subagents, g.st.CaptainRosters = nil, nil
-		for i := range 20 {
-			th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: fmt.Sprint("Check the installer, part ", i+1), CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now().Add(-time.Duration(i) * time.Minute)}
-			switch {
-			case i > 8:
-				th.Disposition = protocol.DispositionSettled
-			case i == 5 && atWork:
-				th.Title, th.NeedsAttention = "Ask before the release", true
-			case i < 4 && atWork:
-				th.Status = protocol.ThreadStatusWorking
-			}
-			g.st.Threads = append(g.st.Threads, th)
-		}
-		g.st.Touch(state.DomainThreads)
+		g.tt.Resize(width, 1800) // all of it
+		seedAgentsCrew(g.st, atWork)
 		g.sh.ActiveTab = TabAgents
 		g.settle()
-		g.sh.AgentsScroll.ScrollTo(0, math.MaxFloat32)
 	}
+}
+
+func seedAgentsCrew(st *state.AppState, atWork bool) {
+	st.Threads = slices.DeleteFunc(st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
+	st.Subagents, st.CaptainRosters = nil, nil
+	st.Sandboxes = galSandboxes()
+	titles := []string{"Make the Agents screen trustworthy", "Sync project folders with the hub", "Phone: message box keeps the draft", "Check the installer on a clean Mac", "Text that nobody can reach", "Ask before the release", "Fix the flaky scroll test"}
+	for i := range 20 {
+		at := time.Now().Add(-time.Duration(i*i*7+3) * time.Minute)
+		th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: titles[i%len(titles)], CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusCompleted, LastTurnEndedAt: &at, LastMessageAt: &at, LastRunStartedAt: &at, UpdatedAt: at}
+		if i%3 != 2 {
+			th.HostID = "host-gal-boat"
+		}
+		switch {
+		case i == 5 && atWork:
+			th.Status, th.NeedsAttention, th.AttentionReason = protocol.ThreadStatusWaiting, true, "Publish the release now, or wait for the Mac build?"
+		case i < 4 && atWork:
+			th.Status = protocol.ThreadStatusWorking
+			if i < 2 {
+				th.Todos = []protocol.TodoItem{{Title: []string{"Update the tests whose labels changed", "Run the suite"}[i], Status: "in_progress"}}
+			}
+		case i == 7:
+			th.Status, th.LastError, th.LastRunStatus = protocol.ThreadStatusError, "codex initialize: the agent quit with exit status 1: database is locked", protocol.RunStatusFailed
+		case i == 8:
+			th.LastRunStatus = protocol.RunStatusAborted
+		case i == 9:
+			th.AsksCaptain = true
+		}
+		st.Threads = append(st.Threads, th)
+	}
+	if atWork {
+		st.Subagents = []protocol.Thread{{ID: "review", Title: "Review the hub part", Kind: protocol.ThreadKindSubagent, CaptainID: galCaptain, ParentThreadID: "crew0", ProviderID: "codex", HostID: "host-gal-boat", Status: protocol.ThreadStatusWorking}}
+	}
+	st.Touch(state.DomainThreads, state.DomainData)
 }
 
 func galIssues(n int) []protocol.Issue {
@@ -1059,12 +1174,6 @@ func threadMenuScenes() []mobileScene {
 		}))
 		scene("todos", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, galTodos(4), true) })
 		scene("todos-first", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, nil, true) })
-		scene("todos-writing", galWorking, func(g *mobileGallery) {
-			g.showTodos(galWorking, galTodos(4), true)
-			g.settle()
-			g.tap("Add a to-do")
-			g.tt.SetInsets(47, 0, 336, 0)
-		})
 		scene("asleep", galWorking, func(g *mobileGallery) {
 			seedGalPlaces(g.st)
 			for i := range g.st.Hosts {
@@ -1184,6 +1293,12 @@ func attachmentScenes() []mobileScene {
 		})
 		scene("picked", galChat, "", files(photo("beach.png"), notes))
 		scene("uploading", galWorking, "What do you see here?", files(photo("beach.png"), uploading, waiting))
+		scene("send-waits", galWorking, "What do you see here?", func(g *mobileGallery) {
+			g.sh.cancelUpload = func() {} // harbor.png stays on its way
+			files(photo("beach.png"), uploading)(g)
+			g.settle()
+			g.sh.waitToSend(&sendWait{threadID: galWorking, text: "What do you see here?"})
+		})
 		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
 		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {
 			g.tt.Resize(w, 400)
@@ -1305,6 +1420,11 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "needs-you-bar", setup: needsYouScene(false)},
 		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
+		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-approved", setup: planScene("allow", "")},
+		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
+		{name: "chat-answers", setup: answersScene(false)},
+		{name: "chat-answers-dismissed", setup: answersScene(true)},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
@@ -1422,6 +1542,10 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "composer-mention", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 390, 844, 336) }},
 		{name: "composer-mention-small", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 320, 640, 260) }},
+		{name: "composer-chip", setup: func(g *mobileGallery) {
+			g.sh.chips.Add("internal/ui/mobile/composer.go")
+			galOffers(g, "Look at @internal/ui/mobile/composer.go and @", 390, 844, 336)
+		}},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)
@@ -1465,6 +1589,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "todos-none", setup: galNoTodos},
 		{name: "todos-some", setup: galTodoScene(galWorking, 4, false)},
 		{name: "todos-some-open", setup: galTodoScene(galWorking, 4, true)},
+		{name: "todos-left-open", setup: func(g *mobileGallery) {
+			g.showTodos(galWorking, galTodos(4), true)
+			g.st.UpdateThreadCopies(galWorking, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
+		}},
 		{name: "todos-all-done", setup: galTodoScene(galWorking, 7, false)},
 		{name: "todos-all-done-open", setup: galTodoScene(galWorking, 7, true)},
 		{name: "todos-captain", setup: galTodoScene(galCaptain, 2, false)},
@@ -1478,12 +1606,6 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "todos-keyboard", setup: func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
 			g.showTodos(galWorking, galTodos(4), false)
-		}},
-		{name: "todos-save-failed", setup: func(g *mobileGallery) {
-			g.showTodos(galWorking, galTodos(4), true)
-			g.settle()
-			g.st.Backend = &phoneTodoHub{mockMobileBackend: g.be, todos: galTodos(4), fail: state.ErrBackendUnavailable}
-			g.tap("Open the pull request")
 		}},
 		{name: "composer-draft", setup: func(g *mobileGallery) {
 			openChat(galChat)(g)
@@ -1555,8 +1677,37 @@ func mobileGalleryScenes() []mobileScene {
 			e.loading = func() bool { return true }
 		})},
 
+		// The composer of a chat on a sandbox, and the row below it.
+		{name: "status-captain-360", setup: statusScene(360, galCaptain, "running", 1)},
+		{name: "status-captain-430", setup: statusScene(430, galCaptain, "running", 1)},
+		{name: "status-captain-long-360", setup: statusScene(360, galCaptain, "stopping", 1)},
+		{name: "status-captain-text-360", setup: statusScene(360, galCaptain, "stopped", 1.3)},
+		{name: "status-captain-320", setup: statusScene(320, galCaptain, "running", 1)},
+		{name: "status-chat-360", setup: statusScene(360, galChat, "starting", 1)},
+		{name: "status-chat-430", setup: statusScene(430, galChat, "starting", 1)},
+		{name: "status-chat-text-360", setup: statusScene(360, galChat, "stopping", 1.3)},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
+		{name: "model-sheet-320", setup: modelScene(320, 1, "claude")},
+		{name: "model-sheet-360", setup: modelScene(360, 1, "claude")},
+		{name: "model-sheet-430", setup: modelScene(430, 1, "claude")},
+		{name: "model-sheet-long-320", setup: modelScene(320, 1, "opencode")},
+		{name: "model-sheet-long-text-320", setup: modelScene(320, 1.3, "opencode")},
+		{name: "model-sheet-long-360", setup: modelScene(360, 1, "opencode")},
+		{name: "model-sheet-search-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "opencode")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Search models")
+			g.tt.Type("model 1")
+		}},
+		{name: "model-sheet-no-effort-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "claude")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Claude Haiku 4.5")
+		}},
+		{name: "model-sheet-sign-in-360", setup: modelScene(360, 1, "antigravity")},
+		{name: "model-sheet-unavailable-360", setup: modelScene(360, 1, "grok")},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "access-sheet-plan-320", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
@@ -1597,6 +1748,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "agents", setup: openTab(TabAgents)},
 		{name: "agents-crew-390", setup: agentsCrew(galWidth, true)},
 		{name: "agents-crew-320", setup: agentsCrew(320, true)},
+		{name: "agents-crew-360", setup: agentsCrew(360, true)},
+		{name: "agents-crew-430", setup: agentsCrew(430, true)},
+		{name: "agents-crew-280", setup: agentsCrew(280, true)}, // as 360 with text a third larger
 		{name: "agents-crew-nobody-works-390", setup: agentsCrew(galWidth, false)},
 		{name: "agents-crew-nobody-works-320", setup: agentsCrew(320, false)},
 		{name: "agents-crew-places", setup: func(g *mobileGallery) {
@@ -1647,6 +1801,14 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "captain-form-390", setup: captainScene(390, false)},
 		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-model-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.modelSheetSig.Set(true)
+		}},
+		{name: "captain-access-360", setup: func(g *mobileGallery) {
+			captainScene(360, false)(g)
+			g.sh.accessSheetSig.Set(true)
+		}},
 		{name: "captain-refused-390", setup: refusedScene(390)},
 		{name: "captain-refused-320", setup: refusedScene(320)},
 		{name: "captain-refused-keyboard", setup: keyboardScene},
@@ -1918,6 +2080,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
 		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
 		{name: "settings-instructions", setup: openFilledSettings("instructions", 0)},
+		{name: "settings-instructions-held", setup: func(g *mobileGallery) {
+			g.st.Preferences.HeldFromSandboxes = []protocol.HeldText{{Name: "Crew prompt", Why: "Line 3 has something that looks like a password or a key."}}
+			openFilledSettings("instructions", 300)(g)
+		}},
 		{name: "settings-instructions-edit", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.CaptainPromptMode.Set(1)
 			openFilledSettings("instructions", 380)(g)
@@ -2029,6 +2195,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "usage", setup: usageScene(galWidth, 2, false)},
 		{name: "usage-many", setup: usageScene(galWidth, 8, false)},
 		{name: "usage-many-320", setup: usageScene(320, 8, false)},
+		{name: "usage-pooled", setup: usagePooledScene(false)},
+		{name: "usage-pooled-sheet", setup: usagePooledScene(true)},
 		{name: "usage-none", setup: usageScene(galWidth, 0, true)},
 		{name: "usage-sheet", setup: usageScene(galWidth, 2, true)},
 		{name: "usage-sheet-many-320", setup: usageScene(320, 8, true)},
@@ -2046,6 +2214,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
 
 		// Questions.
+		{name: "confirm-work", setup: deleteWorkScene(galWidth, galHeight)},
+		{name: "confirm-work-320", setup: deleteWorkScene(320, 568)},
 		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
 		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
 		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},
@@ -2445,4 +2615,46 @@ func galLongOptions(g *mobileGallery) {
 	q.Options[0].Description = "Covers the list of a project in the order that it shows. It takes about 90 MB more, and each write of a thread updates it too, so a busy hub writes a little slower."
 	q.Options[1].Description = "Smaller, but the list still has to be sorted."
 	openChat(galClarify)(g)
+}
+
+const galleryPlan = "## Wrap long code lines\n\nThe chat cuts off code that is wider than the column. Lines should wrap up to 200 columns and scroll beyond that.\n\n### Steps\n\n1. Add `WrapCode` to `markdown.Options`, on by default.\n2. In `code.go`, measure the longest line first: Wrap up to 200 columns, scroll beyond.\n3. Keep the line numbers beside the first row of a wrapped line.\n\n### Checks\n\n- `go test ./internal/ui/markdown`\n- Pictures of a wide block, light and dark"
+
+// planScene has the agent of a thread hand in a plan, answered with decision
+// and note.
+func planScene(decision, note string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		tid := galChat
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
+		phase := protocol.TurnPhaseRunning
+		g.st.ActiveRequests[tid] = nil
+		if decision == "" {
+			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}
+		} else {
+			phase = protocol.TurnPhaseDone
+		}
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. This is the plan."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openChat(tid)(g)
+	}
+}
+
+// answersScene has the user answer or dismiss questions of the agent.
+func answersScene(dismissed bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		tid := galChat
+		asked := protocol.AskedCall{Dismissed: dismissed, Asked: []protocol.AskedQuestion{{Question: "Which index should the sidebar use?"}, {Question: "What else belongs in this change?"}}}
+		if !dismissed {
+			asked.Asked[0].Answers = []string{"Partial index on active threads"}
+			asked.Asked[1].Answers = []string{"A test with 5,000 threads", "Keep the old index until the next release, so that a hub can go back"}
+		}
+		meta, _ := json.Marshal(asked)
+		g.st.ActiveRequests[tid] = nil
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. Two things are for you to decide."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-ask", ThreadID: tid, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: protocol.ToolAskUser, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openChat(tid)(g)
+	}
 }

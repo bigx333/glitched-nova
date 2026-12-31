@@ -15,13 +15,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
 )
 
 const (
 	driveFileLimit   = 10 << 20
 	driveVolumeLimit = 50 << 20
-	driveStateFile   = ".state.json"
+	driveStateFile   = git.DriveStateFile
 )
 
 var unsafeDriveID = regexp.MustCompile(`[^a-zA-Z0-9_-]`)

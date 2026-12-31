@@ -156,8 +156,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "launch", title: "Retry", svg: theme.GlitchedSVG("undo"), do: pl.RetryFn})
 		}
 		return append(rows, threadMenuRow{key: "dismiss", title: "Delete", icon: "xmark", do: func() {
-			st.DismissPendingLaunch(id)
-			gone()
+			s.dismissLaunch(st, id, captain)
 		}})
 	}
 
@@ -168,6 +167,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
 	}
 	if row, ok := s.contentsRow(st, th); ok {
+		rows = append(rows, row)
+	}
+	if row, ok := s.findRow(st, th); ok {
 		rows = append(rows, row)
 	}
 	if _, root := panes.ThreadFolder(st, id); root != "" {

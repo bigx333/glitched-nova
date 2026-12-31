@@ -211,7 +211,7 @@ func renderPullHead(pr *protocol.PullRequest) {
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: pulls.StateTone(theme.Current(), *pr).Solid, Icon: "arrow.triangle.pull", Label: pulls.StateLabel(*pr)})
 			theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", pr.Additions), theme.Roles.DiffAdd))
 			theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", pr.Deletions), theme.Roles.DiffDel))
-			theme.Tabular(Label(Meta, fmt.Sprintf("in %d files", pr.ChangedFiles), style.Color{}))
+			theme.Tabular(Label(Meta, "in "+countOf(pr.ChangedFiles, "file"), style.Color{}))
 		})
 	})
 }

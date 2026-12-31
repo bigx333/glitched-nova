@@ -1385,17 +1385,17 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
 			},
 		},
 		{
 			ID: "codex", Name: "Codex CLI", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
-	// Keep global DefaultPermissions as Supervised to verify Captains independently run with Full access.
+	// Keep global DefaultPermissions as Supervised to verify Captains independently start with Full access.
 	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 
@@ -1416,11 +1416,12 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("expected ActiveRoute to stay RouteIssues, got %+v", st.ActiveRoute())
 	}
 
-	// Verify compact frosted dialog shows Model, Host, Project and Branch for a new sandbox — with NO Access picker.
+	// Verify compact frosted dialog shows Model, Host, Access, Project and Branch for a new sandbox.
 	for _, want := range []string{
 		"New Captain",
 		"Starts automatically with your Captain prompt.",
 		"Claude Opus 4.6",
+		"Full access",
 		"glitched-nova",
 		"Cloud sandbox",
 		"from main",
@@ -1431,9 +1432,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		}
 	}
 	for _, forbid := range []string{
-		"Full access",
-		"Ask for approval",
-		"Approve for me",
+		"Supervised",
+		"Auto-accept edits",
 		"Captain Setup",
 		"Promote Thread",
 		"Plan only",
@@ -1445,8 +1445,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 			t.Fatalf("did not expect %q in compact New Captain modal; texts=%q", forbid, tt.Texts())
 		}
 	}
-	if _, hasAccessBtn := tt.Find("Permissions: Full access"); hasAccessBtn {
-		t.Fatal("expected NO Access picker button in New Captain modal")
+	if _, hasAccessBtn := tt.Find("Access: Full access"); !hasAccessBtn {
+		t.Fatal("expected the Access picker button in New Captain modal")
 	}
 
 	// 2. Host picker offers new and existing sandboxes, and neither this machine nor the paired "Prod VPS".
@@ -1514,7 +1514,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatal("expected New Captain modal to remain open after dismissing Model Picker popover")
 	}
 
-	// 4. Switch Run on to Current Checkout and submit Launch Captain -> always submits PermissionFullAccess without mutating global prefs.
+	// 4. Switch Run on to Current Checkout and submit Launch Captain -> submits PermissionFullAccess, as nothing else was picked, without mutating global prefs.
 	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("click Run on pill: %v", err)
 	}
@@ -1607,7 +1607,7 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1664,7 +1664,7 @@ func TestNewCaptainModalCloudFailureIsReported(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1715,15 +1715,15 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1755,6 +1755,31 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	}
 }
 
+// The access picked for a new Captain is its own: new chats keep theirs.
+func TestNewCaptainModalLaunchesWithThePickedAccess(t *testing.T) {
+	mb := &captainCreateMockBackend{}
+	st := seedTestState()
+	st.Backend = mb
+	st.Projects = []protocol.Project{{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", RepoIdentity: "https://github.com/acme/glitched-nova.git", DefaultBranch: "main"}}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	st.Preferences.DefaultPermissions = protocol.PermissionAutoEdit
+	st.OpenNewCaptainModal()
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
+	t.Cleanup(tt.Close)
+	for _, label := range []string{"Access: Full access", "Supervised", "Launch Captain"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if got := mb.launchedCaptains(); len(got) != 1 || got[0].PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("launched %+v", got)
+	}
+	if st.Preferences.DefaultPermissions != protocol.PermissionAutoEdit || len(mb.updateSettings) != 0 {
+		t.Errorf("new chats now start with %q", st.Preferences.DefaultPermissions)
+	}
+}
+
 func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	// 1. With 0 projects: hides "No project (Scratch)" and "Scratch workspace", shows
 	//    inline helper banner + "+ Add project…", disables Launch Captain, and selecting
@@ -1771,7 +1796,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -2050,7 +2075,7 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()

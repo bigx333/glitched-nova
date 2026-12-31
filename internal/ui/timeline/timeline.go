@@ -14,13 +14,47 @@ import (
 	"glitched-nova/internal/visual"
 )
 
-// SummaryTitle names the KindSummaryCard of m, which shows its text once opened.
+// SummaryTitle names the KindSummaryCard of m, which shows its SummaryDetail once
+// opened.
 func SummaryTitle(m protocol.Message) string {
+	if protocol.IsCompactionNote(m) {
+		title, _, _ := strings.Cut(m.Text, "\n")
+		return title
+	}
 	// The hub writes this one as a thread moves to another machine.
 	if strings.HasPrefix(m.Text, "## Thread Handoff Context") {
 		return "Moved from another machine"
 	}
-	return "Context compacted"
+	return protocol.Compacted
+}
+
+// BootstrapText is what the KindCaptainBootstrap of m has to open, or "".
+func BootstrapText(m protocol.Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	for _, pt := range m.Parts {
+		if text := strings.TrimSpace(pt.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// SummaryDetail is what the KindSummaryCard of m has to open, or "".
+func SummaryDetail(m protocol.Message) string {
+	if protocol.IsCompactionNote(m) {
+		_, detail, _ := strings.Cut(m.Text, "\n")
+		return strings.TrimSpace(detail)
+	}
+	return m.Text
+}
+
+// compacts reports whether the agent of th compacts its conversation right now.
+func compacts(msgs []protocol.Message, th *protocol.Thread) bool {
+	return slices.ContainsFunc(msgs, func(m protocol.Message) bool {
+		return m.Status == "streaming" && protocol.IsCompactionNote(m) && (th.ActiveRunID == "" || m.RunID == th.ActiveRunID)
+	})
 }
 
 // Kind says what an Entry shows.
@@ -44,7 +78,9 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
-	KindCount // how many there are
+	KindPlan    // Items has the ID of the call that handed it in
+	KindAnswers // of the user to questions of the agent
+	KindCount   // how many there are
 )
 
 // Entry is one row of a chat.
@@ -89,10 +125,14 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	for _, it := range items {
+		_, answers := it.AskedCall()
+		if msgIDSet[protocol.AnswerMessageOf(it.ID)] {
+			continue
+		}
 		switch {
 		case it.MessageID != "" && msgIDSet[it.MessageID]:
 			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
-		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
+		case (answers || it.Kind == protocol.TurnItemKindNotification) && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
 			// A card steered into a run sits where it arrived; the hub starts
 			// a new assistant message for any output after it.
 			unlinkedItems = append(unlinkedItems, it)
@@ -178,6 +218,18 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 					MessageIdx: -1,
 					Items:      []protocol.TurnItem{it},
 				})
+				continue
+			}
+			if _, ok := it.PlanCall(); ok {
+				flushCluster()
+				flushImages()
+				entries = append(entries, Entry{Key: "plan-" + it.ID, Kind: KindPlan, MessageIdx: -1, Items: []protocol.TurnItem{{ID: it.ID}}})
+				continue
+			}
+			if _, ok := it.AskedCall(); ok {
+				flushCluster()
+				flushImages()
+				entries = append(entries, Entry{Key: "answers-" + it.ID, Kind: KindAnswers, MessageIdx: -1, Items: []protocol.TurnItem{it}})
 				continue
 			}
 			if len(parsedVisuals) > 0 {
@@ -305,12 +357,15 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				Detail:     ErrorDetail(m),
 			})
 		case KindSummaryCard:
+			if protocol.IsCompactionNote(m) && m.Status != "complete" {
+				continue // The last row says so while it runs.
+			}
 			entries = append(entries, Entry{
 				Key:        "summary-" + m.ID,
 				Kind:       KindSummaryCard,
 				MessageIdx: i,
 				Title:      SummaryTitle(m),
-				Detail:     m.Text,
+				Detail:     SummaryDetail(m),
 			})
 		case KindCaptainBootstrap:
 			entries = append(entries, Entry{
@@ -325,6 +380,9 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				MessageIdx: i,
 			})
 		default:
+			if !showsAgentMessage(st, threadID, m) {
+				continue
+			}
 			entries = append(entries, Entry{
 				Key:        "agent-" + m.ID,
 				Kind:       KindAgentMessage,
@@ -385,11 +443,15 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	case st.WaitsForUser(th): // NeedsAttention alone doesn't stop an agent
 		entries = append(entries, Entry{Key: "needs-you-" + threadID, Kind: KindNeedsYouMarker, MessageIdx: -1})
 	case th.Status == protocol.ThreadStatusWorking, th.ActiveRunID != "":
+		key, title := "wait-active-", state.WorkingTitle
+		if compacts(msgs, th) {
+			key, title = "wait-compact-", state.CompactingTitle
+		}
 		entries = append(entries, Entry{
-			Key:        "wait-active-" + threadID,
+			Key:        key + threadID,
 			Kind:       KindWaitingMarker,
 			MessageIdx: -1,
-			Title:      state.WorkingTitle,
+			Title:      title,
 		})
 	case th.Status == protocol.ThreadStatusBackground:
 		entries = append(entries, Entry{Key: "background-" + threadID, Kind: KindBackgroundMarker, MessageIdx: -1})
@@ -409,6 +471,31 @@ func compareTime(a, b time.Time) int {
 		return -1
 	}
 	return a.Compare(b)
+}
+
+// HasAnswer reports whether a message of the agent has something to read or
+// open, and so gets the line that says which model wrote it and when. The hub
+// saves the message, with its model, before the agent has written any of it.
+// Reasoning alone, or tool calls, which have rows of their own, don't count.
+func HasAnswer(st *state.AppState, threadID string, m protocol.Message) bool {
+	return strings.TrimSpace(m.Text) != "" ||
+		slices.ContainsFunc(m.Parts, NamesFile) ||
+		len(st.ReplyActionsForMessage(threadID, m.ID)) > 0
+}
+
+// NamesFile reports whether a part of a message is a file, which shows as one
+// to open.
+func NamesFile(pt protocol.ContentPart) bool {
+	switch pt.Type {
+	case "drive_ref", "diff_ref", "mention":
+		return true
+	}
+	return pt.Path != ""
+}
+
+// showsAgentMessage reports whether a message of the agent has a row.
+func showsAgentMessage(st *state.AppState, threadID string, m protocol.Message) bool {
+	return m.Status == "aborted" || strings.TrimSpace(m.Reasoning) != "" || HasAnswer(st, threadID, m)
 }
 
 // MessageKind returns the kind of row that shows m.
@@ -431,7 +518,7 @@ func isCompactionMessage(m protocol.Message) bool {
 		return true
 	}
 	for _, pt := range m.Parts {
-		if pt.Type == "compact" {
+		if pt.Type == protocol.PartCompact {
 			return true
 		}
 	}
@@ -471,8 +558,8 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed int
-	Ms                     int64
+	Total, Running, Failed, Denied int
+	Ms                             int64
 }
 
 // Stats sums up items.
@@ -484,7 +571,11 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			s.Failed++
+			if Denied(it) {
+				s.Denied++
+			} else {
+				s.Failed++
+			}
 		}
 	}
 	return s
@@ -499,6 +590,9 @@ func (s ClusterStats) Label() string {
 	// Failures come first: a narrow line may be cut at its end.
 	if s.Failed > 0 {
 		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
+	if s.Denied > 0 {
+		label += fmt.Sprintf(" · %d denied", s.Denied)
 	}
 	if s.Running > 0 {
 		label += fmt.Sprintf(" · %d running", s.Running)
@@ -520,8 +614,17 @@ func ToolTitle(it protocol.TurnItem) string {
 	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
 }
 
+// Denied reports whether the user didn't let a tool call run. Nothing went wrong
+// then.
+func Denied(it protocol.TurnItem) bool {
+	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+}
+
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
+	if Denied(it) {
+		return ""
+	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {
 		return fmt.Sprintf("exit %d", *it.ExitCode)
 	}

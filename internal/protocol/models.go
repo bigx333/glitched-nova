@@ -265,6 +265,28 @@ func (t Thread) AtWork() bool {
 	return t.Status == ThreadStatusWorking || t.Status == ThreadStatusBackground || t.ActiveRunID != ""
 }
 
+// MessageWait is what becomes of a message that waits for a thread's agent.
+type MessageWait string
+
+const (
+	MessageComing MessageWait = "coming" // It starts a run by itself.
+	MessageHeld   MessageWait = "held"   // The user has to do something first.
+)
+
+// RunErrorRestarted is the error of a run that was aborted because Nova ended.
+const RunErrorRestarted = "daemon restarted before run completed"
+
+// ContinueID is the command ID of the message that has a run which was cut off go
+// on. Whoever sends it, the hub or an app, it goes on once.
+func ContinueID(runID string) string { return "continue-" + runID }
+
+// ContinuesStopped is the Run.Continues of a run that was cut off and that the user
+// stopped before it went on.
+const ContinuesStopped = "stopped"
+
+// ContinuePrompt has the agent go on after its run was cut off.
+const ContinuePrompt = "Nova restarted while you were working, so your last turn was cut off. Check what is already done, then continue from there."
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -393,39 +415,6 @@ type TodoItem struct {
 	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "canceled"
 }
 
-const (
-	TodoChangeSet    = "set" // the status
-	TodoChangeAdd    = "add"
-	TodoChangeRemove = "remove"
-)
-
-// TodoChange changes one item of a thread's to-dos and leaves the rest as it is.
-type TodoChange struct {
-	Op    string   `json:"op"`
-	Index int      `json:"index"` // Where the item was shown. Agents name the items, so two can have one ID.
-	Item  TodoItem `json:"item"`
-}
-
-// Apply returns a copy of todos with the change. An item that is gone, or is
-// already as the change wants it, changes nothing.
-func (c TodoChange) Apply(todos []TodoItem) []TodoItem {
-	todos = append([]TodoItem{}, todos...)
-	same := func(t TodoItem) bool { return t.ID == c.Item.ID && t.Title == c.Item.Title }
-	i := c.Index
-	if i < 0 || i >= len(todos) || !same(todos[i]) {
-		i = slices.IndexFunc(todos, same)
-	}
-	switch {
-	case c.Op == TodoChangeAdd && i < 0:
-		todos = append(todos, c.Item)
-	case c.Op == TodoChangeSet && i >= 0:
-		todos[i].Status = c.Item.Status
-	case c.Op == TodoChangeRemove && i >= 0:
-		todos = slices.Delete(todos, i, i+1)
-	}
-	return todos
-}
-
 // Thread is the core conversation & workspace entity (Nova "Jam").
 type Thread struct {
 	ID                string          `json:"id"`
@@ -457,6 +446,22 @@ type Thread struct {
 	AttentionReason string            `json:"attentionReason,omitempty"`
 	Status          ThreadStatus      `json:"status"`
 	LastError       string            `json:"lastError,omitempty"`
+	// LastRunStatus is that of the latest run, also while it goes on. It is blank
+	// for a thread that never ran, or if the hub can't tell.
+	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunCutOff is the ID of that run if it was cut off because Nova restarted on
+	// the thread's machine, and the user decides whether it goes on. See ContinueID.
+	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
+	// LastRunStartedAt is when that run began.
+	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
+	// WaitingMessage says that the thread has a message that its agent hasn't got.
+	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
+	// AsksCaptain is set while the last that a crew thread told its Captain is a
+	// question without an answer.
+	AsksCaptain bool `json:"asksCaptain,omitempty"`
+	// AnsweredAt is when a run of the user last completed or failed, by the clock
+	// of its machine. Crew has none. The hub sets UnreadCount by it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`
@@ -476,7 +481,6 @@ type Thread struct {
 	DiffStat        *DiffStat       `json:"diffStat,omitempty"`
 	ContextUsage    *ContextUsage   `json:"contextUsage,omitempty"`
 	Todos           []TodoItem      `json:"todos,omitempty"`
-	TodoChangeDone  bool            `json:"todoChangeDone,omitempty"` // Only in the answer to a TodoChange.
 	PaneLayoutJSON  json.RawMessage   `json:"paneLayoutJson,omitempty"`
 	CacheExpires    *time.Time        `json:"cacheExpires,omitempty"`
 	LastTurnEndedAt *time.Time        `json:"lastTurnEndedAt,omitempty"`
@@ -497,6 +501,17 @@ type TokenUsage struct {
 	EstimatedCostUSD float64 `json:"estimatedCostUsd,omitempty"`
 }
 
+// RunStarter says what a run is about, for its notification. It is empty if that
+// isn't known, as for a run of an older version.
+type RunStarter string
+
+const (
+	// RunByUser: the user's message started the run, or joined it.
+	RunByUser RunStarter = "user"
+	// RunByItself: a report, an agent's message or a schedule started it.
+	RunByItself RunStarter = "automatic"
+)
+
 // Run tracks one execution attempt against a provider adapter inside a thread.
 type Run struct {
 	ID                string      `json:"id"`
@@ -510,6 +525,12 @@ type Run struct {
 	Usage             *TokenUsage `json:"usage,omitempty"`
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
+	StartedBy         RunStarter  `json:"startedBy,omitempty"`
+	// Continues is the run that was cut off and that this one goes on with by itself,
+	// or, if this one was cut off too, why it doesn't go on by itself.
+	Continues string `json:"-"`
+	// Answer is how the agent's last words begin: those after its last tool call.
+	Answer string `json:"answer,omitempty"`
 }
 
 // MessageRole identifies the author of a timeline message.
@@ -549,6 +570,7 @@ type Message struct {
 	RunID           string           `json:"runId,omitempty"`
 	Role            MessageRole      `json:"role"`
 	Status          string           `json:"status"` // "streaming" | "complete" | "aborted" | "error"
+	CutOff          bool             `json:"cutOff,omitempty"` // Aborted because Nova restarted, not by the user.
 	Text            string           `json:"text"`
 	Reasoning       string           `json:"reasoning,omitempty"`
 	Parts           []ContentPart    `json:"parts,omitempty"`
@@ -596,6 +618,9 @@ const (
 	TurnPhaseDone    TurnItemPhase = "done"
 	TurnPhaseFailed  TurnItemPhase = "failed"
 )
+
+// DeniedByUser is the Error of a tool call that the user refused without a word.
+const DeniedByUser = "Denied by user"
 
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
@@ -723,9 +748,21 @@ type RuntimeRequest struct {
 	// RawInput says that Title and Description may have the tool's input as
 	// it is, such as a command or a file's content.
 	RawInput   bool                      `json:"rawInput,omitempty"`
+	// Files are the changes that a pending request asks for, as far as the
+	// agent program tells them.
+	Files      []RequestedFile           `json:"files,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
+}
+
+// RequestedFile is a change of a file that waits for a yes. Its Patch has only the
+// hunks. It was cut if Truncated, while Additions and Deletions count the whole.
+type RequestedFile struct {
+	DiffFile
+	Note string `json:"note,omitempty"`
+	// Partial says that the patch leaves something out, which Note tells.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // CountedRequestID reports whether an agent counted up to id, as Codex and ACP
@@ -768,6 +805,8 @@ type QueuedMessage struct {
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
+	// StartedBy is for the run that the message starts.
+	StartedBy RunStarter `json:"-"`
 }
 
 // QueuedSettings are those that a queued message was sent with. ProviderID,
@@ -1022,6 +1061,9 @@ type ProviderInfo struct {
 	Version       string               `json:"version,omitempty"`
 	Available     bool                 `json:"available"`
 	Authenticated bool                 `json:"authenticated"`
+	// SignedOut means that the CLI said it has no login, whether or not an
+	// account pool serves it. A check that failed doesn't set it.
+	SignedOut     bool                 `json:"signedOut,omitempty"`
 	AccountLabel  string               `json:"accountLabel,omitempty"`
 	PlanLabel     string               `json:"planLabel,omitempty"`
 	DefaultModel  string               `json:"defaultModel,omitempty"`
@@ -1595,6 +1637,9 @@ type AppPreferences struct {
 	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
+	// WrittenTitles has a small model of a new thread's provider write its title.
+	// On unless set to false.
+	WrittenTitles *bool `json:"writtenTitles,omitempty"`
 	// AutoResumeAfterLimit sends "continue" to a thread whose run failed on a
 	// provider usage limit once that limit resets. On unless set to false.
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
@@ -1627,9 +1672,16 @@ type AppPreferences struct {
 	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
 	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
 	BusyDelivery        string           `json:"busyDelivery"` // "" (steer when supported) | "queue"; no omitempty: settings are merge patches, so "" must be sent to switch back
+	EnterNewLine        bool             `json:"enterNewLine"` // Enter starts a new line, and Shift+Enter sends
 	GlobalInstructions  string           `json:"globalInstructions"`
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`
+	// InstructionsOnSandboxes gives the three texts above to agents on the hub's
+	// sandboxes too. On unless set.
+	InstructionsOnSandboxes *bool `json:"instructionsOnSandboxes,omitempty"`
+	// HeldFromSandboxes are those that the hub gives to no sandbox. The hub works
+	// them out for whoever asks for the preferences, and stores none.
+	HeldFromSandboxes []HeldText `json:"heldFromSandboxes,omitempty"`
 	TitlePrompt         string           `json:"titlePrompt"`
 	CrewVMLimit         int              `json:"crewVmLimit,omitempty"` // see EffectiveCrewVMLimit
 	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
@@ -1724,6 +1776,23 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// HeldText is an instruction that may have a secret in it.
+type HeldText struct {
+	Name string `json:"name"` // as Settings has it
+	Why  string `json:"why"`  // a sentence, without the secret
+}
+
+// InstructionsOnSandboxesEnabled reports whether agents on the hub's sandboxes get
+// the user's instructions and prompts (defaults to true when unset).
+func (p AppPreferences) InstructionsOnSandboxesEnabled() bool {
+	return p.InstructionsOnSandboxes == nil || *p.InstructionsOnSandboxes
+}
+
+// WrittenTitlesEnabled reports whether a model writes the titles of new threads.
+func (p AppPreferences) WrittenTitlesEnabled() bool {
+	return p.WrittenTitles == nil || *p.WrittenTitles
 }
 
 // PromptSuggestionsEnabled reports whether ghost prompt prediction suggestions
@@ -1922,7 +1991,8 @@ type HostSandboxMeta struct {
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
-	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // The next use has to look at novad. Only who holds the lifecycle lock clears it.
+	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`

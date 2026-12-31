@@ -66,7 +66,7 @@ func (s *Shell) followPlace(st *state.AppState) {
 	if s.replaced != nil {
 		picks, s.replaced = *s.replaced, nil
 	}
-	s.at, s.placed, s.scroll, s.returned = now, true, nil, false
+	s.at, s.placed, s.scroll = now, true, nil
 	switch {
 	case now.root():
 		s.trail = nil
@@ -86,7 +86,7 @@ func (s *Shell) followPlace(st *state.AppState) {
 func (s *Shell) openSent(st *state.AppState, id string) {
 	s.followPlace(st)
 	if s.at.composing {
-		s.at.composing, s.at.thread, s.scroll, s.returned = false, id, nil, false
+		s.at.composing, s.at.thread, s.scroll = false, id, nil
 	}
 	s.openThread(st, id)
 	s.followPlace(st)
@@ -152,7 +152,7 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	} else if known && to.newChat() {
 		s.setPicks(to.picks)
 	}
-	s.at, s.scroll, s.returned = to.place, to.scroll, to.scroll != nil
+	s.at, s.scroll = to.place, to.scroll
 	s.issues.open.Set(to.issue)
 	s.activeTabSig.Set(to.tab)
 	s.pageSig.Set(to.page)
@@ -218,7 +218,7 @@ func backButton(st *state.AppState, s *Shell, key string) {
 		s.goBack(st)
 	}
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() && st.Modal == nil {
+		if !s.anySheetOpen() && st.Modal == nil && !s.closeFind() {
 			goBack()
 		}
 	})

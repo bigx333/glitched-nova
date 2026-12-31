@@ -236,25 +236,155 @@ func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
 	})
 }
 
+// findOldNovads finds the Boat machines where a setup by an older hub failed and
+// left the novad from before it running. Their next use sets them up again. One
+// that works is left alone until it is done. It looks once at each: a setup by
+// this hub notes itself that it failed.
+func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
+	if s.cfg.SkipSandboxBootstrap {
+		return
+	}
+	slots := make(chan struct{}, 8)
+	s.eachRunningSandbox(ctx, func(h protocol.Host) {
+		_, done := s.setupsLookedAt.Load(h.ID)
+		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning ||
+			h.Sandbox.NeedsBootstrap || done && !h.Sandbox.SetupFailed {
+			return
+		}
+		slots <- struct{}{}
+		defer func() { <-slots }()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		err := s.whileBoatRuns(ctx, h.ID, func(h protocol.Host, _ func(), _ protocol.SandboxInstance, exec sandboxExec) error {
+			left := h.Sandbox.SetupFailed // Its last use left it alone, as it worked.
+			if h.Sandbox.NeedsBootstrap {
+				return nil
+			}
+			if !left {
+				var err error
+				if left, err = sandbox.OldNovadLeft(exec); err != nil {
+					return err
+				}
+			}
+			if left {
+				if works, err := s.novadWorks(ctx, h.ID); err != nil || works {
+					return err // The next pass looks again.
+				}
+				slog.Info("an older novad runs in a sandbox after a failed setup", "host", h.ID)
+				s.noteSetupFailed(ctx, h.ID)
+			}
+			s.setupsLookedAt.Store(h.ID, true)
+			return nil
+		})
+		if err != nil {
+			slog.Warn("look at the setup of a sandbox", "host", h.ID, "err", client.WithoutURLSecrets(err.Error()))
+		}
+	})
+}
+
+type sandboxExec = func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)
+
+func (s *Server) execIn(ctx context.Context, sb *protocol.HostSandboxMeta) sandboxExec {
+	return func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+		return s.sandboxes.Exec(ctx, sb.ProviderID, sb.SandboxID, p)
+	}
+}
+
+// whileBoatRuns calls do with the current record of a Boat machine, if Boat says
+// that it runs now, and keeps the hub from stopping it or setting it up until do
+// returns. It never wakes one.
+func (s *Server) whileBoatRuns(ctx context.Context, hostID string, do func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error) (err error) {
+	s.hosts.WithHostLock(ctx, hostID, func(disconnect func()) {
+		var h protocol.Host
+		if h, err = s.store.GetHost(ctx, hostID); err != nil || h.Sandbox == nil {
+			return
+		}
+		id := h.Sandbox.SandboxID
+		// Same lock order as Connect -> wakeSandboxHost.
+		unlock := s.sandboxLifecycleLocks.Lock(id)
+		defer unlock()
+		if h, err = s.store.GetHost(ctx, hostID); err != nil || !h.Enabled || h.Sandbox == nil ||
+			h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped {
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		inst, gerr := s.sandboxes.Get(checkCtx, h.Sandbox.ProviderID, id)
+		cancel()
+		if gerr != nil || inst.State != sandbox.StateRunning {
+			err = gerr // The idle pass records what became of it.
+			return
+		}
+		inst.HostID = hostID
+		err = do(h, disconnect, inst, s.execIn(ctx, h.Sandbox))
+	})
+	return err
+}
+
+// novadWorks reports whether a sandbox's novad has something that a restart
+// would end.
+func (s *Server) novadWorks(ctx context.Context, hostID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	health, err := s.hosts.ProbeHostHealth(ctx, hostID)
+	return err == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0), err
+}
+
+// prepareMessageHost has a machine ready for one request, and wakes it if needed.
+// The request has to use the returned context, which wakes it no more.
+//
 // A websocket may still look connected after Boat starts archiving. Confirm
 // the state before the first remote RPC, never replay a possibly delivered turn.
-func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
+func (s *Server) prepareMessageHost(ctx context.Context, hostID string) (context.Context, error) {
 	return s.prepareHost(ctx, hostID, true)
 }
 
 // prepareAwakeHost is prepareMessageHost for a machine that is awake. It wakes
 // none, and returns errMachineAsleep.
-func (s *Server) prepareAwakeHost(ctx context.Context, hostID string) error {
+func (s *Server) prepareAwakeHost(ctx context.Context, hostID string) (context.Context, error) {
 	return s.prepareHost(ctx, hostID, false)
 }
 
-func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) error {
+func (s *Server) reachedForTest(step string) {
+	if s.atStepForTest != nil {
+		s.atStepForTest(step)
+	}
+}
+
+// connectAwake is Connect for a machine that runs, with a context that doesn't
+// wake it. With repair, it also starts novad there if that is dead or marked.
+func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (protocol.Host, error) {
+	h, err := s.store.GetHost(ctx, hostID)
+	if err != nil {
+		return h, err
+	}
+	marked := repair && h.Sandbox != nil && h.Sandbox.NeedsBootstrap
+	if !marked {
+		h, err = s.hosts.Connect(ctx, hostID)
+		if reason, _ := whyNotReached(err); err == nil || !repair || ctx.Err() != nil || reason != notReached {
+			return h, err
+		}
+	}
+	// Nothing was sent yet.
+	switch done, rerr := s.repairNovad(ctx, hostID, repairForUse); {
+	case rerr != nil:
+		return h, rerr
+	case done == repairNotNeeded && !marked:
+		return h, err
+	}
+	s.reachedForTest("repaired")
+	return s.hosts.Connect(ctx, hostID)
+}
+
+// prepareHost is one attempt to have a machine ready. It decides once whether that
+// may wake it: only if wake is set and it doesn't run. If it turns out to be asleep
+// later, the attempt ends with errMachineAsleep.
+func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) (context.Context, error) {
 	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err == nil && !wake && h.Enabled && hosts.NeedsWake(h) {
-		return errMachineAsleep
+		return ctx, errMachineAsleep
 	}
 	if err != nil || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat || !h.Enabled {
-		return err
+		return ctx, err
 	}
 	state := h.Sandbox.SandboxState
 	if state == sandbox.StateRunning || state == sandbox.StateError || state == "" {
@@ -262,19 +392,27 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) erro
 	}
 	switch state {
 	case sandbox.StateDeleted:
-		return protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+		return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
 	case sandbox.StateError:
-		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+		return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
 	}
 	if !wake && state != sandbox.StateRunning && state != "" {
-		return errMachineAsleep
+		return ctx, errMachineAsleep
 	}
 	// Connect serializes concurrent wake requests and verifies novad identity
 	// and readiness before any permission check or message is forwarded.
-	connected, err := s.hosts.Connect(ctx, hostID)
-	if err != nil {
-		return err
+	mayWake := wake && (state != sandbox.StateRunning || h.Status == protocol.HostStatusStopped)
+	awake := hosts.WithoutWaking(ctx, hostID)
+	var connected protocol.Host
+	if mayWake || s.cfg.SkipSandboxBootstrap {
+		connected, err = s.hosts.Connect(ctx, hostID)
+	} else {
+		connected, err = s.connectAwake(awake, hostID, wake)
 	}
+	if err != nil {
+		return ctx, err
+	}
+	ctx = awake
 	// Mark active admission before returning so a concurrent idle-reaper pass
 	// acquiring the host lock after Connect sees fresh activity and aborts stop.
 	now := time.Now().UTC()
@@ -298,20 +436,17 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) erro
 				state = s.reconcileBoatState(ctx, connected, nil)
 				switch state {
 				case sandbox.StateDeleted:
-					return protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
 				case sandbox.StateError:
-					return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
 				case sandbox.StateStopping, sandbox.StateStopped, sandbox.StateStarting:
-					if !wake {
-						return errMachineAsleep
-					}
-					_, err = s.hosts.Connect(ctx, hostID)
-					return err
+					return ctx, errMachineAsleep
 				default:
-					return protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("Could not confirm Boat machine before sending: %v", kerr), true)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("Could not confirm Boat machine before sending: %v", kerr), true)
 				}
 			}
 		}
 	}
-	return nil
+	s.reachedForTest("prepared")
+	return ctx, nil
 }

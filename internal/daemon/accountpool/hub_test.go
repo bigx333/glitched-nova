@@ -804,7 +804,7 @@ func TestClaudeFetchUsagePreservesQuotaAlongsideProfileFetch(t *testing.T) {
 	acct := protocol.PoolAccount{ID: "acct-u", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth}
 	sec := AccountSecret{Kind: protocol.PoolAccountKindOAuth, AccessToken: "at", RefreshToken: "rt"}
 
-	upd, err := adapter.fetchUsage(context.Background(), acct, sec)
+	upd, err := adapter.fetchUsage(context.Background(), acct, sec, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +820,7 @@ func TestClaudeFetchUsagePreservesQuotaAlongsideProfileFetch(t *testing.T) {
 	}
 
 	profileStatus.Store(500)
-	upd2, err := adapter.fetchUsage(context.Background(), acct, sec)
+	upd2, err := adapter.fetchUsage(context.Background(), acct, sec, false)
 	if err != nil || upd2.apply == nil {
 		t.Fatalf("profile failure must preserve usage update: err=%v upd=%+v", err, upd2)
 	}

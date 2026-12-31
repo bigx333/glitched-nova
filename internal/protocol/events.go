@@ -124,7 +124,8 @@ const (
 	DeltaSetupProgress       DeltaKind = "setup_progress"
 	DeltaPromptSuggestion    DeltaKind = "prompt_suggestion"
 	// DeltaProviderRateLimits pushes the latest subscription usage of one
-	// provider; ThreadID is empty.
+	// provider; ThreadID is empty. Without RateLimits it says that accounts of
+	// the account pool changed: ask for provider.rateLimits again.
 	DeltaProviderRateLimits DeltaKind = "provider_rate_limits"
 	// DeltaReplyAction pushes the latest snapshot of one reply action.
 	DeltaReplyAction DeltaKind = "reply_action"
@@ -199,6 +200,9 @@ type RunEndDelta struct {
 	Status RunStatus   `json:"status"`
 	Error  string      `json:"error,omitempty"`
 	Usage  *TokenUsage `json:"usage,omitempty"`
+	// As in Run.
+	StartedBy RunStarter `json:"startedBy,omitempty"`
+	Answer    string     `json:"answer,omitempty"`
 }
 
 // TurnStartDelta is emitted at the start of an assistant turn inside a run.
@@ -248,6 +252,8 @@ type ToolActivityDelta struct {
 	Error       string         `json:"error,omitempty"`
 	DurationMs  int64          `json:"durationMs,omitempty"`
 	TouchedPath []string       `json:"touchedPaths,omitempty"`
+	// Meta is that of the TurnItem, if the call has one.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // CommandOutputDelta streams live stdout/stderr from CommandOutputHub (bypassing SQLite).

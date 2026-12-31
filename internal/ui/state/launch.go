@@ -145,11 +145,12 @@ func (s *AppState) RetryLaunch(id string) {
 }
 
 // DismissPendingLaunch removes a launch and its placeholder thread, and has
-// the hub stop and forget it.
-func (s *AppState) DismissPendingLaunch(id string) {
+// the hub stop and forget it. It returns what the user wrote for it.
+func (s *AppState) DismissPendingLaunch(id string) (d ComposerDraft) {
 	if s == nil || id == "" {
-		return
+		return d
 	}
+	d = s.launchDraft(s.PendingLaunch(id))
 	if pl := s.PendingLaunch(id); pl != nil && pl.cancelDelivery != nil {
 		pl.cancelDelivery()
 	}
@@ -162,6 +163,7 @@ func (s *AppState) DismissPendingLaunch(id string) {
 			s.PushToast(ToastWarning, "Not deleted on the hub yet", err.Error()+". Until it is, it may show again.")
 		}
 	})
+	return d
 }
 
 func (s *AppState) sendDismiss(id string, done func(error)) {
@@ -207,6 +209,7 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 			s.launchedThreads = make(map[string]string)
 		}
 		s.launchedThreads[l.ID] = l.Thread.ID
+		s.moveDrafts()
 		th := *l.Thread
 		if cur, ok := s.FindThread(th.ID); ok {
 			th = *cur // newer than the record, which has the thread as created
@@ -260,6 +263,7 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 		return true
 	})
 	s.launchesListed = true
+	s.moveDrafts()
 	s.Touch(DomainThreads, DomainData)
 }
 
@@ -312,6 +316,9 @@ func (s *AppState) fillPendingLaunch(pl *PendingLaunch, l protocol.Launch) {
 	pl.ProjectID, pl.ProjectName = l.ProjectID, l.ProjectName
 	pl.WorktreeMode, pl.Branch = l.WorktreeMode, l.Branch
 	pl.ProviderID, pl.ModelID, pl.InitialPrompt = l.ProviderID, l.ModelID, l.Prompt
+	if len(pl.Attachments) == 0 {
+		pl.Attachments = l.Attachments
+	}
 	pl.StartedAt, pl.Steps = l.StartedAt, l.Steps
 	pl.Failed, pl.Error = l.Status == protocol.LaunchFailed, l.Error
 	id := l.ID
@@ -348,7 +355,8 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 	}
 	delete(s.read.deleted, pl.ID) // The placeholder comes back with its launch.
 	s.UpsertThread(th)
-	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
+	shown := s.ActiveMessages[pl.ID]
+	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(shown) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{
 			ID:            unsavedMessageID("init", pl.ID),
 			ThreadID:      pl.ID,
@@ -361,6 +369,10 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 			CreatedAt:     pl.StartedAt,
 			UpdatedAt:     pl.StartedAt,
 		}}
+	} else if len(shown) == 1 && len(shown[0].Attachments) == 0 && len(pl.Attachments) > 0 {
+		withFiles := shown[0] // The hub listed them only now.
+		withFiles.Attachments = pl.Attachments
+		s.ActiveMessages[pl.ID] = []protocol.Message{withFiles}
 	}
 	s.Touch(DomainThreads, DomainMessages)
 }

@@ -83,6 +83,7 @@ type VacuumResult struct {
 type Store struct {
 	dataDir     string
 	dbPath      string
+	localHost   string // SetLocalHost
 	busyTimeout time.Duration
 
 	// writeMu serializes all read-then-Transaction commits on writer so

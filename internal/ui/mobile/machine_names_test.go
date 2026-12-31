@@ -1,7 +1,7 @@
 package mobile
 
 import (
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,60 +10,38 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// The machine's name in the bar of a chat gives way to a title that would be
-// cut short, and is back when there is room. It is under the composer too.
-func TestTitleComesBeforeTheMachine(t *testing.T) {
+// A chat names its machine once, under the composer, and its title is in the
+// middle of the bar. In the bar the machine's name and dot read as its state.
+func TestMachineIsNamedOnce(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	now := time.Now()
-	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Release Captain", CreatedAt: now, UpdatedAt: now}
-	st.Captains, st.Threads = append(st.Captains, captain), append(st.Threads, captain)
+	st.Threads = append(st.Threads, protocol.Thread{ID: "short", Title: "Kirk", Status: protocol.ThreadStatusWorking, CreatedAt: now, UpdatedAt: now})
 	sh := NewShell()
-	messagesLoaded(st, sh, "cap")
+	messagesLoaded(st, sh, "short")
 	tt := newPhoneTester(t, st, sh)
 	name := st.HostDisplayName("")
-	for _, inTab := range []bool{false, true} {
-		if sh.openThread(st, "cap"); inTab {
-			sh.ActiveThreadID, sh.ActiveTab, sh.LastThreadID = "", TabChat, "cap"
-			sh.Sync()
-		}
-		// The bar of the Chat tab has the search too, and never the name.
-		for w, want := range map[float32]bool{320: false, 600: !inTab} {
-			tt.Resize(w, 844)
-			for range 4 {
-				tt.Frame()
-			}
-			if got := slices.Contains(tt.Texts(), name); got != want {
-				t.Errorf("in the tab %v, %v wide: shows %q %v", inTab, w, name, got)
-			}
-		}
-	}
-	// The width alone decides, not what was shown before it.
-	at := func(w float32) bool {
+	sh.openThread(st, "short")
+	for _, w := range []float32{320, 360, 430, 600} {
 		tt.Resize(w, 844)
 		for range 4 {
 			tt.Frame()
 		}
-		return slices.Contains(tt.Texts(), name)
-	}
-	sh.openThread(st, "cap")
-	wider := map[float32]bool{}
-	first := float32(0)
-	for w := float32(320); w <= 520; w += 5 {
-		if wider[w] = at(w); wider[w] && first == 0 {
-			first = w
+		var named []string
+		for _, text := range tt.Texts() {
+			if strings.HasPrefix(text, name) {
+				named = append(named, text)
+			}
 		}
-	}
-	if first <= 320 || !wider[520] {
-		t.Fatalf("the name first shows at %v", first)
-	}
-	for w := float32(520); w >= 320; w -= 5 {
-		if got := at(w); got != wider[w] || got != (w >= first) {
-			t.Errorf("%v wide: shown %v after a wider screen, %v after a narrower one; first at %v", w, got, wider[w], first)
+		if len(named) != 1 || named[0] != name+" · Scratch workspace" {
+			t.Errorf("%v wide: the machine is named in %q", w, named)
+		}
+		title, ok := tt.AccessByRole(ui.RoleHeading, "Kirk")
+		if mid := title.Bounds.X + title.Bounds.W/2; !ok || mid < w/2-1 || mid > w/2+1 {
+			t.Errorf("%v wide: the middle of the title is at %v", w, mid)
 		}
 	}
 	sh.ActiveThreadID = ""
 	sh.openTab(TabInbox)
-	tt.Resize(320, 844)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText(name) {

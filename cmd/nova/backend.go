@@ -25,8 +25,9 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// NotifyFunc delivers an optional native OS notification.
-type NotifyFunc func(title, subtitle, body, group string)
+// NotifyFunc delivers an optional native OS notification. id is the link that a
+// click on it opens.
+type NotifyFunc func(id, title, body, group string)
 
 // clientBackend adapts *client.Client to state.Backend and manages initial
 // daemon hydration plus live subscribe.events streaming and CDC refreshes.
@@ -125,7 +126,7 @@ func (b *clientBackend) PinCall() func(context.Context, string, any, any) error 
 // PinHub returns a backend for the hub that the UI shows, which fails once
 // another one is active. It outlives a reconnection to the same hub.
 func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
-	return &clientBackend{pinnedTo: b, activeHubKey: hubCacheKey(shown.ID, shown.Address)}
+	return &clientBackend{pinnedTo: b, activeHubKey: state.HubKey(shown.ID, shown.Address)}
 }
 
 // markPrefsLoaded records that prefs fetched through cli were applied to the
@@ -622,26 +623,47 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 
 // notifyUser shows a wanted system notification, unless the page has it shown.
 // request is the key of the one it is about, or "" for the end of a run.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, title, body string, shown bool) {
-	subtitle := ""
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, what, detail string, shown func() bool) {
 	if th, ok := st.FindThread(threadID); ok {
-		subtitle = th.Title
+		b.notifyOf(st, *th, request, what, detail, shown)
+		return
 	}
+	th := protocol.Thread{ID: threadID}
+	cli, err := b.ready()
+	if err != nil {
+		b.notifyOf(st, th, request, what, detail, shown)
+		return
+	}
+	// So new that the app hasn't listed it.
+	hub := st.ActiveHub.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if got, err := cli.ThreadGet(ctx, threadID); err == nil {
+			th = *got
+		}
+		b.dispatchUI(st, func() {
+			if st.ActiveHub.ID == hub {
+				b.notifyOf(st, th, request, what, detail, shown)
+			}
+		})
+	}()
+}
+
+func (b *clientBackend) notifyOf(st *state.AppState, th protocol.Thread, request, what, detail string, shown func() bool) {
+	threadID := th.ID
+	title, body := notice.Text(st.NoticeTitle(th), what, detail)
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.active() && (phone.hidden || !shown) {
-			phone.tell(threadID, request, title, subtitle, body)
+		if phone.active() && (phone.hidden || !shown()) {
+			phone.tell(threadID, request, title, body)
 		}
 		return
 	}
-	if fn != nil && !shown && st.Preferences.SystemNotifications {
-		group := "nova.run." + threadID
-		if request != "" {
-			group = "nova.req." + request
-		}
-		fn(title, subtitle, body, group)
+	if fn != nil && !shown() && st.Preferences.SystemNotifications {
+		fn(notice.PushLink(threadID, st.ActiveHub.ID, request != ""), title, body, "nova.thread."+threadID)
 	}
 }
 
@@ -788,6 +810,19 @@ func (b *clientBackend) SettleThread(ctx context.Context, id string, settled boo
 		return err
 	}
 	_, err = cli.ThreadSettle(ctx, protocol.ThreadToggleParams{ID: id, Value: settled})
+	return err
+}
+
+func (b *clientBackend) SawThread(ctx context.Context, id string, answeredAt *time.Time) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	if answeredAt == nil { // Left out, it would be all answers there are by then.
+		none := time.Unix(0, 0)
+		answeredAt = &none
+	}
+	_, err = cli.ThreadMarkRead(ctx, protocol.ThreadMarkReadParams{ID: id, AnsweredAt: answeredAt})
 	return err
 }
 
@@ -1787,6 +1822,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
 		}
+		b.askReopened(ctx, st, cli)
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
 		}
@@ -2047,13 +2083,16 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsInput, requestText(req), st.CardOnScreen() == req.Key())
+	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsAnswer, requestText(req), func() bool { return st.CardOnScreen() == req.Key() })
 }
 
 // requestText says in a notification what a request asks for, but not with the
 // command, input or message that it is about: anyone sees a locked phone.
 func requestText(req protocol.RuntimeRequest) string {
 	title, what := req.Title, req.Description
+	if req.Plan() != "" {
+		return "A plan is ready for you to read."
+	}
 	if req.Kind == protocol.RequestKindPermission {
 		command := strings.Join(strings.Fields(req.Command), " ")
 		private := func(text string) bool { // It may be cut short.
@@ -2170,12 +2209,12 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 			continue
 		}
 		waited = false // Whatever comes next is given time again.
-		status, errText, err := howRunEnded(r.ctx, cli, threadID, end)
+		run, err := howRunEnded(r.ctx, cli, threadID, end)
 		if err != nil {
 			failed++
 			continue
 		}
-		if status == "" {
+		if run.Status == "" {
 			b.mu.Lock()
 			e.old = end
 			b.mu.Unlock()
@@ -2184,32 +2223,32 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 		at := end // The loop may go on to another end before the UI runs this.
 		b.dispatchUI(r.state, func() {
 			if b.Client() == cli && b.noteRunEnd(threadID, at) {
-				b.tellOfRunEnd(r.state, threadID, status, errText)
+				b.tellOfRunEnd(r.state, threadID, run)
 			}
 		})
 	}
 }
 
 // howRunEnded tells by its last message how the run ended that ended a thread's
-// last turn at end. It returns "" if that run goes on after all, and an error
+// last turn at end. It has no status if that run goes on after all, and an error
 // if another one ended since. It asks for what the host with the thread knows,
 // while a hub has only runs of its own.
-func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (status protocol.RunStatus, errText string, err error) {
+func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (run protocol.RunEndDelta, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
 	if err != nil {
-		return "", "", err
+		return run, err
 	}
 	if res.Cached {
-		return "", "", errors.New("the thread's host is not reachable")
+		return run, errors.New("the thread's host is not reachable")
 	}
 	th, err := cli.ThreadGet(ctx, threadID)
 	if err != nil {
-		return "", "", err
+		return run, err
 	}
 	if th.LastTurnEndedAt == nil || !th.LastTurnEndedAt.Equal(end) {
-		return "", "", errors.New("another turn ended")
+		return run, errors.New("another turn ended")
 	}
 	running := map[string]bool{th.ActiveRunID: true}
 	for _, m := range slices.Backward(res.Messages) {
@@ -2225,29 +2264,37 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 		}
 		switch m.Status {
 		case "complete":
-			return protocol.RunStatusCompleted, "", nil
+			run.Status = protocol.RunStatusCompleted
 		case "error":
-			return protocol.RunStatusFailed, th.LastError, nil
+			run.Status, run.Error = protocol.RunStatusFailed, th.LastError
 		default:
-			return protocol.RunStatusAborted, "", nil
+			run.Status = protocol.RunStatusAborted
 		}
+		if last := res.LastRun; last != nil && last.ID == m.RunID {
+			run.StartedBy, run.Answer = last.StartedBy, last.Answer
+		}
+		return run, nil
 	}
-	return "", "", nil
+	return run, nil
 }
 
-func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	title, ok := st.TellsRunEnd(threadID, status)
+func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, end protocol.RunEndDelta) {
+	what, ok := st.TellsRunEnd(threadID, end)
 	if !ok {
 		return
 	}
-	body := "Your agent finished its run."
-	if status == protocol.RunStatusFailed && errText != "" {
-		body = errText
+	detail := notice.Line(end.Answer)
+	if end.Status == protocol.RunStatusFailed {
+		detail = notice.Error(end.Error)
 	}
 	b.mu.RLock()
 	phone := b.phone
 	b.mu.RUnlock()
-	b.notifyUser(st, threadID, "", title, body, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
+	shown := func() bool { return st.ThreadOnScreen(threadID) }
+	if phone != nil {
+		shown = func() bool { return phone.sh.OnScreenThreadID(st) == threadID }
+	}
+	b.notifyUser(st, threadID, "", what, detail, shown)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -2488,11 +2535,11 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		}
 		// st.ApplyRealtimeEvent already plays st.Sound on RunStatusCompleted.
 		// Play via soundPlayer only if st.Sound is nil (avoid double sound).
-		if d.RunEnd.Status == protocol.RunStatusCompleted && !st.QuietRunEnd(d.ThreadID, d.RunEnd.Status) && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
+		if d.RunEnd.Status == protocol.RunStatusCompleted && !st.QuietRunEnd(d.ThreadID, *d.RunEnd) && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
 		if b.noteRunEnd(d.ThreadID, d.Timestamp) {
-			b.tellOfRunEnd(st, d.ThreadID, d.RunEnd.Status, d.RunEnd.Error)
+			b.tellOfRunEnd(st, d.ThreadID, *d.RunEnd)
 		}
 
 	case protocol.DeltaRuntimeRequest:
@@ -3881,7 +3928,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			if len(res.Providers) > 0 {
 				r.backend.saveProviderCache(r.backend.activeHubKeySnapshot(), res.Providers)
 			}
-			r.dispatchCDC(protocol.TableProviders, func() { r.state.SetProviders(res.Providers) })
+			r.dispatchCDC(protocol.TableProviders, func() {
+				r.state.SetProviders(res.Providers)
+				r.state.ReloadRateLimits(time.Now()) // Somebody may have signed in or out.
+			})
 		}
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:
@@ -3956,6 +4006,32 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	return errors.Join(errs...)
 }
 
+// askReopened asks the hub about the threads of reopened tabs that its lists don't
+// have, and closes the tabs of those that are gone.
+func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli *client.Client) {
+	ids := st.ReopenedUnlisted()
+	epoch := st.HubEpoch()
+	for _, id := range ids {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			defer cancel()
+			th, err := cli.ThreadGet(ctx, id)
+			b.dispatchUI(st, func() {
+				var rpcErr *protocol.RPCError
+				switch {
+				case st.HubEpoch() != epoch:
+				case err == nil && th != nil:
+					st.ReopenedIs(*th)
+				case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound:
+					st.RemoveThread(id)
+				default:
+					st.ReopenedNoAnswer(id)
+				}
+			})
+		}()
+	}
+}
+
 func syncOpenTabTitles(st *state.AppState) bool {
 	changed := false
 	for i := range st.Tabs {
@@ -3978,12 +4054,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
-}
-
-func hubCacheKey(id, address string) string {
-	id = strings.TrimSpace(id)
-	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
-		return strings.TrimSpace(address)
-	}
-	return id
 }

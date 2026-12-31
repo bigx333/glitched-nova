@@ -604,6 +604,15 @@ func (s *Store) DeleteEnvVar(ctx context.Context, p protocol.ProjectEnvDeletePar
 // ResolveEnvVars returns merged unredacted key->value env vars applying precedence:
 // global < project < thread.
 func (s *Store) ResolveEnvVars(ctx context.Context, projectID, threadID string) (map[string]string, error) {
+	return s.envVars(ctx, projectID, threadID, true)
+}
+
+// PlainEnvVars is ResolveEnvVars without the variables that are marked as secret.
+func (s *Store) PlainEnvVars(ctx context.Context, projectID, threadID string) (map[string]string, error) {
+	return s.envVars(ctx, projectID, threadID, false)
+}
+
+func (s *Store) envVars(ctx context.Context, projectID, threadID string, secrets bool) (map[string]string, error) {
 	merged := make(map[string]string)
 	scopes := []struct {
 		scope   protocol.EnvVarScope
@@ -633,6 +642,10 @@ func (s *Store) ResolveEnvVars(ctx context.Context, projectID, threadID string) 
 			return nil, err
 		}
 		for _, v := range vars {
+			if v.Secret && !secrets {
+				delete(merged, v.Key)
+				continue
+			}
 			merged[v.Key] = v.Value
 		}
 	}

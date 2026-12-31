@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,11 @@ type Config struct {
 	CLIRunUpdate               func(ctx context.Context, command, env []string) (string, error)
 	CLIHomeDir                 string
 
+	// InstallAgy and FindAgy replace the installer and the lookup of
+	// Antigravity's CLI on a managed sandbox, for tests.
+	InstallAgy func(ctx context.Context) error
+	FindAgy    func() error
+
 	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
 	// Optional path to a prebuilt Linux novad binary used when bootstrapping sandboxes.
@@ -147,6 +153,9 @@ type Config struct {
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
+	// Listener is what the server serves on, if set. A daemon has its port, and
+	// its lock, before it makes a Server, as that changes files in DataDir.
+	Listener net.Listener
 	// SkipLock skips acquiring the OS flock (useful for in-process tests).
 	SkipLock bool
 	// SkipWriteFiles skips writing daemon.json / token files to disk.
@@ -251,6 +260,7 @@ type Server struct {
 	registry      *provider.Registry
 	pty           *pty.Manager
 	git           *git.Runner
+	uncommitted   recounts
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
@@ -283,6 +293,10 @@ type Server struct {
 	scheduler *orchestrator.Scheduler
 	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
+	// The pool's usage as the apps were last told, see poolUsageChanged.
+	poolUsagePending atomic.Bool
+	poolUsageMu      sync.Mutex
+	poolUsageSeen    string
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
@@ -376,6 +390,10 @@ type Server struct {
 	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
+	fromHub           hubSettings
+	hubAnswers        sync.Mutex // one agentSettingsHere at a time
+	lastHubAnswer     int64      // its ReadAt
+	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender
 	waiting           waitingDelivery
@@ -411,6 +429,10 @@ type Server struct {
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
+	setupsLookedAt        sync.Map // host IDs, see findOldNovads
+	novadWatches          sync.Map // *novadWatch by host ID
+	novadRepair           chan struct{} // holds a value during repairNovad
+	atStepForTest         func(step string)
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -478,6 +500,7 @@ func New(cfg Config) (*Server, error) {
 		ownsStore = true
 	}
 
+	st.SetLocalHost(hostID)
 	reg := cfg.Registry
 	if reg == nil {
 		reg = provider.NewDefaultRegistry()
@@ -682,6 +705,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		novadRepair:              make(chan struct{}, 1),
 		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
@@ -701,6 +725,7 @@ func New(cfg Config) (*Server, error) {
 		s.push.UseGoogle(cfg.PushGoogle)
 	}
 	engine.SetOnHint(s.sendIssuesSoon)
+	engine.SetOnTurnFiles(s.uncommitted.recount)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -756,6 +781,7 @@ func New(cfg Config) (*Server, error) {
 		if s.pool == nil {
 			return
 		}
+		s.poolUsageChanged()
 		poolAvailMu.Lock()
 		cur := protocol.PoolAvailability{
 			Claude: s.pool.CanServe(bg, protocol.PoolProviderClaude),
@@ -772,6 +798,7 @@ func New(cfg Config) (*Server, error) {
 	if testing.Testing() {
 		poolOpts.DisableUsagePolling = true
 	}
+	poolOpts.OnUsage = s.poolUsageChanged
 	s.pool, err = accountpool.NewService(poolOpts)
 	if err != nil {
 		if ownsStore {
@@ -803,6 +830,38 @@ type poolRouter struct{ s *Server }
 func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
 	env, args, signature, _ := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
 	return env, args, signature
+}
+
+// hubAccountsWait is longer than a hub takes to find a machine that works, see
+// meetSandboxes.
+var hubAccountsWait = 90 * time.Second
+
+// WaitForAccounts holds the first runs in a sandbox that has just started until
+// its hub is there with the accounts. Then a hub that goes away is no reason to
+// wait: the pool keeps requests until it is back.
+func (r poolRouter) WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error {
+	s, p := r.s, protocol.PoolProvider(adapter.DriverID())
+	if s.cfg.SandboxGitHub == nil || !p.Valid() || s.pool.RelaySeen() || s.pool.CanServe(ctx, p) {
+		return nil
+	}
+	if bypassed, _ := s.store.IsPoolThreadBypassed(ctx, threadID); bypassed {
+		return nil
+	}
+	if enabled, err := s.store.IsPoolProviderRoutingEnabled(ctx, p); err == nil && !enabled {
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, hubAccountsWait)
+	defer cancel()
+	if s.pool.WaitRelaySeen(waitCtx) == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if info, err := adapter.Probe(ctx); err == nil && info.Authenticated {
+		return nil // with a login of its own
+	}
+	return errors.New("The Nova hub hasn't connected, so its accounts aren't available here. Send the message again once the machine is online.")
 }
 
 func (s *Server) poolBaseURL() string {
@@ -919,7 +978,10 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.tokens = pair
 
-	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	ln, err := s.cfg.Listener, error(nil)
+	if ln == nil {
+		ln, err = net.Listen("tcp", s.cfg.ListenAddr)
+	}
 	if err != nil && s.shouldFallbackEphemeralLoopback(err) {
 		fallbackLn, fallbackErr := net.Listen("tcp", "127.0.0.1:0")
 		if fallbackErr == nil {
@@ -1038,8 +1100,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
-		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+		s.setSwitches(prefs)
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
 			s.worktrees.SetBranchPrefix(prefs.BranchPref)
@@ -1087,15 +1148,18 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Sandboxes get their time, their connection, and their stop when idle
 	// (default 30s tick).
-	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.reapIdleSandboxesOnce} {
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.reapIdleSandboxesOnce,
+		func(ctx context.Context, _ time.Time) { s.restartDeadNovads(ctx, time.Now) }} {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.recountUncommitted(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	s.serveWG.Go(func() { s.push.Run(bgCtx) })
 	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
+		s.serveWG.Go(func() { s.installMissingAgy(bgCtx) })
 	}
 
 	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)
@@ -2315,6 +2379,15 @@ type rpcScopeContextKey struct{}
 
 func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
 	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
+}
+
+// startedBy tells whose a message is: automatic if an agent calls, else what the
+// hub says that passes it on, if one does, else the user's.
+func startedBy(ctx context.Context, said protocol.RunStarter) protocol.RunStarter {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		return protocol.RunByItself
+	}
+	return cmp.Or(said, protocol.RunByUser)
 }
 
 func rpcScopeFromContext(ctx context.Context) protocol.Scope {

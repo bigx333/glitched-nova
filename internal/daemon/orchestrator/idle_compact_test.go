@@ -36,21 +36,21 @@ func TestIdleCompactWindowRules(t *testing.T) {
 		LastUserText:      "refactor parser",
 	}
 
-	// 1. Claude 1h cache: 90% opens at 54m (10:54), closes 1m later (10:55).
+	// 1. Claude 1h cache: 90% opens at 54m (10:54), closes 2m before it expires (10:58).
 	start, end, ok := IdleCompactWindow(claudeThread, claudeLast, base.Add(10*time.Minute))
 	if !ok {
 		t.Fatalf("expected Claude thread eligible")
 	}
-	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(55*time.Minute)) {
-		t.Fatalf("Claude window = [%v, %v), want [10:54, 10:55)", start, end)
+	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(58*time.Minute)) {
+		t.Fatalf("Claude window = [%v, %v), want [10:54, 10:58)", start, end)
 	}
 
-	// 2. Waking from sleep past end (10:55) -> skipped!
-	if _, _, ok := IdleCompactWindow(claudeThread, claudeLast, base.Add(55*time.Minute)); ok {
+	// 2. Waking from sleep past end (10:58) -> skipped!
+	if _, _, ok := IdleCompactWindow(claudeThread, claudeLast, base.Add(58*time.Minute)); ok {
 		t.Fatalf("expected compaction skipped at/after end (sleep wake)")
 	}
 
-	// 3. Antigravity Gemini 1h cache (54m start, 55m end).
+	// 3. Antigravity Gemini 1h cache (54m start, 58m end).
 	agyThread := protocol.Thread{
 		ID:           "thr_agy",
 		Kind:         protocol.ThreadKindThread,
@@ -73,12 +73,12 @@ func TestIdleCompactWindowRules(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected Antigravity Gemini thread eligible")
 	}
-	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(55*time.Minute)) {
-		t.Fatalf("Antigravity Gemini window = [%v, %v), want [10:54, 10:55)", start, end)
+	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(58*time.Minute)) {
+		t.Fatalf("Antigravity Gemini window = [%v, %v), want [10:54, 10:58)", start, end)
 	}
-	// Sleep wake past 55m -> skipped.
-	if _, _, ok := IdleCompactWindow(agyThread, agyLast, base.Add(56*time.Minute)); ok {
-		t.Fatalf("expected Antigravity skipped after 55m lapse")
+	// Sleep wake past 58m -> skipped.
+	if _, _, ok := IdleCompactWindow(agyThread, agyLast, base.Add(58*time.Minute)); ok {
+		t.Fatalf("expected Antigravity skipped after 58m")
 	}
 
 	// 4. Antigravity non-Gemini model (Claude on Antigravity) -> excluded!
@@ -103,10 +103,10 @@ func TestIdleCompactWindowRules(t *testing.T) {
 	snoozedTh.Disposition = protocol.DispositionSnoozed
 	snoozedTh.SnoozedUntil = &snoozeWithin
 	start, end, ok = IdleCompactWindow(snoozedTh, claudeLast, base.Add(20*time.Minute))
-	if !ok || !start.Equal(snoozeWithin) || !end.Equal(base.Add(55*time.Minute)) {
-		t.Fatalf("expected snoozed window [%v, 10:55), got ok=%v [%v, %v)", snoozeWithin, ok, start, end)
+	if !ok || !start.Equal(snoozeWithin) || !end.Equal(base.Add(58*time.Minute)) {
+		t.Fatalf("expected snoozed window [%v, 10:58), got ok=%v [%v, %v)", snoozeWithin, ok, start, end)
 	}
-	snoozePast := base.Add(56 * time.Minute)
+	snoozePast := base.Add(58 * time.Minute)
 	snoozedTh.SnoozedUntil = &snoozePast
 	if _, _, ok := IdleCompactWindow(snoozedTh, claudeLast, base.Add(20*time.Minute)); ok {
 		t.Fatalf("expected snoozed past end to skip compaction")
@@ -169,8 +169,11 @@ type idleCompactMockAdapter struct {
 	mu            sync.Mutex
 	compactCalls  []provider.SessionRequest
 	compactInputs []provider.TurnInput
-	compactBlock  chan struct{} // optional block while inside silent /compact
-	compactEnter  chan struct{} // optional signal when silent /compact begins
+	compactBlock  chan struct{}            // optional block while inside silent /compact
+	compactEnter  chan struct{}            // optional signal when silent /compact begins
+	compactHow    *provider.CompactedEvent // optional answer to a silent /compact
+	compactError  string                   // how the turn of a silent /compact ends
+	compactStarts func()                   // called as the session of a silent /compact starts
 	preempted     atomic.Bool
 }
 
@@ -192,6 +195,9 @@ func (a *idleCompactMockAdapter) StartSession(ctx context.Context, req provider.
 	a.mu.Lock()
 	if req.ResumeOnly {
 		a.compactCalls = append(a.compactCalls, req)
+		if a.compactStarts != nil {
+			a.compactStarts()
+		}
 	}
 	a.mu.Unlock()
 
@@ -274,6 +280,12 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 					return
 				}
 			}
+			s.adapter.mu.Lock()
+			how, turnError := s.adapter.compactHow, s.adapter.compactError
+			s.adapter.mu.Unlock()
+			if how != nil {
+				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: how})
+			}
 			if input.Compact {
 				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{}})
 			}
@@ -285,7 +297,7 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 			})
 			s.emit(provider.AgentEvent{
 				Kind:          provider.EventTurnCompleted,
-				TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, Outcome: "settled"},
+				TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, Outcome: "settled", Error: turnError},
 			})
 		}()
 		return nil
@@ -391,7 +403,7 @@ func TestCompactLoopSilentExecutionToggleAndPreemption(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	// Thread whose 1h cache expires at 13:00 -> 90% window is [12:54, 12:55), due right now at 12:54:10!
+	// Thread whose 1h cache expires at 13:00 -> 90% window is [12:54, 12:58), due right now at 12:54:10!
 	turnEnded := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	expires := time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
 	th1 := seedCompletedClaudeThread(t, st, turnEnded, expires)
@@ -472,6 +484,88 @@ func TestCompactLoopSilentExecutionToggleAndPreemption(t *testing.T) {
 		t.Fatalf("expected user SendMessage to preempt in-flight silent compaction")
 	}
 	close(ad.compactBlock)
+}
+
+// A timer stands still while the machine sleeps, so only the clock tells how old
+// the cache is. Here the clock jumps, and no timer comes due by itself.
+func TestIdleCompactionGoesByTheClock(t *testing.T) {
+	ended := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		minutes []int // after the turn, one after the other
+		want    int
+		startup int // the minute once the agent has started, if the clock jumps then too
+	}{
+		"slept over part of the window": {[]int{10, 57}, 1, 0},
+		"slept over all of it":          {[]int{10, 58}, 0, 0},
+		"slept past the cache":          {[]int{10, 300}, 0, 0},
+		"set back, and then on":         {[]int{50, 10, 53, 55}, 1, 0},
+		"set back for good":             {[]int{50, 10}, 0, 0},
+		"slept as the agent started":    {[]int{10, 57}, 0, 61},
+		"set back as the agent started": {[]int{10, 57}, 0, 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			var now atomic.Int64
+			set := func(minutes int) { now.Store(ended.Add(time.Duration(minutes) * time.Minute).UnixNano()) }
+			set(tc.minutes[0])
+			ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID}
+			reg := provider.NewRegistry()
+			reg.Register(ad)
+			eng, err := NewEngine(Config{Store: st, Registry: reg, EffectPollInterval: 15 * time.Millisecond, Now: func() time.Time { return time.Unix(0, now.Load()).UTC() }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock := make(chan time.Time)
+			eng.compactClock = clock
+			// The loop takes the second once it has dealt with all before.
+			look := func() { clock <- time.Time{}; clock <- time.Time{} }
+			started := make(chan struct{}, 8)
+			ad.compactStarts = func() {
+				if tc.startup > 0 {
+					set(tc.startup)
+				}
+				started <- struct{}{}
+			}
+			compactions := func() int {
+				ad.mu.Lock()
+				defer ad.mu.Unlock()
+				return len(ad.compactInputs)
+			}
+			th := seedCompletedClaudeThread(t, st, ended, ended.Add(ClaudeCacheTTL))
+			eng.StartEffectWorkers(t.Context())
+			defer eng.Shutdown(context.Background())
+			look()
+			for _, m := range tc.minutes[1:] {
+				select {
+				case <-started:
+					t.Fatalf("a compaction began before minute %d", m)
+				default:
+				}
+				set(m)
+				look()
+			}
+			if tc.want > 0 || tc.startup > 0 {
+				select {
+				case <-started:
+				case <-time.After(10 * time.Second):
+					t.Fatal("no compaction began")
+				}
+			}
+			for end := time.Now().Add(10 * time.Second); eng.compacting(th.ID); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the compaction never ended")
+				}
+			}
+			look() // for one too many
+			if n := compactions(); n != tc.want || len(started) != 0 {
+				t.Errorf("%d compactions, want %d, and %d more began", n, tc.want, len(started))
+			}
+		})
+	}
 }
 
 // While a message is being sent, no other compaction may begin after the one

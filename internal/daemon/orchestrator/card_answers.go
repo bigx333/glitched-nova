@@ -176,6 +176,7 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 			break
 		}
 		if out.Collected, err = e.store.CollectAnswer(ctx, req.ID, runID); out.Collected {
+			e.showAnswer(ctx, req)
 			e.awaitRunConfirmation(req.ThreadID, runID)
 		}
 	case p.Release:
@@ -269,11 +270,14 @@ func (e *Engine) startAnswerTurnLocked(ctx context.Context, thread protocol.Thre
 		SQL:  `UPDATE runtime_requests SET answer_state = 'sent', answer_via = (SELECT active_run_id FROM threads WHERE id = ?) WHERE id = ?`,
 		Args: []any{thread.ID, req.ID},
 	}
-	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text}, providerID, modelID, effort, speed, mode, &msg, sent)
+	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, sent)
 }
 
 func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) error {
-	steerID, text, quiet := uuid.NewString(), cardAnswerText(req), dismissed(req)
+	steerID, text, quiet, by := uuid.NewString(), cardAnswerText(req), dismissed(req), protocol.RunByUser
+	if quiet {
+		by = ""
+	}
 	if !quiet {
 		msg, err := e.answerMessage(ctx, thread, req, thread.ActiveRunID)
 		if err != nil {
@@ -294,6 +298,7 @@ func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, 
 				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
 			store.AnswerSentProjection(req.ID, steerID),
+			joins(by, thread.ActiveRunID),
 		},
 		Effects: []store.EffectInput{{
 			ThreadID: thread.ID, Kind: EffectProviderTurnSteer, Payload: payload, MaxAttempts: 1, AvailableAt: now,
@@ -309,7 +314,7 @@ func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, 
 // answerMessage returns the user message that shows the answer in the thread.
 // An answer that is delivered again keeps the one it has.
 func (e *Engine) answerMessage(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest, runID string) (protocol.Message, error) {
-	id := "ans_" + req.ID
+	id := protocol.AnswerMessageID(req.ID)
 	msg, err := e.store.GetMessage(ctx, id)
 	if !errors.Is(err, store.ErrNotFound) {
 		return msg, err
@@ -347,10 +352,11 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 			if _, err := e.answerMessage(ctx, thread, req, p.RunID); err != nil {
 				log.Printf("orchestrator: show answer to card %s: %v", req.ID, err)
 			}
+			shown = append(shown, store.RunIsByUser(p.RunID))
 		}
 		texts = append(texts, cardAnswerText(req))
 		// A message from an earlier try is this run's now, not history.
-		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
+		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, protocol.AnswerMessageID(req.ID)}})
 	}
 	if len(shown) > 0 {
 		if _, err := e.store.WriteTx(ctx, shown); err != nil {
@@ -456,6 +462,7 @@ func (e *Engine) deliverOwedAnswers(ctx context.Context) {
 		}
 		e.deliverAnswers(ctx, id, answerSteers)
 	}
+	e.continueCutOff(ctx) // After them, as an answer goes on with its thread.
 }
 
 // --- The words ---
@@ -528,34 +535,12 @@ func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.R
 		lines = append(lines, "Decision:")
 	}
 
-	resolveOptionLabels := func(q protocol.ClarifyQuestion, vals []string) []string {
-		labelByID := make(map[string]string, len(q.Options))
-		for _, opt := range q.Options {
-			if id := strings.TrimSpace(opt.ID); id != "" && strings.TrimSpace(opt.Label) != "" {
-				labelByID[id] = strings.TrimSpace(opt.Label)
-			}
-		}
-		var out []string
-		for _, raw := range vals {
-			v := strings.TrimSpace(raw)
-			if v == "" {
-				continue
-			}
-			if lbl, ok := labelByID[v]; ok {
-				out = append(out, lbl)
-			} else {
-				out = append(out, v)
-			}
-		}
-		return out
-	}
-
 	consumed := make(map[string]bool, len(req.Questions))
 	answeredCount := 0
 	for _, q := range req.Questions {
 		vals := res.Answers[q.ID]
 		consumed[q.ID] = true
-		labels := resolveOptionLabels(q, vals)
+		labels := q.Labels(vals)
 		if len(labels) == 0 {
 			continue
 		}

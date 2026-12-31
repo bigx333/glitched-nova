@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -26,27 +27,40 @@ func renderAgentsTab(st *state.AppState, s *Shell) {
 			ui.Column().
 				Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 32, ScreenMargin), style.Gap(GroupGap)).
 				Children(func() {
-					ui.Row().Key("mobile-agents-actions").Style(style.Width(style.Fill)).Children(func() {
-						Button("mobile-new-captain-btn", ButtonSpec{
-							Variant: ButtonPrimary,
-							SVG:     theme.GlitchedSVG("sparkles"),
-							Label:   "New Captain",
-						}).Style(style.Grow(1)).OnClick(func() {
-							mygo.Haptics.Selection()
-							openMobileNewCaptainSheet(st, s)
-						})
-					})
-
 					renderAgentSections(st, s)
 				})
 		})
 }
 
+// newCaptainButton opens the sheet that makes a Captain. It is small beside a
+// heading, and has its name where there is nothing else.
+func newCaptainButton(st *state.AppState, s *Shell, small bool) {
+	spec := ButtonSpec{Variant: ButtonPrimary, SVG: theme.GlitchedSVG("sparkles"), Label: "New Captain"}
+	if small {
+		spec = ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "plus", AccessLabel: "New Captain"}
+	}
+	Button("mobile-new-captain-btn", spec).OnClick(func() {
+		mygo.Haptics.Selection()
+		openMobileNewCaptainSheet(st, s)
+	})
+}
+
 // agentsView is what the Agents tab lists. Each thread is in one part of it.
 type agentsView struct {
-	runs, captains, crew []agentItem
-	head                 agentsCrewHead
-	foot                 agentsCrewFoot
+	runs, captains, crew, subs []agentItem
+	head                       agentsCrewHead
+	foot                       agentsCrewFoot
+	subHead                    agentsSubHead
+}
+
+// agentsSubHead counts subagents, of whom only some have a row.
+type agentsSubHead struct{ total, working int }
+
+func (h agentsSubHead) count() string {
+	if h.working > 0 {
+		return fmt.Sprintf("%d · %d working", h.total, h.working)
+	}
+	return fmt.Sprint(h.total)
 }
 
 type agentsCrewHead struct {
@@ -54,6 +68,7 @@ type agentsCrewHead struct {
 	counts     [3]int
 	showFilter bool
 	filter     state.CrewGroup
+	archived   int
 }
 
 type agentsCrewFoot struct {
@@ -63,15 +78,15 @@ type agentsCrewFoot struct {
 }
 
 func (a agentsView) equal(b agentsView) bool {
-	return a.head == b.head && a.foot == b.foot &&
+	return a.head == b.head && a.foot == b.foot && a.subHead == b.subHead && slices.Equal(a.subs, b.subs) &&
 		slices.Equal(a.runs, b.runs) && slices.Equal(a.captains, b.captains) && slices.Equal(a.crew, b.crew)
 }
 
 func (a agentsView) empty() bool {
-	return len(a.runs)+len(a.captains)+a.head.total == 0
+	return len(a.runs)+len(a.captains)+len(a.subs)+a.head.total == 0
 }
 
-func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
+func newAgentsView(st *state.AppState, list *state.CrewList, now time.Time) agentsView {
 	var v agentsView
 	runs, captains, crew := collectAgentsView(st)
 	for _, g := range runs {
@@ -85,15 +100,25 @@ func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 			v.runs = append(v.runs, it)
 		}
 	}
+	groups := st.CrewGrouper()
 	for _, th := range captains {
-		v.captains = append(v.captains, captainItem(st, th))
+		v.captains = append(v.captains, captainItem(st, th, groups))
 	}
 	cv := list.View(st, crew, false)
 	for _, r := range cv.Rows {
-		v.crew = append(v.crew, crewItem(st, r))
+		v.crew = append(v.crew, crewItem(st, r, now))
 	}
 	v.head, v.foot = crewHeadAndFoot(cv)
+	v.subs, v.subHead = subagentItems(st, st.OtherSubagents(crew, false), now)
 	return v
+}
+
+func subagentItems(st *state.AppState, subs []protocol.Thread, now time.Time) (items []agentItem, head agentsSubHead) {
+	rows, working := st.SubagentRows(subs)
+	for _, r := range rows {
+		items = append(items, crewItem(st, r, now))
+	}
+	return items, agentsSubHead{len(subs), working}
 }
 
 func crewHeadAndFoot(cv state.CrewView) (agentsCrewHead, agentsCrewFoot) {
@@ -101,13 +126,31 @@ func crewHeadAndFoot(cv state.CrewView) (agentsCrewHead, agentsCrewFoot) {
 	if cv.NoMatch {
 		foot.none = "No " + strings.ToLower(cv.Filter.String()) + " crew."
 	}
-	return agentsCrewHead{cv.Total, cv.Counts, cv.ShowFilter, cv.Filter}, foot
+	return agentsCrewHead{cv.Total, cv.Counts, cv.ShowFilter, cv.Filter, cv.Archived}, foot
 }
 
-// renderCrewList draws a CrewList: its filter, the rows and the paging.
-func renderCrewList(list *state.CrewList, head func() agentsCrewHead, foot func() agentsCrewFoot, crew func() []agentItem, rows func()) {
+// renderCrewList draws a CrewList: its filter, the rows and the paging. Archived
+// crew have a heading of their own, since the filter doesn't count them.
+func renderCrewList(st *state.AppState, s *Shell, list *state.CrewList, head func() agentsCrewHead, foot func() agentsCrewFoot, crew func() []agentItem) {
+	part := func(archived bool) func() []agentItem {
+		return func() (out []agentItem) {
+			for _, it := range crew() {
+				if it.archived == archived {
+					out = append(out, it)
+				}
+			}
+			return out
+		}
+	}
+	now, gone := part(false), part(true)
 	ui.DynamicOn(head, func(h agentsCrewHead) { renderCrewFilter(list, h) })
-	ui.Show(func() bool { return len(crew()) > 0 }, rows)
+	ui.Show(func() bool { return len(now()) > 0 }, func() { agentRows(st, s, "crew", now) })
+	ui.Show(func() bool { return len(gone()) > 0 }, func() {
+		ui.DynamicOn(func() int { return head().archived }, func(n int) {
+			SectionLabel(theme.SectionLabelSpec{Title: "Archived", Count: fmt.Sprint(n)}).Style(style.Margin(16, 0, 0, 0))
+		})
+		agentRows(st, s, "crew", gone)
+	})
 	ui.DynamicOn(foot, func(f agentsCrewFoot) { renderCrewPaging(list, f) })
 }
 
@@ -116,29 +159,37 @@ func renderCrewList(list *state.CrewList, head func() agentsCrewHead, foot func(
 func renderAgentSections(st *state.AppState, s *Shell) {
 	list := &s.crewList
 	list.Restart()
+	now := state.Minutes()
 	view := ui.NewMemoFunc(func() agentsView {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
-		return newAgentsView(st, list)
+		return newAgentsView(st, list, now())
 	}, agentsView.equal)
 
 	ui.Show(func() bool { return view.Get().empty() }, func() {
 		ui.Column().Key("mobile-agents-empty").Style(style.Width(style.Fill)).Children(func() {
 			EmptyState(theme.EmptyStateSpec{
-				Icon:  "sparkles",
-				Title: "No active agents",
-				Body:  "Running threads, captains, and subagents across your hosts appear here.",
+				Icon:   "sparkles",
+				Title:  "No active agents",
+				Body:   "Running threads, captains, and subagents across your hosts appear here.",
+				Action: func() { newCaptainButton(st, s, false) },
 			})
 		})
 	})
-	section := func(key, title string, count func() int, body func()) {
-		ui.Show(func() bool { return count() > 0 }, func() {
+	section := func(key, title string, show func() bool, count func() string, trailing, body func()) {
+		ui.Show(show, func() {
 			ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-				ui.DynamicOn(count, func(n int) {
-					SectionLabel(theme.SectionLabelSpec{Title: title, Count: fmt.Sprint(n)})
+				ui.DynamicOn(count, func(n string) {
+					SectionLabel(theme.SectionLabelSpec{Title: title, Count: n, Trailing: trailing})
 				})
 				body()
 			})
 		})
+	}
+	number := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return fmt.Sprint(n)
 	}
 	rows := func(prefix string, items func() []agentItem) { agentRows(st, s, prefix, items) }
 
@@ -170,11 +221,17 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 		})
 	})
 	captains := func() []agentItem { return view.Get().captains }
-	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
-	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.total }, func() {
-		crew := func() []agentItem { return view.Get().crew }
-		renderCrewList(list, func() agentsCrewHead { return view.Get().head }, func() agentsCrewFoot { return view.Get().foot }, crew, func() { rows("crew", crew) })
+	section("agents-sec-captains", "Captains", func() bool { return !view.Get().empty() }, func() string { return number(len(captains())) }, func() {
+		// As high as the text, though its target is larger, and in line with the rows' end.
+		ui.Row().Style(style.Margin(-14, -4, -14, 0)).Children(func() { newCaptainButton(st, s, true) })
+	}, func() {
+		ui.Show(func() bool { return len(captains()) > 0 }, func() { rows("captain", captains) })
 	})
+	section("agents-sec-crew", "Crew", func() bool { return view.Get().head.total > 0 }, func() string { return number(view.Get().head.total) }, nil, func() {
+		renderCrewList(st, s, list, func() agentsCrewHead { return view.Get().head }, func() agentsCrewFoot { return view.Get().foot }, func() []agentItem { return view.Get().crew })
+	})
+	subs := func() []agentItem { return view.Get().subs }
+	section("agents-sec-subs", "Subagents", func() bool { return len(subs()) > 0 }, func() string { return view.Get().subHead.count() }, nil, func() { rows("sub", subs) })
 }
 
 // agentRows lists items in a Group. A tap opens the thread, holding its menu.
@@ -247,6 +304,8 @@ type agentItem struct {
 	// metaTone colors the meta line when it carries a state, as an error.
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
+	state      string          // for those who don't see the glyph, where no word stands beside it
+	crew       bool            // it works for another, and its meta says all
 	pinned     bool
 	archived   bool
 	add, del   int      // lines, see diffMark
@@ -283,6 +342,9 @@ func agentRow(s *Shell, key string, it agentItem, first func() bool, onClick fun
 		statusTone = theme.ToneWarning
 	}
 	label := it.title
+	if it.state != "" && !strings.HasPrefix(it.meta, it.state) {
+		label += ", " + it.state
+	}
 	if it.meta != "" {
 		label += ", " + it.meta
 	}
@@ -305,23 +367,12 @@ func agentRow(s *Shell, key string, it agentItem, first func() bool, onClick fun
 		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(it.leading)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
-			meta, ownLine := it.meta, it.meta != "" && (it.hasCrew || it.add+it.del > 0)
-			if ownLine {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					pinMark(it.pinned)
-					lines := 1
-					if it.hasCrew { // how many work must be readable
-						lines = 2
-					}
-					Label(Meta, meta, ink(it.metaTone)).Style(style.MaxLines(lines), style.Grow(1), style.Basis(0), style.MinWidth(0))
-				})
-				meta = ""
+			line := it
+			if it.hasCrew && it.meta != "" { // how many work must be readable
+				Label(Meta, it.meta, ink(it.metaTone)).Style(style.MaxLines(2), style.Width(style.Fill))
+				line.meta = ""
 			}
-			ui.Row().Style(style.Width(style.Fill)).Children(func() {
-				pinMark(it.pinned && !ownLine)
-				metaWithPlace(meta, ink(it.metaTone), it.place)
-				diffMark(it.add, it.del)
-			})
+			stateLine(line, ink(it.metaTone))
 		})
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
 			StatusGlyph(it.status)
@@ -332,6 +383,30 @@ func agentRow(s *Shell, key string, it agentItem, first func() bool, onClick fun
 		if it.hasCrew {
 			crewButton(s, it)
 		}
+	})
+}
+
+// stateLine draws the line below a title: what goes on, and where. Each has the
+// room that it needs, so the place goes on a line of its own where the two don't
+// fit beside each other.
+func stateLine[C theme.ColorOrRole](it agentItem, ink C) {
+	lines := 1
+	if it.metaTone != theme.ToneNeutral { // a question or an error, to be read
+		lines = 2
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.GapX(8), style.GapY(2)).Children(func() {
+		if it.meta != "" || it.pinned {
+			ui.Row().Style(style.Align(style.Center), style.Shrink(1), style.MinWidth(0), style.MaxWidth(style.Percent(100))).Children(func() {
+				pinMark(it.pinned)
+				Label(Meta, it.meta, ink).Style(style.MaxLines(lines), style.Shrink(1), style.MinWidth(0))
+			})
+		}
+		place := it.place
+		if it.crew { // Its line has the kind of a sandbox alone, which says enough.
+			place.Name, place.Status = "", ""
+		}
+		placeMark(place)
+		diffMark(it.add, it.del)
 	})
 }
 
@@ -364,7 +439,7 @@ func (it agentItem) leading() {
 	})
 }
 
-func captainItem(st *state.AppState, th protocol.Thread) agentItem {
+func captainItem(st *state.AppState, th protocol.Thread, groups state.CrewGrouper) agentItem {
 	meta := protocol.CaptainMeta{}
 	if th.CaptainMeta != nil {
 		meta = *th.CaptainMeta
@@ -377,7 +452,7 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 
 	var parts []string
 	// The crew first: a long description is cut.
-	count, working, needYou := st.CaptainCrewStats(th)
+	count, working, needYou := groups.CaptainStats(th)
 	if count > 0 {
 		parts = append(parts, state.CrewSummary(count, working))
 	}
@@ -388,10 +463,11 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	}
 	it.hasCrew = true // even without any: archived ones may be there
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
-	it.status, it.statusText = agentStatus(st, th)
+	it.status, it.state = agentStatus(st, th)
 
 	if th.Status == protocol.ThreadStatusError {
-		it.showError(st, th)
+		it.meta, it.metaTone = errorLine(st, th), theme.ToneDanger
+		it.status, it.state = StatusFailed, "" // The line says it.
 	} else if it.status == StatusNeedsYou {
 		it.meta = st.AttentionLabel(th)
 		it.metaTone = theme.ToneWarning
@@ -413,13 +489,6 @@ func errorLine(st *state.AppState, th protocol.Thread) string {
 	return "Error"
 }
 
-// showError has the meta line say why th failed, so the glyph stands alone.
-func (it *agentItem) showError(st *state.AppState, th protocol.Thread) {
-	it.meta = errorLine(st, th)
-	it.metaTone = theme.ToneDanger
-	it.status, it.statusText = StatusFailed, ""
-}
-
 func threadItem(st *state.AppState, th protocol.Thread) agentItem {
 	var parts []string
 	if th.Kind == protocol.ThreadKindSubagent {
@@ -432,25 +501,34 @@ func threadItem(st *state.AppState, th protocol.Thread) agentItem {
 	}
 	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID), pinned: th.Pinned}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
-	it.status, it.statusText = agentStatus(st, th)
+	if it.status, it.statusText = agentStatus(st, th); it.status == StatusRunning || it.status == StatusBackground {
+		it.state, it.statusText = it.statusText, "" // It moves, and the title needs the room.
+	}
 	return it
 }
 
-// crewItem is threadItem with the status of the group the crew is counted in.
-func crewItem(st *state.AppState, r state.CrewRow) agentItem {
-	th := r.Thread
-	group := state.CrewGroupOf(th)
-	if group != state.CrewBusy {
-		th.ActiveRunID = ""
+// crewItem is the row of crew or of a subagent. Its line says what the glyph
+// shows, so no word stands beside that.
+func crewItem(st *state.AppState, r state.CrewRow, now time.Time) agentItem {
+	th, line := r.Thread, st.CrewLine(r, now)
+	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID), pinned: th.Pinned, archived: th.Archived, crew: true}
+	it.state, it.meta, it.metaTone = line.State, line.Text, line.Tone
+	if th.Kind == protocol.ThreadKindSideThread {
+		it.meta = "Side thread · " + it.meta
 	}
-	it := threadItem(st, th)
-	if group == state.CrewDone && !r.NeedsYou && st.PendingLaunch(th.ID) == nil {
-		it.status, it.statusText = StatusSettled, "Done"
-		if th.Archived {
-			it.statusText, it.archived = "Archived", true
-		}
-	} else if it.status == StatusFailed && st.PendingLaunch(th.ID) == nil {
-		it.showError(st, th)
+	switch {
+	case line.Tone == theme.ToneDanger:
+		it.status = StatusFailed
+	case r.NeedsYou:
+		it.status = StatusNeedsYou
+	case r.Group == state.CrewDone:
+		it.status = StatusSettled
+	case r.Group == state.CrewBusy && line.State == state.BackgroundLabel:
+		it.status = StatusBackground
+	case r.Group == state.CrewBusy:
+		it.status = StatusRunning
+	default:
+		it.status = StatusIdle
 	}
 	return it
 }
@@ -517,9 +595,6 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 				s.NewCaptainEffort = st.Preferences.DefaultEffort
 			}
 		}
-		if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
-			s.NewCaptainPermission = protocol.PermissionFullAccess
-		}
 		s.NewCaptainInitialized = true
 	}
 
@@ -533,8 +608,25 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 
 	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
 
-	s.NewCaptainPermission = protocol.PermissionFullAccess
 	s.fitCaptainModel(st)
+}
+
+// changeNewCaptain changes settings that the New Captain sheet launches with.
+func (s *Shell) changeNewCaptain(st *state.AppState, p protocol.ThreadUpdateParams) {
+	if p.ModelID != nil {
+		s.NewCaptainProviderID, s.NewCaptainModelID = *p.ProviderID, *p.ModelID
+	}
+	if p.Effort != nil {
+		s.NewCaptainEffort = *p.Effort
+	}
+	if p.Speed != nil {
+		s.NewCaptainSpeed = *p.Speed
+	}
+	if p.PermissionMode != nil {
+		s.NewCaptainPermission = *p.PermissionMode
+	}
+	s.fitCaptainModel(st)
+	s.touch()
 }
 
 // fitCaptainModel replaces an effort and a speed that the chosen model doesn't
@@ -564,7 +656,7 @@ func (s *Shell) newCaptainParams(st *state.AppState) protocol.ThreadCreateParams
 		ProviderID: strings.TrimSpace(s.NewCaptainProviderID),
 		ModelID:    strings.TrimSpace(s.NewCaptainModelID),
 		Effort:     s.NewCaptainEffort, Speed: s.NewCaptainSpeed,
-		PermissionMode: protocol.PermissionFullAccess,
+		PermissionMode: s.NewCaptainPermission,
 	}), &s.captainGit)
 }
 
@@ -741,41 +833,42 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						})
 					})
 
-					// 4. Effort, speed and model
-					renderEffortAndSpeed(st, s, func() modelSettings {
-						return modelSettings{s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID, s.NewCaptainEffort, s.NewCaptainSpeed}
-					}, func(p protocol.ThreadUpdateParams) {
-						if p.Effort != nil {
-							s.NewCaptainEffort = *p.Effort
+					// 4. Model and access, each in the chat's sheet
+					ui.Dynamic(func() {
+						_ = s.track()
+						_ = st.Track(state.DomainData)
+						p := s.newCaptainParams(st)
+						model := modelLabel(st, p.HostID, p.ModelID)
+						if p.ModelID == "" && p.ProviderID != "" {
+							model = providerDisplayName(p.ProviderID) + " Default"
 						}
-						if p.Speed != nil {
-							s.NewCaptainSpeed = *p.Speed
+						if thread.ModelHasEffort(st, p.HostID, p.ProviderID, p.ModelID) {
+							model += " · " + thread.EffortLabel(p.Effort)
 						}
-						s.touch()
-					})
-					ui.Column().Key("mobile-cap-model-sec").Style(style.Width(style.Fill)).Children(func() {
-						SectionLabel(theme.SectionLabelSpec{Title: "Model"})
-						ui.Dynamic(func() {
-							_ = s.track()
-							_ = st.Track(state.DomainData)
-							Group(func() {
-								for _, m := range availableModels(st, s.NewCaptainHostID, "") {
-									mod := m
-									selected := mod.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || mod.ProviderID == s.NewCaptainProviderID)
-									row := GroupRow("cap-mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
-										Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
-										Title:    nonEmpty(mod.Name, mod.ID),
-										Subtitle: mobileModelRowSubtitle(st, s.NewCaptainHostID, mod),
-										Checked:  selected,
-									})
-									row.OnClick(func() {
-										mygo.Haptics.Selection()
-										s.NewCaptainProviderID = mod.ProviderID
-										s.NewCaptainModelID = mod.ID
-										s.fitCaptainModel(st)
-										s.touch()
-									})
-								}
+						if p.Speed != protocol.ModelSpeedStandard {
+							speed, _, _ := speedModeVisuals(p.Speed)
+							model += " · " + speed
+						}
+						Group(func() {
+							GroupRow("mobile-cap-model", GroupRowSpec{
+								Leading:  func() { theme.ProviderTile(p.ProviderID, leadingSlot) },
+								Title:    "Model",
+								Subtitle: model,
+								Chevron:  true,
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								s.ModelSheetOpen = true
+								s.modelSheetSig.Set(true)
+							})
+							GroupRow("mobile-cap-access", GroupRowSpec{
+								Leading:  func() { accessTile(p.PermissionMode) },
+								Title:    thread.AccessName,
+								Subtitle: thread.AccessLabel(p.PermissionMode),
+								Chevron:  true,
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								s.AccessSheetOpen = true
+								s.accessSheetSig.Set(true)
 							})
 						})
 					})
@@ -862,7 +955,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		ModelID:        p.ModelID,
 		Effort:         p.Effort,
 		Speed:          p.Speed,
-		PermissionMode: protocol.PermissionFullAccess,
+		PermissionMode: p.PermissionMode,
 		AutoStart:      true,
 	}
 
@@ -903,14 +996,14 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 }
 
 // collectAgentsView sorts the threads of the Agents tab, each into one list:
-// Captains, their crew and other subagents, and what else is running. Crew are
-// in no order.
+// Captains, their crew, and what else is running but no subagent. Crew are in
+// no order.
 func collectAgentsView(st *state.AppState) (runs []state.ThreadGroup, captains, crew []protocol.Thread) {
 	if st == nil {
 		return nil, nil, nil
 	}
 	var activeRuns []protocol.Thread
-	crew = st.AllCrew()
+	crew = st.CaptainsCrew()
 	seen := make(map[string]bool, len(crew))
 	for i := range crew {
 		seen[crew[i].ID] = true
@@ -921,15 +1014,16 @@ func collectAgentsView(st *state.AppState) (runs []state.ThreadGroup, captains, 
 			captains = append(captains, th)
 		}
 	}
-	for _, th := range st.Threads {
+	for i := range st.Threads {
+		th := &st.Threads[i]
 		if seen[th.ID] || th.Archived || th.ArchivedAt != nil {
 			continue
 		}
 		seen[th.ID] = true
 		if th.Kind == protocol.ThreadKindCaptain {
-			captains = append(captains, th)
-		} else if th.AtWork() || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-			activeRuns = append(activeRuns, th)
+			captains = append(captains, *th)
+		} else if st.ActiveRun(th) {
+			activeRuns = append(activeRuns, *th)
 		}
 	}
 	order := st.Preferences.SidebarThreadOrder

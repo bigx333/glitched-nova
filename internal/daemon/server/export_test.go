@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -41,6 +42,61 @@ func (s *Server) RenewBoatsForTest(ctx context.Context, now time.Time) { s.renew
 
 // MeetSandboxesForTest runs one round of connecting to sandboxes that work.
 func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx, time.Now()) }
+
+// FindOldNovadsForTest runs one round of looking for setups that failed.
+func (s *Server) FindOldNovadsForTest(ctx context.Context) { s.findOldNovads(ctx, time.Now()) }
+
+// RestartDeadNovadsForTest runs one round of looking for machines without novad.
+func (s *Server) RestartDeadNovadsForTest(ctx context.Context, clock func() time.Time) {
+	s.restartDeadNovads(ctx, clock)
+}
+
+// AtStepForTest has f run when a message has got its machine "repaired",
+// "prepared" or "connected".
+func (s *Server) AtStepForTest(f func(step string)) { s.atStepForTest = f }
+
+// HoldRepairForTest keeps the hub from starting any dead novad until release.
+func (s *Server) HoldRepairForTest() (release func()) {
+	s.novadRepair <- struct{}{}
+	return func() { <-s.novadRepair }
+}
+
+// PrepareMessageHostForTest gets a machine ready for a message.
+func (s *Server) PrepareMessageHostForTest(ctx context.Context, hostID string) error {
+	_, err := s.prepareMessageHost(ctx, hostID)
+	return err
+}
+
+// DeliverOnceForTest is one attempt to deliver a message that waits.
+func (s *Server) DeliverOnceForTest(ctx context.Context, hostID string, p protocol.MessageSendParams) error {
+	awake, err := s.wakeForWaiting(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	return s.sendWaiting(awake, &store.WaitingMessage{HostID: hostID, Params: p})
+}
+
+// TryLockDeleteForTest takes what a delete of the sandbox holds, if it is free.
+func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool) {
+	return s.sandboxDeleteLocks.TryLock(sandboxID)
+}
+
+// WaitForAccountsForTest is what a run does before its session starts.
+func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
+	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")
+}
+
+// SetHubAccountsWaitForTest changes how long a sandbox's first run waits.
+func SetHubAccountsWaitForTest(d time.Duration) func() {
+	orig := hubAccountsWait
+	hubAccountsWait = d
+	return func() { hubAccountsWait = orig }
+}
+
+// NoteSetupFailedForTest is what the hub does after a setup that failed.
+func (s *Server) NoteSetupFailedForTest(ctx context.Context, hostID string) {
+	s.noteSetupFailed(ctx, hostID)
+}
 
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
@@ -366,3 +422,31 @@ func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
 
 // ArchiveStoppedCrew is what a collection does that has the thread of a stopped start.
 func (s *Server) ArchiveStoppedCrew(threadID string) { s.archiveStoppedCrew(threadID) }
+
+// RawHubSettings is all that the hub answers this sandbox about its settings and
+// models.
+func (s *Server) RawHubSettings(ctx context.Context, models ...string) (string, error) {
+	body, _ := json.Marshal(hubSettingsAsk{models})
+	_, raw, err := s.askHub(ctx, hubCallWait, hubSettingsPath, body)
+	return string(raw), err
+}
+
+// StallHubSettings has this hub never answer sandboxes that connect from now on
+// about its settings.
+func (s *Server) StallHubSettings() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubSettingsPath {
+			<-r.Context().Done()
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
+}
+
+// AgentSettings is what an agent that starts here gets of its hub's settings.
+func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
+	return s.agentSettings(ctx, driverID, model)
+}
+
+// ResumesAfterLimit is resumesAfterLimit.
+func (s *Server) ResumesAfterLimit(ctx context.Context) bool { return s.resumesAfterLimit(ctx) }

@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -126,7 +127,7 @@ func renderThreadDropOverlay(key string, cs *composerState, pFn func() theme.Pal
 					style.Radius(theme.PillRadius),
 					theme.Enter(theme.EnterPop),
 				).Children(func() {
-					theme.Icon("link", 12, ui.Untrack(pFn).AccentInk)
+					theme.Icon("link", 12, theme.Roles.AccentInk)
 					theme.SmallStrong.Apply(ui.Text("Drop to link thread")).
 						Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
 				})
@@ -143,6 +144,20 @@ func LinkedThreadTitle(ref protocol.LinkedThreadRef) string {
 		return "Untitled captain"
 	}
 	return "Untitled thread"
+}
+
+// LaunchTitle is what a new thread with prompt is called while it is set up. The
+// hub names the thread itself.
+func LaunchTitle(prompt string) string {
+	links, body := protocol.SplitMessageLinkedThreads(prompt)
+	title := strings.TrimSpace(body)
+	if r := []rune(title); len(r) > 56 {
+		title = string(r[:56]) + "…"
+	}
+	if title == "" && len(links) > 0 {
+		title = "Linked: " + LinkedThreadTitle(links[0])
+	}
+	return cmp.Or(title, "New thread")
 }
 
 func LinkedThreadIcon(ref protocol.LinkedThreadRef) string {
@@ -168,7 +183,7 @@ func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() the
 			).
 			Tooltip(title).
 			Children(func() {
-				theme.Icon(LinkedThreadIcon(ref), 12, ui.Untrack(pFn).AccentInk)
+				theme.Icon(LinkedThreadIcon(ref), 12, theme.Roles.AccentInk)
 				theme.SmallStrong.Apply(ui.Text(title)).
 					Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.MaxWidth(220))
 				rm := ui.ButtonBase().Key(keyPrefix+"-rmlink-"+ref.ThreadID).
@@ -190,7 +205,7 @@ func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() the
 					})
 				})
 				rm.Children(func() {
-					theme.Icon("xmark", 9, ui.Untrack(pFn).TextMuted)
+					theme.Icon("xmark", 9, theme.Roles.TextMuted)
 				})
 			})
 	})
