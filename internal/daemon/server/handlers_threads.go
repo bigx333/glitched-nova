@@ -288,7 +288,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			}
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
 			if perr != nil {
-				perr = scrubbedRPCError(s.withoutAddress(ctx, hostID, perr), urlSecrets...)
+				perr = scrubbedRPCError(s.asUnreached(hostID, perr), urlSecrets...)
 				if launchID != "" {
 					s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", perr.Error())
 				}

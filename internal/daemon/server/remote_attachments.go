@@ -115,7 +115,7 @@ func (s *Server) fetchAttachments(ctx context.Context, hostID, threadID string, 
 	}
 	cli, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
-		return nil, s.withoutAddress(ctx, hostID, err)
+		return nil, s.asUnreached(hostID, err)
 	}
 	if cli == nil {
 		return nil, hosts.ErrLocalHost

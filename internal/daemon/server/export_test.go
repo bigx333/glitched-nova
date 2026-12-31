@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -230,7 +231,7 @@ func (s *Server) MachineOnline(hostID string) { _ = s.retryWaiting(s.bgCtx, host
 
 // WithoutURLSecrets is for the log, WhyNotReached for the user.
 var (
-	WithoutURLSecrets = withoutURLSecrets
+	WithoutURLSecrets = client.WithoutURLSecrets
 	WhyNotReached     = whyNotReached
 )
 
