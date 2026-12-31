@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -41,9 +40,6 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	if saved != nil {
 		// The answer didn't reach the app. The message may have been sent since.
 		if item == nil {
-			if _, err := e.store.GetThread(ctx, p.ThreadID); errors.Is(err, store.ErrNotFound) {
-				return none, nil // It may be the receipt of a save that came too late.
-			}
 			item = &protocol.QueuedMessage{ID: p.ItemID, ThreadID: p.ThreadID, Text: p.Text}
 		}
 		return protocol.MessageQueueEditResult{Item: item}, nil
@@ -80,7 +76,7 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	}
 	changes := []sqlite.Statement{change}
 	if p.CommandID != "" {
-		changes = append(changes, store.ReceiptStatement(p.CommandID, p.ThreadID, receipt, e.nowFn()))
+		changes = append(changes, store.ReceiptOfChange(p.CommandID, p.ThreadID, receipt, e.nowFn()))
 	}
 	if done, err := e.store.WriteTx(ctx, changes); err != nil || done[0].Changes == 0 {
 		return none, err // Without a change, its thread was deleted just now.

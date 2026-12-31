@@ -2495,3 +2495,20 @@ func TestBulkDeleteLeavesACaptainsSubagent(t *testing.T) {
 		})
 	}
 }
+
+func TestReceiptOfChange(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	for id, want := range map[string]int{"preset": 1, "missing": 0} {
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{
+			{SQL: `INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES ('preset', '1', 0)`},
+			{SQL: `UPDATE settings SET value_json = '2' WHERE key = ?`, Args: []any{id}},
+			ReceiptOfChange("cmd-"+id, "", "test", time.Now()),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.readQuery(ctx, `SELECT 1 FROM command_receipts WHERE command_id = ?`, "cmd-"+id)
+		if err != nil || len(rows.Values) != want {
+			t.Errorf("%s: %d receipts, %v, want %d", id, len(rows.Values), err, want)
+		}
+	}
+}
