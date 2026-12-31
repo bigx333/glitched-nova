@@ -66,7 +66,7 @@ type placeList struct {
 
 // HasRoom reports whether the thread's list ends with the row of RoomKey.
 func HasRoom(st *state.AppState, threadID string) bool {
-	st.TrackThreadMessages(threadID)
+	st.TrackThreadRows(threadID)
 	return st.PromptSentHere(threadID) != ""
 }
 

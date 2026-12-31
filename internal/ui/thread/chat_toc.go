@@ -114,12 +114,11 @@ func tocPanelTab(chosen string, items []ContentsItem, active int) ContentsRole {
 	return ContentsUser
 }
 
-func tocTickName(it ContentsItem) string {
+func tocTickName(it ContentsItem, label string) string {
 	who := "You"
 	if it.Role == ContentsAgent {
 		who = "Agent"
 	}
-	label := it.Label
 	if r := []rune(label); len(r) > 60 {
 		label = string(r[:60]) + "…"
 	}
@@ -131,7 +130,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 	labels := contentsLabels{}
 	itemsMemo := ui.NewMemoFunc(func() []ContentsItem {
 		if st != nil {
-			st.TrackThreadMessages(threadID)
+			st.TrackThreadRows(threadID)
 		}
 		return labels.contents(entriesFn(), st.ActiveMessages[threadID])
 	}, slices.Equal)
@@ -230,7 +229,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 					ui.For(railItemsMemo.Get, func(it ContentsItem) string { return it.MessageID }, func(it ContentsItem) {
 						isActiveFn := func() bool { return activeSel.Is(it.MessageID) }
 						slotHover := ui.NewSignal(false)
-						name := tocTickName(it)
+						name := func() string { return tocTickName(it, it.CurrentLabel(st, threadID)) }
 						slot := ui.ButtonBase().Key("chat-toc-tick-"+threadID+"-"+it.MessageID).
 							Style(s.Width(tocRailWidth), s.Height(tocTickSlot), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 							Label(name).
@@ -409,6 +408,7 @@ func renderTOCPanel(
 
 					ui.For(shownFn, func(it ContentsItem) string { return it.MessageID }, func(it ContentsItem) {
 						onFn := func() bool { return activeRowSel.Is(it.MessageID) }
+						label := func() string { return it.CurrentLabel(st, threadID) }
 						row := ui.ButtonBase().Key("chat-toc-item-"+threadID+"-"+it.MessageID).
 							Style(
 								s.Width(s.Fill),
@@ -423,7 +423,7 @@ func renderTOCPanel(
 									return s.Hover(s.Background(p.Hover))
 								}),
 							).
-							Label(it.Label).
+							Label(label).
 							Role(ui.RoleOption).
 							AccessSelected(onFn)
 						ui.Effect(func() {
@@ -434,7 +434,7 @@ func renderTOCPanel(
 						})
 						row.OnClick(func() { jump(it) })
 						row.Children(func() {
-							theme.Small.Apply(ui.Text(it.Label)).
+							theme.Small.Apply(ui.Text(label)).
 								Style(
 									s.TextColor(func() s.Color {
 										p := pFn()
@@ -456,7 +456,7 @@ func renderTOCPanel(
 
 // hasMore reports whether the hub has earlier messages than the ones here.
 func (ts *chatViewState) hasMore(st *state.AppState, threadID string) bool {
-	st.TrackThreadMessages(threadID)
+	st.TrackThreadRows(threadID)
 	return st.HasEarlierMessages(threadID)
 }
 

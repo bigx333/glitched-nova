@@ -38,6 +38,7 @@ type chatRow struct {
 }
 
 type chatRows struct {
+	all   []timeline.Entry // including closed turns, for Find
 	keys  []string
 	byKey map[string]chatRow
 }
@@ -76,7 +77,8 @@ func buildChatRows(st *state.AppState, opened map[string]bool, folds *chat.Folds
 	th, _ := chatThread(st, threadID)
 	msgs := st.MessagesFor(threadID)
 	var left []protocol.TurnItem // the calls of an open group just before, which show as visuals now
-	for _, e := range folds.Shown(timeline.Rows(st, threadID, th)) {
+	rows.all = timeline.Rows(st, threadID, th)
+	for _, e := range folds.Shown(rows.all) {
 		switch e.Kind {
 		case timeline.KindActivityCluster:
 			if len(left) > 0 || clusterOpen(opened, e.Items) {
@@ -182,7 +184,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	folds := s.folds(threadID)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
+		_ = st.TrackThreadRows(threadID)
 		return buildChatRows(st, s.ExpandedItems, folds, threadID)
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
@@ -192,7 +194,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
 
-	renderChatFind(st, s, threadID, shown.Get)
+	renderChatFind(st, s, threadID, shown.Get, func() []timeline.Entry { return built.Get().all })
 	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
 	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 		Children(func() { renderChatRows(st, s, threadID, rows, keys, shown.Get, shown.Set) })
@@ -351,7 +353,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-						_ = st.TrackThreadMessages(threadID)
+						_ = st.TrackThreadRows(threadID)
 						return s.history(st, threadID).Loading()
 					}, func() {
 						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {

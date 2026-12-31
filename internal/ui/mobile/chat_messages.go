@@ -494,15 +494,15 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 
 // renderMessageItem shows a message, or the part of a reply that entry says.
 func renderMessageItem(st *state.AppState, s *Shell, threadID, key string, entry func() timeline.Entry) {
-	msg, ok := findMessageByKey(st, threadID, key)
-	if !ok {
-		return
-	}
 	msgFn := func() protocol.Message {
-		_ = st.TrackThreadMessages(threadID)
-		m, _ := findMessageByKey(st, threadID, key)
-		return m
+		st.TrackThreadMessages(threadID)
+		msgs := st.MessagesFor(threadID)
+		if i := entry().MessageIdx; i >= 0 && i < len(msgs) && (msgs[i].ID == key || msgs[i].ID == "") {
+			return msgs[i]
+		}
+		return protocol.Message{} // the row is going away
 	}
+	msg := ui.Untrack(msgFn)
 	ui.DynamicOn(func() timeline.Kind {
 		if kind := timeline.MessageKind(msgFn()); kind != timeline.KindAgentMessage {
 			return kind

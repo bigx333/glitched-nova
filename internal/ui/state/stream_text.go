@@ -2,6 +2,7 @@ package state
 
 import (
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -48,6 +49,68 @@ func partOf(msg *protocol.Message, part textPart) *string {
 		return &msg.Reasoning
 	}
 	return &msg.Text
+}
+
+// continuesPart reports whether the next piece can only extend an open row.
+// Calls and thoughts split the reply at byte offsets. The first non-blank
+// text beyond a split needs a row, even if the message already had text.
+func (s *AppState) continuesPart(threadID string, m *protocol.Message, part textPart) bool {
+	if m.Role != protocol.RoleAssistant || s.heldText[m.ID] != nil {
+		return false
+	}
+	if m.Status != "streaming" {
+		// A block of text ends as complete even if the agent thinks on.
+		th, ok := s.KnownThread(threadID)
+		if part != replyReasoning || m.Status != "complete" || !ok || m.RunID == "" || th.ActiveRunID != m.RunID {
+			return false
+		}
+	}
+	for _, p := range m.Parts {
+		if p.Type == protocol.PartCompact || p.Type == "error" {
+			return false // the row itself holds the summary or error
+		}
+	}
+	s.sigMu.Lock()
+	sig := s.threadMsgSigs[threadID]
+	s.sigMu.Unlock()
+	if sig == nil {
+		return false // no list is watching
+	}
+	if rev := sig.rows.Peek(); sig.split.rev != rev || sig.split.id != m.ID {
+		sig.split = replySplit{rev, m.ID, lastSplit(m, s.ActiveTurnItems[threadID])}
+	}
+	split := sig.split.place
+	if part == replyReasoning {
+		return len(m.Text) == split.Text && len(m.Reasoning) > split.Thought && strings.TrimSpace(m.Reasoning[split.Thought:]) != ""
+	}
+	return len(m.Text) > split.Text && strings.TrimSpace(m.Text[split.Text:]) != ""
+}
+
+// Keep the split for this reply until the rows change. Finding it can
+// otherwise walk the thread's whole tool history for every piece.
+type replySplit struct {
+	rev   uint64
+	id    string
+	place protocol.Place
+}
+
+func lastSplit(m *protocol.Message, items []protocol.TurnItem) protocol.Place {
+	var split protocol.Place
+	for _, t := range m.Thoughts {
+		split.Text = max(split.Text, t.Text)
+		split.Thought = max(split.Thought, t.At)
+	}
+	for i := range items {
+		it := &items[i]
+		// A call of an earlier reply in this run doesn't split the next
+		// one after a steer. Unplaced calls can attach by run (timeline.Build).
+		byRun := m.RunID != "" && it.RunID == m.RunID && (it.MessageID == "" || it.CreatedAt.IsZero())
+		if it.Place != nil && (it.MessageID == m.ID || byRun) {
+			split.Text = max(split.Text, it.Place.Text)
+			split.Thought = max(split.Thought, it.Place.Thought)
+		}
+	}
+	return split
 }
 
 // addTextPiece adds a piece to msg. Older hubs don't say where it belongs.

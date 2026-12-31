@@ -43,7 +43,7 @@ func newChatContents() *chatContents {
 // is the number of that row.
 func contentsItems(st *state.AppState, v *chatView) []thread.ContentsItem {
 	_ = st.Track(state.DomainThreads, state.DomainData)
-	_ = st.TrackThreadMessages(v.threadID)
+	_ = st.TrackThreadRows(v.threadID)
 	th, _ := chatThread(st, v.threadID)
 	items := thread.ChatContents(timeline.Build(st, v.threadID, th), st.MessagesFor(v.threadID))
 	shown := items[:0]
@@ -87,7 +87,7 @@ func (s *Shell) openContents(st *state.AppState, v *chatView) {
 }
 
 type contentsLine struct {
-	id, label         string
+	item              thread.ContentsItem
 	first, last, here bool
 }
 
@@ -127,7 +127,7 @@ func renderContents(st *state.AppState, c *chatContents, v *chatView) {
 			of := thread.ContentsByRole(items.Get(), role)
 			out := make([]contentsLine, len(of))
 			for i, it := range of {
-				out[i] = contentsLine{it.MessageID, it.Label, i == 0, i == len(of)-1, it.MessageID == here}
+				out[i] = contentsLine{it, i == 0, i == len(of)-1, it.MessageID == here}
 			}
 			return out
 		}, slices.Equal)
@@ -136,18 +136,20 @@ func renderContents(st *state.AppState, c *chatContents, v *chatView) {
 				Label(Body, "None of the loaded messages are yours.", style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }))
 			})
 		})
-		list := ui.List(lines.Get, func(l contentsLine) string { return l.id }, func(l contentsLine, _ ui.ListRow) {
+		list := ui.List(lines.Get, func(l contentsLine) string { return l.item.MessageID }, func(l contentsLine, _ ui.ListRow) {
 			cardRow(ui.Column(), l.first, l.last).Children(func() {
 				if !l.first {
 					theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
 				}
-				GroupRow("mobile-contents-"+l.id, GroupRowSpec{Title: l.label, Wrap: true, Checked: l.here}).OnClick(func() {
-					mygo.Haptics.Selection()
-					c.open.Set(false)
-					if v.gone {
-						return
-					}
-					st.JumpToMessage(v.threadID, l.id)
+				ui.DynamicOn(func() string { return l.item.CurrentLabel(st, v.threadID) }, func(label string) {
+					GroupRow("mobile-contents-"+l.item.MessageID, GroupRowSpec{Title: label, Wrap: true, Checked: l.here}).OnClick(func() {
+						mygo.Haptics.Selection()
+						c.open.Set(false)
+						if v.gone {
+							return
+						}
+						st.JumpToMessage(v.threadID, l.item.MessageID)
+					})
 				})
 			})
 		})
@@ -163,7 +165,7 @@ func renderContents(st *state.AppState, c *chatContents, v *chatView) {
 func renderContentsEarlier(st *state.AppState, v *chatView) {
 	ui.Show(func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(v.threadID)
+		_ = st.TrackThreadRows(v.threadID)
 		return st.HasEarlierMessages(v.threadID)
 	}, func() {
 		ui.Dynamic(func() {

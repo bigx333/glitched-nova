@@ -86,7 +86,7 @@ func foundRow(p chat.FindPart) string {
 
 // renderChatFind is the search in the chat on screen, and its bar over the chat
 // while it is open.
-func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *chat.JumpList) {
+func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *chat.JumpList, entries func() []timeline.Entry) {
 	f := chat.NewFind(st, threadID)
 	s.find = f
 	ui.OnCleanup(func() {
@@ -94,12 +94,7 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 			s.find = nil
 		}
 	})
-	f.Entries = func() []timeline.Entry {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
-		th, _ := chatThread(st, threadID)
-		return timeline.Rows(st, threadID, th)
-	}
+	f.Entries = entries
 	expand := func(p chat.FindPart) func() {
 		undo, turn := s.expandFound(p), p.Entry.Turn
 		folds := s.folds(threadID)

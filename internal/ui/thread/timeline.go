@@ -313,7 +313,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		return m
 	})
 	allMemo := ui.NewMemoFunc(func() []timelineEntry {
-		st.TrackThreadMessages(threadID)
+		st.TrackThreadRows(threadID)
 		_ = threadMetaMemo.Get()
 		th, _ := st.KnownThread(threadID)
 		entries := timeline.Rows(st, threadID, th)
@@ -337,13 +337,13 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}, nil)
 	partOf := func(key string) func() timeline.Part {
 		var last timeline.Part // stays if the row goes
-		return func() timeline.Part {
+		return ui.NewMemo(func() timeline.Part {
 			entries := entriesFn()
 			if i := slices.IndexFunc(entries, func(e timelineEntry) bool { return e.Key == key }); i >= 0 {
 				last = entries[i].Part
 			}
 			return last
-		}
+		}).Get
 	}
 	place := &chat.Place{
 		Thread: threadID,

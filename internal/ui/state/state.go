@@ -243,7 +243,7 @@ type AppState struct {
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
 	domainSigs    [domainCount]*ui.Signal[uint64]
-	threadMsgSigs map[string]*ui.Signal[uint64]
+	threadMsgSigs map[string]*threadSignals
 	focusSig      *ui.Signal[uint64] // of WindowFocused
 	windWakeSig   *ui.Signal[uint64]
 
@@ -3932,10 +3932,10 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		}
 		s.applyDelta(d)
 		switch d.Kind {
-		case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta, protocol.DeltaToolActivity, protocol.DeltaCommandOutput, protocol.DeltaReplyAction:
+		case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta, protocol.DeltaPromptSuggestion:
+			// applyDelta already notified the thread, including rows when needed.
+		case protocol.DeltaToolActivity, protocol.DeltaCommandOutput, protocol.DeltaReplyAction:
 			s.TouchThreadMessages(d.ThreadID)
-		case protocol.DeltaPromptSuggestion:
-			// SetPromptSuggestion already touches the target thread's messages.
 		case protocol.DeltaRunStart, protocol.DeltaRunEnd, protocol.DeltaTurnStart, protocol.DeltaTurnEnd:
 			s.TouchThreadMessages(d.ThreadID)
 			s.Touch(DomainThreads)
@@ -4112,9 +4112,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		// A late copy of text it has doesn't change how a turn ended.
 		late := s.turnEndedMessages[tid][msg.ID] && msg.Status != "streaming" &&
 			d.Text.Offset != nil && *d.Text.Offset+len(d.Text.Delta) <= len(msg.Text)
-		had := len(msg.Text)
+		before := msg.Text
+		continued := !d.Text.Done && s.continuesPart(tid, msg, replyText)
 		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
-		if len(msg.Text) > had {
+		if len(msg.Text) > len(before) {
 			if s.textPieces == nil {
 				s.textPieces = make(map[string]uint64)
 			}
@@ -4126,17 +4127,25 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			msg.Status = "streaming"
 		}
 		writtenUntil(msg, d)
+		// A link can move a reply action from its own row into the text.
+		if continued && len(s.ActiveReplyActions[tid]) > 0 {
+			continued = slices.Equal(protocol.ExtractReplyActionLinkIDs(before), protocol.ExtractReplyActionLinkIDs(msg.Text))
+		}
+		s.touchThreadMessages(tid, !continued)
 
 	case protocol.DeltaReasoningDelta:
 		if d.Reasoning == nil {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
+		continued := s.continuesPart(tid, msg, replyReasoning)
 		if t := d.Reasoning.Thought; t != nil && (len(msg.Thoughts) == 0 || msg.Thoughts[len(msg.Thoughts)-1].At < t.At) {
 			msg.Thoughts = append(slices.Clip(msg.Thoughts), *t)
+			continued = false
 		}
 		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
 		writtenUntil(msg, d)
+		s.touchThreadMessages(tid, !continued)
 
 	case protocol.DeltaToolActivity:
 		if d.ToolActivity == nil {
@@ -4475,7 +4484,8 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 		}
 		messageID = unsavedMessageID("reply", s.nextID("msg"))
 	}
-	for i := range msgs {
+	// The live reply is usually last, or just before a steered message.
+	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].ID == messageID {
 			return &msgs[i]
 		}
