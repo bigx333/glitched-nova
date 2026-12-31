@@ -21,20 +21,20 @@ func orderedTurn(status string) messageKind {
 	return messageKind{name: "turn", add: func(st *state.AppState, at time.Time) {
 		m := protocol.Message{ID: "m-turn", RunID: "r", Role: agent, Status: status, ModelID: "claude-sonnet-4-5",
 			Text:      "I look at the cart first.\n\nThe sum is wrong. I fix it.\n\nFixed: the discount counted twice.",
-			Reasoning: "The user sees a wrong sum.\nIt could be the discount.\nOr the shipping.\nOr a coupon.\nOr the tax, as in March.\n\nThe discount is applied twice.",
-			Thoughts:  []protocol.Thought{{}, {At: 107, Text: 25}}}
+			Reasoning: "The user sees a wrong sum.\nIt could be the discount.\nOr the shipping.\nOr a coupon.\nOr a typo.\nOr the tax, as in March.\n\nThe discount is applied twice.",
+			Thoughts:  []protocol.Thought{{}, {At: 118, Text: 25}}}
 		addMessage(protocol.Message{ID: "m-ask", Role: user, Text: "Why is the sum wrong?"})(st, at)
 		addMessage(m)(st, at)
 		add := func(id, parent string, kind protocol.TurnItemKind, tool, input, output string, place *protocol.Place) {
 			st.ActiveTurnItems[kindsThread] = append(st.ActiveTurnItems[kindsThread], protocol.TurnItem{ID: id, ParentID: parent, ThreadID: kindsThread, RunID: "r", MessageID: "m-turn-turn",
 				Kind: kind, Phase: protocol.TurnPhaseDone, ToolName: tool, Title: tool, InputSummary: input, OutputPreview: output, Place: place, CreatedAt: at, UpdatedAt: at})
 		}
-		add("read", "", protocol.TurnItemFileRead, "Read", "src/cart.js", "sum()", &protocol.Place{Text: 25, Thought: 107})
-		add("task", "", protocol.TurnItemSubagent, "Agent", "Check the tests", "Two tests cover the discount.", &protocol.Place{Text: 25, Thought: 107})
+		add("read", "", protocol.TurnItemFileRead, "Read", "src/cart.js", "sum()", &protocol.Place{Text: 25, Thought: 118})
+		add("task", "", protocol.TurnItemSubagent, "Agent", "Check the tests", "Two tests cover the discount.", &protocol.Place{Text: 25, Thought: 118})
 		add("said", "task", protocol.TurnItemSubagentText, "", "", "I look for **tests** of the cart.", nil)
 		add("thought", "task", protocol.TurnItemSubagentThought, "", "", "They may be in spec.\nOr beside it.\nA third line.", nil)
 		add("ran", "task", protocol.TurnItemCommand, "Bash", "ls spec", "cart.spec.js", nil)
-		add("fix", "", protocol.TurnItemCommand, "Bash", "npm test", "ok", &protocol.Place{Text: 54, Thought: 139})
+		add("fix", "", protocol.TurnItemCommand, "Bash", "npm test", "ok", &protocol.Place{Text: 54, Thought: 150})
 		if status == "streaming" {
 			withThread(func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" })(st, at)
 		}
