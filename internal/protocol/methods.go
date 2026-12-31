@@ -68,6 +68,7 @@ const (
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
 	MethodThreadRollback        = "thread.rollback"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
+	MethodThreadReadToolInput   = "thread.readToolInput"
 	MethodThreadContextPreview   = "thread.contextPreview"
 	MethodThreadMoveHost         = "thread.moveHost"
 	MethodThreadNotify           = "thread.notify"
@@ -899,6 +900,17 @@ type ThreadReadToolOutputResult struct {
 	Content    string `json:"content"`
 	NextOffset int64  `json:"nextOffset"`
 	EOF        bool   `json:"eof"`
+}
+
+type ThreadReadToolInputParams struct {
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+}
+
+// ThreadReadToolInputResult has the arguments of a tool call as a JSON object,
+// with long texts in it cut, or "" if none are kept.
+type ThreadReadToolInputResult struct {
+	Input string `json:"input"`
 }
 
 type ThreadContextPreviewResult struct {

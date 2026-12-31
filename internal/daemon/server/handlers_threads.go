@@ -2350,6 +2350,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return protocol.ThreadReadToolOutputResult{EOF: true}, nil
 
+	case protocol.MethodThreadReadToolInput:
+		p, err := decodeParams[protocol.ThreadReadToolInputParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadReadToolInput, p)
+		}
+		input, err := s.store.ToolInput(ctx, p.ThreadID, p.ItemID)
+		return protocol.ThreadReadToolInputResult{Input: input}, err
+
 	case protocol.MethodThreadContextPreview:
 		p, err := decodeParams[protocol.IDParams](req.Params)
 		if err != nil {

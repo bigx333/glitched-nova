@@ -73,6 +73,14 @@ func queueDraftApp(t *testing.T) (*draftApp, *queueHub) {
 	return a, hub
 }
 
+// edits checks the message box while it edits a queued message.
+func (a *draftApp) edits(text string) {
+	a.t.Helper()
+	if info, ok := a.AccessNamed("Message"); !ok || info.Value != text {
+		a.t.Fatalf("the message box holds %q (found %v), want %q", info.Value, ok, text)
+	}
+}
+
 func (a *draftApp) click(label string) {
 	a.t.Helper()
 	if err := a.Click(label); err != nil {
@@ -92,17 +100,19 @@ func TestEditAQueuedMessageInTheComposer(t *testing.T) {
 			a, hub := queueDraftApp(t)
 			a.write("my own")
 			a.click("Edit")
-			a.holds("one")
+			a.edits("one")
 			if !a.HasText("Editing a queued message. Its file stays with it.") || !a.HasText("Editing below") {
 				t.Errorf("texts %q", a.Texts())
 			}
 			a.Type("!") // It has the focus.
-			a.holds("one!")
+			a.edits("one!")
 			a.open("th-2") // The edit stays with its thread.
 			a.holds("")
 			a.open("th-1")
-			a.holds("one!")
-			a.write("")
+			a.edits("one!")
+			if err := a.Click("Message"); err != nil {
+				t.Fatal(err)
+			}
 			end(a)
 			a.Frame()
 			a.Frame()
@@ -142,5 +152,5 @@ func TestQueuedMessageThatIsEditedElsewhere(t *testing.T) {
 		t.Errorf("texts %q", a.Texts())
 	}
 	a.click("Edit")
-	a.holds("one")
+	a.edits("one")
 }

@@ -234,11 +234,14 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		}, func(t *testing.T, tt *ui.Tester) error {
 			tt.Frame()
 			if _, ok := tt.AccessByRole(ui.RoleButton, "Open shots/made.png"); !ok { // the tools are folded
-				i := slices.IndexFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "tool action") })
+				i := slices.IndexFunc(tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "Edited a file") })
 				if i < 0 {
 					return fmt.Errorf("no tools")
 				}
 				if err := tt.Click(tt.Texts()[i]); err != nil {
+					return err
+				}
+				if err := tt.Click("Edited shots/made.png"); err != nil {
 					return err
 				}
 			}

@@ -270,6 +270,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodThreadRegenerateTitle,
 		protocol.MethodThreadRollback,
 		protocol.MethodThreadReadToolOutput,
+		protocol.MethodThreadReadToolInput,
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodThreadNotify,

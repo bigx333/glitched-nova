@@ -590,7 +590,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "bash",
 			Title:         "go test ./internal/ui/thread",
-			OutputPreview: "ok glitched-nova/internal/ui/thread",
+			OutputPreview: "=== RUN TestOne...",
 			ExitCode:      &exitZero,
 			DurationMs:    420,
 			JournalLength: 1024,
@@ -627,7 +627,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 		t.Fatalf("expected UserMessage with 1/2 version switcher; texts=%q", tt.Texts())
 	}
 	// ActivityCluster defaults to collapsed even while a tool is running (no expanded flash).
-	if !tt.HasText("2 tool actions · 1 running · 420ms") {
+	if !tt.HasText("Ran a command, edited a file · 1 running") {
 		t.Fatalf("expected collapsed running ActivityCluster summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("go test ./internal/ui/thread") {
@@ -652,13 +652,13 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	}
 
 	// 3. Explicitly expand the ActivityCluster, then expand tool output tail and click "Load full output".
-	if err := tt.Click("2 tool actions · 1 running · 420ms"); err != nil {
+	if err := tt.Click("Ran a command, edited a file · 1 running"); err != nil {
 		t.Fatalf("click ActivityCluster header failed: %v", err)
 	}
 	if !tt.HasText("go test ./internal/ui/thread") {
 		t.Fatalf("expected ToolRow visible after explicitly expanding ActivityCluster; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Output go test ./internal/ui/thread"); err != nil {
+	if err := tt.Click("go test ./internal/ui/thread"); err != nil {
 		t.Fatalf("click Output toggle failed: %v", err)
 	}
 	if !tt.HasText("ok glitched-nova/internal/ui/thread (tail)") {
@@ -4165,7 +4165,7 @@ func TestNotificationTurnItemCardAndOpenCrewThread(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Notification card is rendered standalone (NOT hidden inside collapsed 1-item tool cluster).
-	if !tt.HasText("1 tool action") {
+	if !tt.HasText("Ran a command") {
 		t.Fatalf("expected only 1 normal tool action in ActivityCluster; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Agent completed: Auth Worker") || !tt.HasText("Completed") || !tt.HasText("Short preview: OAuth tokens rotated.") {
@@ -4339,7 +4339,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			t.Fatalf("expected %q in inline HTML Visual Card; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("1 tool action") {
+	if tt.HasText("Used a tool") {
 		t.Fatalf("expected html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
 	}
 
@@ -4633,7 +4633,7 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 
 	// Tool 1 arrives forming -> running -> done: must never flash expanded.
 	applyTool("ti-live-1", protocol.TurnPhaseForming, "ls -la", 0)
-	if !tt.HasText("1 tool action · 1 running") {
+	if !tt.HasText("Ran a command · 1 running") {
 		t.Fatalf("expected 1 running tool summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("ls -la") {
@@ -4646,13 +4646,13 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	applyTool("ti-live-1", protocol.TurnPhaseDone, "ls -la", 120)
-	if !tt.HasText("1 tool action · 120ms") || tt.HasText("ls -la") {
+	if !tt.HasText("Ran a command") || tt.HasText("ls -la") {
 		t.Fatalf("expected cluster collapsed after tool 1 completed; texts=%q", tt.Texts())
 	}
 
 	// Tool 2 arrives running (orphan) -> assistant message arrives (attaches cluster to message) -> tool 2 completes.
 	applyTool("ti-live-2", protocol.TurnPhaseRunning, "go vet ./...", 0)
-	if !tt.HasText("2 tool actions · 1 running · 120ms") {
+	if !tt.HasText("Ran 2 commands · 1 running") {
 		t.Fatalf("expected 2-tool running summary; texts=%q", tt.Texts())
 	}
 	if tt.HasText("ls -la") || tt.HasText("go vet ./...") {
@@ -4678,12 +4678,12 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	applyTool("ti-live-2", protocol.TurnPhaseDone, "go vet ./...", 280)
-	if !tt.HasText("2 tool actions · 400ms") || tt.HasText("go vet ./...") {
+	if !tt.HasText("Ran 2 commands") || tt.HasText("go vet ./...") {
 		t.Fatalf("expected cluster still collapsed after tool 2 completed; texts=%q", tt.Texts())
 	}
 
 	// Explicit user click expands the cluster and preserves expanded state across subsequent running tools & message list reload.
-	if err := tt.Click("2 tool actions · 400ms"); err != nil {
+	if err := tt.Click("Ran 2 commands"); err != nil {
 		t.Fatalf("click ActivityCluster to expand: %v", err)
 	}
 	tt.Frame()
@@ -4711,7 +4711,7 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 	}
 
 	// Explicit second click collapses it back, and a new running tool keeps it collapsed.
-	if err := tt.Click("3 tool actions · 900ms"); err != nil {
+	if err := tt.Click("Ran 3 commands"); err != nil {
 		t.Fatalf("click ActivityCluster to collapse: %v", err)
 	}
 	tt.Frame()
@@ -5448,6 +5448,8 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		mb := &mockBackend{}
 		st := state.NewAppState(mb)
 		st.Sound.SetMuted(true)
+		st.ActiveHub = state.HubProfileView{ID: "hub-1"} // Drafts belong to a hub.
+		st.LoadDrafts(nil, nil)
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
@@ -5598,7 +5600,6 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 
 	t.Run("an_edit_of_a_queued_message_only_saves", func(t *testing.T) {
 		_, st, tt, tid := newSetup(true)
-		st.ActiveHub = state.HubProfileView{ID: "hub-1"} // Drafts belong to a hub.
 		qm := protocol.QueuedMessage{ID: "q1", ThreadID: tid, Text: "Later", Mode: "queue"}
 		st.QueuedMessages[tid] = []protocol.QueuedMessage{qm}
 		st.Backend = &queueHub{queue: []protocol.QueuedMessage{qm}}

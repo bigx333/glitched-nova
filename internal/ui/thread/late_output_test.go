@@ -51,11 +51,11 @@ func testPartialOutput(t *testing.T, live, preview, want string) {
 	}, 920, 900)
 	t.Cleanup(tt.Close)
 	if !tt.HasText("make all") {
-		if err := tt.Click("1 tool action · 1 running"); err != nil {
+		if err := tt.Click("Ran a command · 1 running"); err != nil {
 			t.Fatalf("open the tool actions: %v; texts=%q", err, tt.Texts())
 		}
 	}
-	if err := tt.Click("Output make all"); err != nil {
+	if err := tt.Click("make all"); err != nil {
 		t.Fatalf("open the output: %v; texts=%q", err, tt.Texts())
 	}
 	if !tt.HasText(live) {

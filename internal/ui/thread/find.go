@@ -9,6 +9,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
@@ -53,10 +54,13 @@ func (ts *chatViewState) findOpens(p chat.FindPart) []*ui.Signal[bool] {
 		}
 	case entryActivityCluster:
 		group := ts.clusterOpen(p.Entry.Key)
-		if p.In == chat.FindOutput || p.In == chat.FindError {
-			return []*ui.Signal[bool]{group, ts.toolOutOpen(p.Of)}
+		switch p.In {
+		case chat.FindTitle:
+			return []*ui.Signal[bool]{group}
+		case chat.FindOutput:
+			return []*ui.Signal[bool]{group, ts.toolOutOpen(p.Of), ts.toolOutOpen(p.Of + "/all")}
 		}
-		return []*ui.Signal[bool]{group}
+		return []*ui.Signal[bool]{group, ts.toolOutOpen(p.Of)}
 	}
 	return nil
 }
@@ -81,26 +85,33 @@ func chatPaneActive(st *state.AppState, threadID string) bool {
 // open. done is called as the user closes it.
 func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []timeline.Entry, list func() *chat.JumpList, done func()) {
 	f := ts.Find
-	f.Entries, f.List = entries, list
+	f.Entries, f.List, f.Names = entries, list, panes.ToolNames(st, f.Thread)
 	f.Message = func(text string) string {
 		_, body := protocol.SplitMessageLinkedThreads(text)
 		return body
 	}
 	f.Row = func(p chat.FindPart) string { return p.Entry.Key }
 	f.Expand = func(p chat.FindPart) func() {
-		var opened []*ui.Signal[bool]
-		for _, open := range ts.findOpens(p) {
-			if !open.Peek() {
-				open.Set(true)
-				opened = append(opened, open)
+		var changed []*ui.Signal[bool]
+		var were []bool
+		set := func(sig *ui.Signal[bool], to bool) {
+			if sig.Peek() != to {
+				sig.Set(to)
+				changed, were = append(changed, sig), append(were, !to)
 			}
 		}
-		if opened == nil {
+		for _, open := range ts.findOpens(p) {
+			set(open, true)
+		}
+		if p.Entry.Kind == entryActivityCluster && p.In != chat.FindTitle {
+			set(ts.toolOutOpen(p.Of+"/raw"), false) // The search is of the readable call.
+		}
+		if changed == nil {
 			return nil
 		}
 		return func() {
-			for _, open := range opened {
-				open.Set(false)
+			for i, sig := range changed {
+				sig.Set(were[i])
 			}
 		}
 	}

@@ -1448,8 +1448,14 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE runs ADD COLUMN limit_choice TEXT NOT NULL DEFAULT ''`,
 			`CREATE INDEX idx_runs_limit ON runs(limit_resets_at) WHERE limit_login <> ''`,
 		},
-	},	{
-		// 44 and 45 are of other changes.
+	},
+	{
+		Version:    44,
+		Name:       "tool_input",
+		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},
+	},
+	{
+		// 45 is of another change.
 		Version: 46,
 		Name:    "queued_message_edit",
 		Statements: []string{
@@ -1457,7 +1463,6 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE queued_messages ADD COLUMN edit_due INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
-
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -15,6 +15,7 @@ type ItemKey struct{ ThreadID, ItemID string }
 type CommandOutput struct {
 	Text string
 	Full bool // All of it was loaded.
+	Cut  bool // Some of it is missing.
 }
 
 // maxCommandOutputs is how many commands' output is kept. For older ones the
@@ -46,12 +47,19 @@ func appendLiveCommandOutput(cur, chunk string, replace bool) string {
 }
 
 // addCommandOutput takes what a running command printed. Once all of its output
-// is here, that is nothing new.
-func (s *AppState) addCommandOutput(key ItemKey, chunk string, replace bool) {
+// is here, that is nothing new. A piece that starts after the end of what is here
+// shows that some is missing: the app joined late, or was away for a while.
+func (s *AppState) addCommandOutput(key ItemKey, chunk string, offset int64, replace bool) {
 	cur := s.CommandOutputs[key]
-	if !cur.Full {
-		s.keepCommandOutput(key, CommandOutput{Text: appendLiveCommandOutput(cur.Text, chunk, replace)})
+	if cur.Full {
+		return
 	}
+	if replace {
+		cur = CommandOutput{}
+	}
+	text := appendLiveCommandOutput(cur.Text, chunk, replace)
+	cut := cur.Cut || offset > int64(len(cur.Text)) || len(text) < len(cur.Text)+len(chunk)
+	s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cut})
 }
 
 // SetFullOutput keeps all that a tool call which has ended has printed.
@@ -99,4 +107,25 @@ func (s *AppState) threadInUse(threadID string) bool {
 		return true
 	}
 	return slices.ContainsFunc(s.Tabs, func(t Tab) bool { return t.Route.Kind == RouteThread && t.Route.ID == threadID })
+}
+
+// ToolInput is what the hub has of the arguments of an opened tool call.
+type ToolInput struct {
+	JSON  string // "" while it loads, and if the hub has none
+	Ended bool   // It was asked for after the call ended, so it is the last.
+}
+
+// maxToolInputs is how many calls' arguments are kept. They load again when a
+// call is opened.
+const maxToolInputs = 200
+
+// SetToolInput keeps the arguments of a tool call.
+func (s *AppState) SetToolInput(key ItemKey, in ToolInput) {
+	if _, ok := s.ToolInputs[key]; s.ToolInputs == nil || !ok && len(s.ToolInputs) >= maxToolInputs {
+		s.ToolInputs = make(map[ItemKey]ToolInput)
+	}
+	s.ToolInputs[key] = in
+	if in.JSON != "" {
+		s.Touch(DomainData)
+	}
 }
