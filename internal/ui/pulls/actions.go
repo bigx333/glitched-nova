@@ -342,6 +342,7 @@ func ownThread(st *state.AppState, pr *protocol.PullRequest) (id string, ok bool
 // failed. It is called in a DomainData binding, and has the Autopilot of its
 // thread read if it isn't known yet.
 func CanFixChecks(st *state.AppState, pr *protocol.PullRequest) bool {
+	_ = st.Track(state.DomainThreads) // which the thread can come and go with
 	if id, ok := ownThread(st, pr); ok && FailedChecks(pr) != "" && prcontrols.Has(id, *pr) {
 		prcontrols.Of(st, id, *pr)
 	}
