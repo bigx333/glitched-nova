@@ -75,22 +75,33 @@ func TestPlanCannotUseNextTurnRaise(t *testing.T) {
 
 func TestProviderModeEscapeStopsSteering(t *testing.T) {
 	ctx := t.Context()
-	e, st, _ := newMockEngine(t, planTurn())
+	st := openTestStore(t)
 	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := openPlan(t, e, st, th.ID)
-	th.ActiveRunID = req.RunID
-	as := e.session(th.ID)
+	// Drive events by hand so the pump cannot remove the stopping process
+	// before we check what the app sees while it exits.
+	th.ActiveRunID = "run"
+	ctrl := provider.NewTurnControl(ctx)
+	as := &activeSession{
+		threadID: th.ID, activeRunID: th.ActiveRunID, providerID: th.ProviderID,
+		session: &provider.MockSession{}, ctrl: ctrl, access: provider.NewSessionAccess(th.PermissionMode, ctrl),
+	}
+	e := &Engine{
+		store: st, hub: NewEventPubSub(0), nowFn: time.Now, registry: provider.NewRegistry(provider.NewMockAdapter()),
+		sessions: map[string]*activeSession{th.ID: as},
+	}
+	defer e.hub.Close()
+	e.turnModes.Store(th.ActiveRunID, as.access)
 	as.access.Report(protocol.PermissionPlan)
 	// The process confirms Plan then reports Auto-edit before the engine
 	// receives either event. The stale Plan event must not hide a breach.
-	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != begun {
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != begun || !e.canSteer(th.ID, nil) {
 		t.Fatalf("confirmed change: %q, %q", begun, live)
 	}
 	as.access.Report(protocol.PermissionAutoEdit)
-	if _, live := e.LivePermissionModes(th); live != protocol.PermissionAutoEdit || e.canSteer(th.ID, nil) {
+	if _, live := e.LivePermissionModes(th); live != protocol.PermissionAutoEdit || e.canSteer(th.ID, nil) || !ctrl.StopRequested() {
 		t.Fatalf("before event delivery: %q", live)
 	}
 	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionPlan})
