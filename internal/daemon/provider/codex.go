@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2374,7 +2375,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			},
 		})
 
-	case "item/commandExecution/outputDelta":
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
 		var p struct {
 			ItemID string `json:"itemId"`
 			Delta  string `json:"delta"`
@@ -2401,29 +2402,6 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 				Stream:     stream,
 				Chunk:      p.Delta,
 				Offset:     offset,
-			},
-		})
-
-	case "item/fileChange/outputDelta":
-		var p struct {
-			ItemID string `json:"itemId"`
-			Delta  string `json:"delta"`
-		}
-		_ = json.Unmarshal(params, &p)
-		if p.Delta == "" {
-			return
-		}
-		s.emit(AgentEvent{
-			Kind: EventToolCallUpdate,
-			Raw:  append(json.RawMessage(nil), rawLine...),
-			ToolCallUpdate: &ToolCallUpdateEvent{
-				ItemID:        p.ItemID,
-				ToolCallID:    p.ItemID,
-				Kind:          protocol.TurnItemFileEdit,
-				Phase:         protocol.TurnPhaseRunning,
-				ToolName:      "fileChange",
-				Title:         "File changes",
-				OutputPreview: strings.TrimSpace(p.Delta),
 			},
 		})
 
@@ -2504,22 +2482,22 @@ func (w *codexWord) UnmarshalJSON(raw []byte) error {
 }
 
 type codexItemPayload struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	Status           string `json:"status"`
-	Text             string `json:"text"`
-	Command          any    `json:"command"`
-	AggregatedOutput string `json:"aggregatedOutput"`
-	ExitCode         *int   `json:"exitCode"`
-	DurationMs       int64  `json:"durationMs"`
-	Server           string `json:"server"`
-	Tool             string `json:"tool"`
-	Query            string `json:"query"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	Status           string          `json:"status"`
+	Text             string          `json:"text"`
+	Command          any             `json:"command"`
+	AggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode         *int            `json:"exitCode"`
+	DurationMs       int64           `json:"durationMs"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Query            string          `json:"query"`
 	Arguments        json.RawMessage `json:"arguments"`
 	Result           json.RawMessage `json:"result"`
-	Error            codexWord `json:"error"`
+	Error            codexWord       `json:"error"`
 	Changes          []struct {
-		Path string `json:"path"`
+		Path string    `json:"path"`
 		Kind codexWord `json:"kind"`
 	} `json:"changes"`
 }
@@ -3009,12 +2987,18 @@ func (it codexItemPayload) output() string {
 			texts = append(texts, c.Text)
 		}
 	}
-	// A text that is JSON says the same as the structured answer.
-	text, structured := strings.Join(texts, "\n"), string(result.Structured)
-	if structured == "" || structured == "null" || json.Valid([]byte(text)) {
+	text := strings.Join(texts, "\n")
+	var structured, same any
+	if json.Unmarshal(result.Structured, &structured) != nil || structured == nil {
 		return text
 	}
-	return strings.TrimSpace(text + "\n" + structured)
+	if json.Unmarshal([]byte(text), &same) == nil && reflect.DeepEqual(same, structured) {
+		return text // Many tools give their answer in both forms.
+	}
+	// On one line, where redact.Output finds it.
+	var line bytes.Buffer
+	_ = json.Compact(&line, result.Structured)
+	return strings.TrimSpace(text + "\n" + line.String())
 }
 
 // input returns the arguments of the call as a JSON object, or "".

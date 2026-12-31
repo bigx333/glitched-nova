@@ -221,7 +221,7 @@ func TestCommandOutputBelongsToItsThread(t *testing.T) {
 	put("a", "1", "late", false)
 	put("a", "1", "again", true)
 	s.DropPartialOutput(a)
-	if got := s.CommandOutputs[a]; got != (CommandOutput{Text: "all", Full: true}) || s.CommandOutputs[b] != (CommandOutput{"there", false}) {
+	if got := s.CommandOutputs[a]; got != (CommandOutput{Text: "all", Full: true}) || s.CommandOutputs[b] != (CommandOutput{Text: "there"}) {
 		t.Fatalf("a has %+v, b has %+v", got, s.CommandOutputs[b])
 	}
 	s.DropPartialOutput(b)

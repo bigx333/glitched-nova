@@ -120,6 +120,30 @@ func couldStart(rest string, hidden []secret) bool {
 	})
 }
 
+// Output is Text for what a tool printed: it may be a JSON document, or have
+// some among its lines, with secrets written as JSON escapes them.
+func Output(s string, values map[string]string) string {
+	if len(hiddenValues(values)) == 0 {
+		return s
+	}
+	s = Text(s, values)
+	document := func(s string) (string, bool) {
+		in := strings.TrimSpace(s)
+		if !strings.HasPrefix(in, "{") && !strings.HasPrefix(in, "[") && !strings.HasPrefix(in, `"`) || !json.Valid([]byte(in)) {
+			return s, false
+		}
+		return string(JSON(json.RawMessage(s), values)), true
+	}
+	if whole, ok := document(s); ok {
+		return whole
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i], _ = document(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // JSON is Text for a JSON document: it redacts each decoded string
 // value and object key so JSON-escaped secrets are caught too, and returns
 // raw unchanged when no secret is present.
@@ -127,7 +151,7 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 	var v any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	if len(raw) == 0 || d.Decode(&v) != nil {
+	if !json.Valid(raw) || d.Decode(&v) != nil {
 		if s := Text(string(raw), values); s != string(raw) {
 			return json.RawMessage(s)
 		}
@@ -138,14 +162,7 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
-			// JSON in a string has its own escapes.
-			if in := strings.TrimSpace(v); strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[") {
-				if s := string(JSON(json.RawMessage(v), values)); s != v {
-					changed = true
-					return s
-				}
-			}
-			s := Text(v, values)
+			s := Output(v, values) // JSON in a string has its own escapes.
 			changed = changed || s != v
 			return s
 		case []any:

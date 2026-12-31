@@ -47,16 +47,17 @@ func appendLiveCommandOutput(cur, chunk string, replace bool) string {
 }
 
 // addCommandOutput takes what a running command printed. Once all of its output
-// is here, that is nothing new.
-func (s *AppState) addCommandOutput(key ItemKey, chunk string, replace bool) {
-	cur := s.CommandOutputs[key]
+// is here, that is nothing new. offset tells an app that comes in the middle that
+// it lacks the beginning.
+func (s *AppState) addCommandOutput(key ItemKey, chunk string, offset int64, replace bool) {
+	cur, had := s.CommandOutputs[key]
 	if !cur.Full {
 		text := appendLiveCommandOutput(cur.Text, chunk, replace)
 		all := len(chunk)
 		if !replace {
 			all += len(cur.Text)
 		}
-		s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cur.Cut && !replace || len(text) < all})
+		s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cur.Cut && !replace || !had && offset > 0 || len(text) < all})
 	}
 }
 

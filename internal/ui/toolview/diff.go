@@ -20,16 +20,17 @@ const (
 // Diff writes an edit as parts: the lines that both texts begin and end with are
 // its surroundings.
 func Diff(old, new string) []DiffPart {
+	// A line break at the end of both is no line of its own.
+	ends := func(s string) bool { return s == "" || strings.HasSuffix(s, "\n") }
+	whole := ends(old) && ends(new)
 	split := func(s string) []string {
 		if s == "" {
 			return nil
 		}
+		if whole {
+			s = strings.TrimSuffix(s, "\n")
+		}
 		return strings.Split(s, "\n")
-	}
-	// A line break at the end of both is no line of its own.
-	whole := func(s string) bool { return s == "" || strings.HasSuffix(s, "\n") }
-	if whole(old) && whole(new) {
-		old, new = strings.TrimSuffix(old, "\n"), strings.TrimSuffix(new, "\n")
 	}
 	a, b := split(old), split(new)
 	head := 0

@@ -74,8 +74,26 @@ func TestCodexTellsWhatAnMCPToolAnswered(t *testing.T) {
 	s := newFrameCodexSession()
 	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"1","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"{\"code\":\"CAP-1\"}"}]}}}}`))
 	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"2","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"OK"}],"structuredContent":{"code":"CAP-1"}}}}}`))
+	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"3","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"{\"ok\":true}"}],"structuredContent":{"code": "CAP-1"}}}}}`))
+	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"4","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"{\"code\": \"CAP-1\"}"}],"structuredContent":{"code":"CAP-1"}}}}}`))
 	evs := drainEvents(s.events)
-	if len(evs) != 2 || evs[0].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` || evs[1].ToolCallUpdate.OutputPreview != "OK\n"+`{"code":"CAP-1"}` {
+	if len(evs) != 4 || evs[2].ToolCallUpdate.OutputPreview != `{"ok":true}`+"\n"+`{"code":"CAP-1"}` || evs[3].ToolCallUpdate.OutputPreview != `{"code": "CAP-1"}` {
+		t.Fatalf("%+v", evs)
+	}
+	if evs[0].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` || evs[1].ToolCallUpdate.OutputPreview != "OK\n"+`{"code":"CAP-1"}` {
+		t.Errorf("%+v", evs)
+	}
+}
+
+// What it prints comes in pieces, which a secret may be cut across: the hub
+// joins pieces of output, but not updates of a call.
+func TestCodexEditOutputIsAStream(t *testing.T) {
+	s := newFrameCodexSession()
+	for _, d := range []string{"one", "two"} {
+		s.handleMessage([]byte(`{"method":"item/fileChange/outputDelta","params":{"threadId":"own","itemId":"1","delta":"` + d + `"}}`))
+	}
+	evs := drainEvents(s.events)
+	if len(evs) != 2 || evs[1].Kind != EventCommandOutputChunk || evs[1].CommandOutputChunk.Chunk != "two" || evs[1].CommandOutputChunk.Offset != 3 {
 		t.Errorf("%+v", evs)
 	}
 }

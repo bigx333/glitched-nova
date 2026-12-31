@@ -4057,7 +4057,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Offset, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {

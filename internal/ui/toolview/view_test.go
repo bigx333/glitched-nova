@@ -188,6 +188,8 @@ func TestDiff(t *testing.T) {
 		{"a\nb\nc\nd\ne", "a\nb\nX\nd\ne", "  a\n  b\n- c\n+ X\n  d\n  e"},
 		{"", "new\n", "+ new"},
 		{"gone", "", "- gone"},
+		{"", "\n", "+ "},
+		{"\n", "", "- "},
 		{"a", "a\na", "  a\n+ a"},
 		{"a", "a\n", "  a\n+ "},
 		{"a", "b\n", "- a\n+ b\n+ "},

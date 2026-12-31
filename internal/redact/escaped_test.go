@@ -22,3 +22,22 @@ func TestSecretsWithinJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretsInOutput(t *testing.T) {
+	values := map[string]string{"KEY": `pa"ss\wo<rd&12345`, "PEM": "first line\nsecond line"}
+	line, _ := json.Marshal(map[string]string{"text": values["KEY"]})
+	for in, want := range map[string]string{
+		"OK\n" + string(line) + "\nend":    "OK\n" + `{"text":"[KEY]"}` + "\nend",
+		`[1] ` + values["KEY"]:             "[1] [KEY]",
+		`["` + "x" + `"] ` + values["PEM"]: `["x"] [PEM]`,
+		"  indented\n{not json":            "  indented\n{not json",
+	} {
+		if got := Output(in, values); got != want {
+			t.Errorf("%q reads %q, not %q", in, got, want)
+		}
+	}
+	// What follows a document is no part of it, and stays.
+	if got := string(JSON(json.RawMessage(string(line)+" and "+values["KEY"]), values)); !strings.HasSuffix(got, " and [KEY]") {
+		t.Error(got)
+	}
+}
