@@ -477,7 +477,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 		clearSent(m.NewBody, strings.TrimSpace(params.Body))
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(st.GitProblem(err, "pull request", "Create PR failed", func() { st.RefreshRepoPulls(repoPath) }))
+			st.PushToast(st.GitProblem(err, "pull request", "Create PR failed", func() { st.RefreshRepoPulls(params) }))
 			return
 		}
 		if refreshedOK && len(refreshed.Pulls) > 0 {

@@ -675,7 +675,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		if err != nil {
 			s.fail(st, epoch, err, "pull request", "Create PR failed", "", func() {
 				s.reload(st, run, threadID)
-				st.RefreshRepoPulls(params.RepoPath)
+				st.RefreshRepoPulls(params)
 			})
 			return
 		}

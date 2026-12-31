@@ -119,11 +119,12 @@ func (s *AppState) pullsChanged(threadID string) {
 
 // RefreshRepoPulls checks for a pull request whose creation wasn't
 // acknowledged. Merge the result as the path may be a thread's worktree.
-func (s *AppState) RefreshRepoPulls(repo string) {
+func (s *AppState) RefreshRepoPulls(created protocol.PRCreateParams) {
 	hub, run := s.OnHub(s.RunAsync)
+	params := protocol.PRListParams{ThreadID: created.ThreadID, RepoPath: created.RepoPath, Refresh: true}
 	var result protocol.PRListResult
 	run(30*time.Second, func(ctx context.Context) (err error) {
-		result, err = hub.ListPulls(ctx, protocol.PRListParams{RepoPath: repo, Refresh: true})
+		result, err = hub.ListPulls(ctx, params)
 		return err
 	}, func(err error) {
 		if err == nil {

@@ -1787,6 +1787,7 @@ type PortsProbeResult struct {
 // --- pr.* ---
 
 type PRListParams struct {
+	ThreadID  string    `json:"threadId,omitempty"` // same machine and worktree as pr.pushCreate
 	ProjectID string    `json:"projectId,omitempty"`
 	RepoPath  string    `json:"repoPath,omitempty"`
 	State     PullState `json:"state,omitempty"`
