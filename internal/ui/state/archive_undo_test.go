@@ -43,3 +43,17 @@ func TestArchiveCanBeUndone(t *testing.T) {
 		t.Errorf("after Undo: on the hub %v, here %+v", hub.archived, th)
 	}
 }
+
+// The toast outlives a switch to another hub, which has no such thread.
+func TestArchiveUndoStaysOnItsHub(t *testing.T) {
+	hub := &archiveHub{}
+	s := NewAppState(hub)
+	s.OfferUnarchive("Archived", "T", []string{"t"})
+	undo := s.Toasts[0].OnAction
+	s.ResetForHubSwitch()
+	undo()
+	time.Sleep(20 * time.Millisecond)
+	if hub.calls != 0 || len(s.Toasts) == 0 || s.Toasts[len(s.Toasts)-1].Title != "Not unarchived" {
+		t.Errorf("%d calls, toasts %+v", hub.calls, s.Toasts)
+	}
+}

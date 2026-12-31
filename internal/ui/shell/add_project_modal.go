@@ -1942,7 +1942,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			ms.FolderSubmitting = false
 		}
 		if err != nil {
-			ms.failed(st, openSeq, &ms.FolderError, "Failed to add project", err)
+			ms.failed(st, openSeq, ms.errorOn(st, "folder", &ms.FolderError), "Failed to add project", err)
 			return
 		}
 		if created.ID == "" {
@@ -1959,6 +1959,15 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		st.ToastProjectAdded(created.Name, false, setup)
 		finishAddProjectSelection(st, ms, created)
 	})
+}
+
+// errorOn returns where a problem of tab is said: there, or for the whole dialog
+// if the user has gone to another tab.
+func (ms *addProjectModalState) errorOn(st *state.AppState, tab string, field *string) *string {
+	if activeAddProjectTab(st.IsCloudProviderHost(ms.HostID), ms.TabIdx.Peek()) != tab {
+		return &ms.ActionError
+	}
+	return field
 }
 
 // failed tells once why nothing was added: in the dialog, if it is still the one
@@ -2093,7 +2102,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				ms.URLBusy = false
 			}
 			if err != nil {
-				ms.failed(st, openSeq, &ms.URLError, "Failed to add project", err)
+				ms.failed(st, openSeq, ms.errorOn(st, "url", &ms.URLError), "Failed to add project", err)
 				return
 			}
 			if created.ID == "" {
@@ -2177,7 +2186,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			ms.URLBusy = false
 		}
 		if err != nil {
-			ms.failed(st, openSeq, &ms.URLError, "Clone failed", err)
+			ms.failed(st, openSeq, ms.errorOn(st, "url", &ms.URLError), "Clone failed", err)
 			return
 		}
 		if created.ID == "" {

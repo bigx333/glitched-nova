@@ -124,6 +124,16 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			homePath, _ := os.UserHomeDir()
 			p.RootPath = expandHomePath(p.RootPath, homePath)
 		}
+		if p.RootPath = strings.TrimSpace(p.RootPath); p.RootPath != "" {
+			if err := s.unusedFolder(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
+			if !p.InitGit {
+				if err := s.openableFolder(ctx, p.RootPath); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if p.InitGit && p.RootPath != "" {
 			if err := os.MkdirAll(p.RootPath, 0o755); err != nil {
 				return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create project folder %s: %v", p.RootPath, err), false)
@@ -134,11 +144,6 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 						return nil, fallbackErr
 					}
 				}
-			}
-		}
-		if p.RootPath = strings.TrimSpace(p.RootPath); p.RootPath != "" {
-			if err := s.usableFolder(ctx, p.RootPath); err != nil {
-				return nil, err
 			}
 		}
 		if p.DefaultBranch == "" && p.RootPath != "" && s.git != nil {

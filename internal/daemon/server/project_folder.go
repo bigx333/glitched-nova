@@ -133,18 +133,14 @@ func (s *Server) openableFolder(ctx context.Context, path string) error {
 	return nil
 }
 
-// usableFolder refuses a path that a new project of this machine can't have as
-// its folder.
-func (s *Server) usableFolder(ctx context.Context, path string) error {
-	if err := s.openableFolder(ctx, path); err != nil {
-		return err
-	}
+// unusedFolder refuses a path that a project of this machine has as its folder.
+func (s *Server) unusedFolder(ctx context.Context, path string) error {
 	all, err := s.store.ListProjects(ctx, true)
 	if err != nil {
 		return err
 	}
 	for _, other := range all {
-		if s.isRemoteHost(other.HostID) || other.RootPath != path {
+		if s.isRemoteHost(other.HostID) || other.RootPath != path && (other.ArchivedAt != nil || !git.SameFolder(other.RootPath, path)) {
 			continue
 		}
 		if other.ArchivedAt != nil {

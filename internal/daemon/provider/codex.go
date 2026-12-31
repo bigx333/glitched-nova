@@ -2651,6 +2651,9 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 		if errText == "" && it.ExitCode != nil {
 			errText = fmt.Sprintf("exit code %d", *it.ExitCode)
 		}
+		if errText == "" && strings.EqualFold(it.Status, "declined") {
+			errText = protocol.DeniedByUser
+		}
 	}
 
 	if kind == protocol.TurnItemCommand && it.AggregatedOutput != "" {

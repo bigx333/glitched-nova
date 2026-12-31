@@ -126,6 +126,20 @@ func (s *AppState) CopyThreadLink(copyText func(string), threadID string) {
 	s.PushToast(ToastInfo, "Link copied", "")
 }
 
+// OfferUnarchive tells of threads that were archived, with a way to undo that.
+func (s *AppState) OfferUnarchive(title, body string, ids []string) {
+	epoch := s.HubEpoch()
+	s.PushToastAction(ToastSuccess, title, body, "Undo", func() {
+		if s.HubEpoch() != epoch { // The toast outlives a switch to another hub.
+			s.PushToast(ToastError, "Not unarchived", "The app uses another hub now.")
+			return
+		}
+		for _, id := range ids {
+			s.BringBack(id)
+		}
+	})
+}
+
 // ArchiveThread archives a thread, and offers to bring it back.
 func (s *AppState) ArchiveThread(run RunCall, threadID string) {
 	title := ""
@@ -136,7 +150,7 @@ func (s *AppState) ArchiveThread(run RunCall, threadID string) {
 	told := func(timeout time.Duration, work func(context.Context) error, done func(error)) {
 		onHub(timeout, work, func(err error) {
 			if done(err); err == nil {
-				s.PushToastAction(ToastSuccess, "Archived", title, "Undo", func() { s.BringBack(threadID) })
+				s.OfferUnarchive("Archived", title, []string{threadID})
 			}
 		})
 	}

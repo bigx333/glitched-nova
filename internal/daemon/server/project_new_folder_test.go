@@ -34,6 +34,16 @@ func TestNewProjectNeedsAFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused(dir, "The project One already uses "+dir+".")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Call(t.Context(), protocol.MethodProjectCreate, protocol.ProjectCreateParams{Name: "Two", RootPath: link, InitGit: true}, nil); err == nil {
+		t.Error("two projects have one folder")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		t.Error("the refused project made a repository in the other's folder")
+	}
 	made := filepath.Join(dir, "made")
 	if err := cli.Call(t.Context(), protocol.MethodProjectCreate, protocol.ProjectCreateParams{Name: "New", RootPath: made, InitGit: true}, nil); err != nil {
 		t.Errorf("a new repository: %v", err)
