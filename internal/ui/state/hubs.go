@@ -314,6 +314,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.Sidebar.SettingsSearch = ""
 
+	s.reopened = nil
 	s.ClosedTabs = nil
 	s.Tabs = nil
 	s.ActiveTabID = ""
