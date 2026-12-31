@@ -427,6 +427,9 @@ type Server struct {
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
+	novadWatches          sync.Map // *novadWatch by host ID
+	novadRepair           chan struct{} // holds a value during repairNovad
+	atStepForTest         func(step string)
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -698,6 +701,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		novadRepair:              make(chan struct{}, 1),
 		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
@@ -821,6 +825,38 @@ type poolRouter struct{ s *Server }
 func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
 	env, args, signature, _ := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
 	return env, args, signature
+}
+
+// hubAccountsWait is longer than a hub takes to find a machine that works, see
+// meetSandboxes.
+var hubAccountsWait = 90 * time.Second
+
+// WaitForAccounts holds the first runs in a sandbox that has just started until
+// its hub is there with the accounts. Then a hub that goes away is no reason to
+// wait: the pool keeps requests until it is back.
+func (r poolRouter) WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error {
+	s, p := r.s, protocol.PoolProvider(adapter.DriverID())
+	if s.cfg.SandboxGitHub == nil || !p.Valid() || s.pool.RelaySeen() || s.pool.CanServe(ctx, p) {
+		return nil
+	}
+	if bypassed, _ := s.store.IsPoolThreadBypassed(ctx, threadID); bypassed {
+		return nil
+	}
+	if enabled, err := s.store.IsPoolProviderRoutingEnabled(ctx, p); err == nil && !enabled {
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, hubAccountsWait)
+	defer cancel()
+	if s.pool.WaitRelaySeen(waitCtx) == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if info, err := adapter.Probe(ctx); err == nil && info.Authenticated {
+		return nil // with a login of its own
+	}
+	return errors.New("The Nova hub hasn't connected, so its accounts aren't available here. Send the message again once the machine is online.")
 }
 
 func (s *Server) poolBaseURL() string {
@@ -1108,7 +1144,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Sandboxes get their time, their connection, and their stop when idle
 	// (default 30s tick).
-	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.reapIdleSandboxesOnce} {
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.reapIdleSandboxesOnce,
+		func(ctx context.Context, _ time.Time) { s.restartDeadNovads(ctx, time.Now) }} {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })

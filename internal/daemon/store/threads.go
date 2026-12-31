@@ -30,7 +30,7 @@ const threadSelectCols = `
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
 	COALESCE((SELECT r.status || ' ' || r.started_at FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
-	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at`
 
 // --- Threads ---
 
@@ -843,24 +843,6 @@ func (s *Store) SetThreadSettled(ctx context.Context, id string, settled bool) (
 	return s.GetThread(ctx, id)
 }
 
-// MarkThreadRead marks a thread read (unreadCount=0) or unread (unreadCount>=1).
-func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (protocol.Thread, error) {
-	count := 0
-	if unread {
-		count = 1
-	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`, Args: []any{count, timeToInt64(nowUTC()), id}},
-	})
-	if err != nil {
-		return protocol.Thread{}, err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return protocol.Thread{}, ErrNotFound
-	}
-	return s.GetThread(ctx, id)
-}
-
 // DeleteThread permanently removes a thread, see deleteThreads.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
 	n, err := s.deleteThreads(ctx, []string{id})
@@ -897,6 +879,7 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
 					freeCrew(`captain_id = ?`, tid),
 					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+					sqlite.Statement{SQL: `DELETE FROM thread_reads WHERE thread_id=?`, Args: []any{tid}},
 					sqlite.Statement{SQL: `DELETE FROM threads WHERE id=?`, Args: []any{tid}},
 				)
 			}
@@ -963,34 +946,6 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 // deleteThreads.
 func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
 	return s.deleteThreads(ctx, ids)
-}
-
-// BulkMarkThreadsRead marks multiple threads read or unread in one transaction.
-func (s *Store) BulkMarkThreadsRead(ctx context.Context, ids []string, unread bool) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	count := 0
-	if unread {
-		count = 1
-	}
-	nowNS := timeToInt64(nowUTC())
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{count, nowNS, id},
-		})
-	}
-	results, err := s.WriteTx(ctx, stmts)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, r := range results {
-		total += r.Changes
-	}
-	return total, nil
 }
 
 // BulkAssignFolder assigns multiple threads to a folder (or clears folder when folderID == "").
@@ -1861,7 +1816,11 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			if managed {
 				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
 			} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
-				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS))
+				answeredAt := nowNS
+				if completedAt != nil {
+					answeredAt = completedAt.UnixNano()
+				}
+				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS), threadAnswered(threadID, id, answeredAt))
 			}
 		}
 
@@ -3594,6 +3553,9 @@ func scanThread(r []any) protocol.Thread {
 				thr.WaitingMessage = protocol.MessageComing
 			}
 		}
+	}
+	if len(r) > 43 {
+		thr.AnsweredAt = asTimePtr(r[43])
 	}
 	return thr
 }

@@ -222,9 +222,8 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 	if _, err := agent.SubagentDiff(ctx, protocol.SubagentDiffParams{ParentThreadID: other.ID, Ref: id}); err == nil {
 		t.Fatal("unowned diff")
 	}
-	if _, err := agent.SubagentOpenPR(ctx, protocol.SubagentOpenPRParams{ParentThreadID: root.ID, Ref: id}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "forbidden") {
-		t.Fatalf("agent publish: %v", err)
-	}
+	_, err = agent.SubagentOpenPR(ctx, protocol.SubagentOpenPRParams{ParentThreadID: root.ID, Ref: id})
+	wantForbidden(t, "agent publish", err)
 	if _, err := cli.SubagentOpenPR(ctx, protocol.SubagentOpenPRParams{ParentThreadID: other.ID, Ref: id}); err == nil {
 		t.Fatal("unowned publish")
 	}

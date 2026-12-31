@@ -227,6 +227,7 @@ type AppState struct {
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
 	messageEdits map[string]*MessageEdits // by thread
+	drafts composerDrafts // unsent, of the desktop's composers
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -235,6 +236,8 @@ type AppState struct {
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
 	chats []*shownChat   // See ShowChat.
+	// Away is set while the phone has another app in front, see SetAway.
+	Away bool
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -622,6 +625,15 @@ func (s *AppState) AttachWindow(win *mygo.Window) {
 	s.winMu.Lock()
 	s.win = win
 	s.winMu.Unlock()
+}
+
+// SetAway notes whether the phone has another app in front. A window tells that
+// by itself (ui.Context.WindowActive), but on a phone it stays active.
+func (s *AppState) SetAway(away bool) {
+	if s.Away != away {
+		s.Away = away
+		s.Touch(DomainNav)
+	}
 }
 
 // Window returns the attached *mygo.Window, or nil in headless mode.
@@ -1844,6 +1856,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
+	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
 		delete(s.heldText, m.ID)

@@ -1737,7 +1737,7 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 		default:
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
-				msg = "Denied by user"
+				msg = protocol.DeniedByUser
 			}
 			result = map[string]any{
 				"decision": map[string]any{
@@ -2730,6 +2730,9 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 		phase = protocol.TurnPhaseFailed
 		if errText == "" && it.ExitCode != nil {
 			errText = fmt.Sprintf("exit code %d", *it.ExitCode)
+		}
+		if errText == "" && strings.EqualFold(it.Status, "declined") {
+			errText = protocol.DeniedByUser
 		}
 	}
 

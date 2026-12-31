@@ -197,7 +197,7 @@ func automationRow(key, label string, on bool, lines func()) ui.Element {
 				theme.Dot(theme.Current().Tone(theme.ToneSuccess).Solid)
 			})
 		} else {
-			StatusGlyph(StatusUnread)
+			StatusGlyph(StatusOff)
 		}
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(lines)
 		theme.Icon("chevron.right", 13, style.Palette.TextMuted).Style(style.NoShrink(true))

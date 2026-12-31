@@ -683,14 +683,7 @@ func setDisposition(st *state.AppState, threadID, failed string, to protocol.Thr
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	_, run := st.OnHub(phoneRunCall(st))
-	st.ArchiveThread(func(timeout time.Duration, work func(context.Context) error, done func(error)) {
-		run(timeout, work, func(err error) {
-			if done(err); err == nil {
-				st.PushToast(state.ToastSuccess, "Archived", "")
-			}
-		})
-	}, threadID)
+	st.ArchiveThread(phoneRunCall(st), threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {
@@ -810,9 +803,9 @@ func projectAndBranch(st *state.AppState, th protocol.Thread) string {
 	return strings.Trim(projectNameByID(st, th.ProjectID)+" · "+th.Branch, " ·")
 }
 
-// threadActivityTime is when a thread last changed.
+// threadActivityTime is when a thread was last active, as the lists sort them.
 func threadActivityTime(th protocol.Thread) time.Time {
-	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+	if th.LastMessageAt != nil {
 		return *th.LastMessageAt
 	}
 	return th.UpdatedAt
@@ -846,10 +839,10 @@ func threadStatus(st *state.AppState, th protocol.Thread) Status {
 		return StatusRunning
 	case th.Status == protocol.ThreadStatusError:
 		return StatusFailed
-	case th.Disposition == protocol.DispositionSettled || th.Settled:
-		return StatusSettled
 	case th.UnreadCount > 0:
 		return StatusUnread
+	case th.Disposition == protocol.DispositionSettled || th.Settled:
+		return StatusSettled
 	}
 	return StatusIdle
 }
