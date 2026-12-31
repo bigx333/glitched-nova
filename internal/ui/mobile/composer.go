@@ -1055,6 +1055,9 @@ func sendMobileMessage(
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
 		})
+		if s.DraftSettingsOf == "" { // Otherwise they are of the thread that was open.
+			params.AccessBeforePlan = s.draftBeforePlan
+		}
 		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
 			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
 		}

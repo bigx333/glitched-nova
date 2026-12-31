@@ -346,6 +346,7 @@ type ToolCallUpdateEvent struct {
 	ExitCode      *int                   `json:"exitCode,omitempty"`
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
 }
 
 // CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.

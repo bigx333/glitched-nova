@@ -65,6 +65,7 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
+	KindPlan // Items has the ID of the call that handed it in
 	KindCount // how many there are
 )
 
@@ -199,6 +200,12 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 					MessageIdx: -1,
 					Items:      []protocol.TurnItem{it},
 				})
+				continue
+			}
+			if _, ok := it.PlanCall(); ok {
+				flushCluster()
+				flushImages()
+				entries = append(entries, Entry{Key: "plan-" + it.ID, Kind: KindPlan, MessageIdx: -1, Items: []protocol.TurnItem{{ID: it.ID}}})
 				continue
 			}
 			if len(parsedVisuals) > 0 {

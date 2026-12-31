@@ -132,3 +132,18 @@ func TestApplyLaunchMirrorsTheHub(t *testing.T) {
 		t.Fatal("a launch dismissed elsewhere is still shown")
 	}
 }
+
+func TestAFailedLaunchGetsItsFilesFromAnUpdatedHub(t *testing.T) {
+	st := NewAppState(nil)
+	l := protocol.Launch{ID: "pending-1", Rev: 3, Status: protocol.LaunchFailed, Prompt: "read this", Error: "no space left"}
+	st.ApplyLaunch(l)
+	l.Rev, l.Attachments = 4, []protocol.Attachment{{ID: "f", Filename: "notes.txt"}}
+	st.ApplyLaunch(l)
+	msgs := st.ActiveMessages["pending-1"]
+	if len(msgs) != 1 || msgs[0].Text != "read this" || len(msgs[0].Attachments) != 1 {
+		t.Errorf("messages %+v, want the prompt with its file", msgs)
+	}
+	if d := st.DismissPendingLaunch("pending-1"); d.Text != "read this" || len(d.Files) != 1 {
+		t.Errorf("draft %+v, want the prompt with its file", d)
+	}
+}

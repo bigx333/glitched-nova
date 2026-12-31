@@ -4,10 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
@@ -293,12 +303,12 @@ func TestSlowOldNovadThatWorksStays(t *testing.T) {
 	h.box.fail.Store("") // /healthz, which has no login
 	h.box.answers.Store(inside, "timed out")
 	stays("no answer", "doesn't answer")
-	h.box.answers.Store(inside, `{"ready":false,"pid":7}`)
+	h.box.answers.Store(inside, fmt.Sprintf(`{"ready":false,"pid":7,"hostId":%q}`, h.box.novad.HostID()))
 	stays("it is starting", "doesn't answer")
 	if meta := h.sandboxMeta(); !meta.NeedsBootstrap || !meta.SetupFailed {
 		t.Errorf("the mark is gone: %+v", meta)
 	}
-	h.box.answers.Store(inside, `{"ready":true,"pid":7,"activeRuns":1}`)
+	h.box.answers.Store(inside, fmt.Sprintf(`{"ready":true,"pid":7,"activeRuns":1,"hostId":%q}`, h.box.novad.HostID()))
 	stays("it only answers in the sandbox", "502")
 	h.box.fail.Store("nobody")
 	stays("it answers and works", "")
@@ -307,6 +317,294 @@ func TestSlowOldNovadThatWorksStays(t *testing.T) {
 	h.box.works.Store(false)
 	if err := h.hub.PrepareMessageHostForTest(t.Context(), h.hostID); err != nil || h.box.bootstraps() != before+1 {
 		t.Errorf("once it is idle: %v, set up %d times", err, h.box.bootstraps()-before)
+	}
+}
+
+// The user connects to a machine that already runs, or starts it. That ends no novad
+// that may be working, but the user can still stop the machine.
+func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
+	const slow = "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again."
+	const other = "Another program on this sandbox (python3) uses the port that Nova needs. Stop that program."
+	for _, use := range []string{"connect", "start"} {
+		for _, tc := range []struct {
+			name, port, want string
+			died             bool
+		}{
+			{"slow", "nova-port:novad\n", slow, false},
+			{"unclear", "nova-port:unclear\n", "can't be seen", false},
+			{"another program", "nova-port:other python3\n", other, true},
+			{"dead", "nova-port:nobody\n", "", true},
+		} {
+			t.Run(use+" "+tc.name, func(t *testing.T) {
+				h := newTokenHub(t)
+				do := h.start
+				if use == "connect" {
+					h.resumeOutside() // A connect only looks at a machine with a mark.
+					do = func() error {
+						_, err := h.cli.HostConnect(t.Context(), h.hostID)
+						return err
+					}
+				}
+				if h.disconnect(); tc.died {
+					h.box.stop()
+				}
+				h.box.works.Store(true)
+				h.box.fail.Store("") // /healthz, which has no login
+				h.box.answers.Store(askPort, tc.port)
+				h.box.answers.Store("curl -fsS -m", "timed out")
+				h.box.onLaunch(func(run func()) {
+					h.box.works.Store(false)
+					h.box.fail.Store("nobody")
+					run()
+				})
+				before, launches := h.box.bootstraps(), len(h.box.launches())
+				if err := do(); tc.want == "" {
+					if err != nil || h.box.bootstraps() != before+1 {
+						t.Errorf("%v, set up %d times", err, h.box.bootstraps()-before)
+					}
+					return
+				} else if err == nil || !strings.Contains(err.Error(), tc.want) || h.box.bootstraps() != before || len(h.box.launches()) != launches {
+					t.Errorf("%v, set up %d times", err, h.box.bootstraps()-before)
+				}
+				if use == "connect" {
+					if row := (&deadBox{tokenHub: h}).row(); !row.Sandbox.NeedsBootstrap || tc.name != "unclear" && row.LastError != tc.want {
+						t.Errorf("the row says %q, %+v", row.LastError, row.Sandbox)
+					}
+				}
+				if tc.want != slow {
+					return
+				}
+				h.sleep()
+				h.box.stop() // with the machine
+				h.box.answers.Delete(askPort)
+				if err := do(); err != nil || h.box.bootstraps() != before+1 {
+					t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
+				}
+			})
+		}
+	}
+}
+
+// Another program that has novad's port, and says that it is ready, must not get the
+// hub's login. After a restart the hub doesn't know yet who the sandbox is, and
+// before, the program can say the same as novad, which tells everybody who it is.
+func TestNoLoginForAnotherProgramOnNovadsPort(t *testing.T) {
+	for _, restarted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the hub restarted: %v", restarted), func(t *testing.T) { noLoginForAnotherProgram(t, restarted) })
+	}
+}
+
+func noLoginForAnotherProgram(t *testing.T, restarted bool) {
+	h := newTokenHub(t)
+	if err := h.reconnect(); err != nil {
+		t.Fatal(err)
+	}
+	id := h.box.novad.HostID()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	h.disconnect() // After the mark, so that the hub itself doesn't connect again.
+	h.box.stop()
+	var logins atomic.Int32
+	other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			logins.Add(1)
+		}
+		_, _ = fmt.Fprintf(w, `{"ready":true,"ticket":"x","activeRuns":1,"hostId":%q}`, id)
+	})
+	h.box.other.Store(&other)
+	h.box.answers.Store(askPort, "nova-port:other python3\n")
+	before := h.box.bootstraps()
+	if restarted {
+		if err := h.hub.Shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(h.path)
+		secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+		h.hub = startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
+		h.cli = newConnectedClient(t, h.hub, h.hub.Tokens().Full, protocol.ScopeFull)
+	}
+	for use, do := range map[string]func() error{
+		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
+		"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err },
+		"start":   h.start,
+	} {
+		if err := do(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "another program") {
+			t.Errorf("%s: %v", use, err)
+		}
+		if n := logins.Swap(0); n != 0 || h.box.bootstraps() != before || !h.sandboxMeta().NeedsBootstrap {
+			t.Errorf("%s: %d logins, set up %d times, %+v", use, n, h.box.bootstraps()-before, h.sandboxMeta())
+		}
+	}
+}
+
+// Boat gave a machine an older disk, or somebody put another novad there. The hub
+// keeps to the one that it knows until the user stops and starts the machine.
+func TestAnotherNovadIsNotReplaced(t *testing.T) {
+	const want = "Another Nova runs on this machine"
+	h := newTokenHub(t)
+	if err := h.reconnect(); err != nil { // The hub knows it now.
+		t.Fatal(err)
+	}
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	if err := os.WriteFile(filepath.Join(h.box.dir, "host-id"), []byte("11111111-2222-4333-8444-555555555555\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.box.restart()
+	h.box.answers.Store("curl -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
+	before := h.box.bootstraps()
+	for use, do := range map[string]func() error{
+		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
+		"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err },
+		"start":   h.start,
+	} {
+		if err := do(); err == nil || !strings.Contains(err.Error(), want) || h.box.bootstraps() != before || !h.sandboxMeta().NeedsBootstrap {
+			t.Errorf("%s: %v, set up %d times, %+v", use, err, h.box.bootstraps()-before, h.sandboxMeta())
+		}
+	}
+	h.sleep()
+	if err := h.start(); err != nil || h.box.bootstraps() != before+1 {
+		t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
+	}
+	if row := (&deadBox{tokenHub: h}).row(); row.Status != protocol.HostStatusOnline || row.Sandbox.NeedsBootstrap {
+		t.Errorf("after a stop: %s, %+v", row.Status, row.Sandbox)
+	}
+}
+
+// Until the hub has saved a setup, its last connection can dial the old address. If
+// somebody else is there by then, that one must get no login.
+func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
+	const newID = "11111111-2222-4333-8444-555555555555"
+	for _, fails := range []string{"", "its login", "its address"} {
+		saves := fails == ""
+		t.Run(fmt.Sprintf("the setup is saved: %v %s", saves, fails), func(t *testing.T) {
+			h := newTokenHub(t)
+			if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+				t.Fatal(err)
+			}
+			oldID, err := os.ReadFile(filepath.Join(h.box.dir, "host-id"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			knows := func(id string) bool {
+				return h.hub.Hosts().CheckIdentity(protocol.Host{ID: h.hostID, Kind: protocol.HostKindSandbox}, id) == nil
+			}
+			change := func(sql string) error {
+				_, err := h.hub.Store().WriteTx(context.Background(), []sqlite.Statement{{SQL: sql}})
+				return err
+			}
+			h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+			fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				target, _ := url.Parse(h.box.novad.URL())
+				httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+			}))
+			t.Cleanup(fresh.Close)
+			var asked, logins atomic.Int32
+			other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/healthz" {
+					asked.Add(1)
+				} else {
+					logins.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"ready":true,"ticket":"x"}`))
+			})
+			h.box.onLaunch(func(run func()) {
+				h.box.address.Store(&fresh.URL)
+				h.box.other.Store(&other)
+				if err := os.WriteFile(filepath.Join(h.box.dir, "host-id"), []byte(newID), 0o600); err != nil {
+					t.Error(err)
+				}
+				run()
+			})
+			aside := h.path + ".aside"
+			window := func() {
+				before := asked.Load()
+				waitUntil(t, "a redial to the old address", func() bool { return asked.Load() >= before+2 })
+				var err error
+				switch fails {
+				case "its login":
+					err = errors.Join(os.Rename(h.path, aside), os.Mkdir(h.path, 0o700))
+				case "its address":
+					err = change(`CREATE TRIGGER full BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'made up'); END`)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			h.box.afterSetup.Store(&window)
+			if err := h.start(); (err == nil) != saves {
+				t.Errorf("the start: %v", err)
+			}
+			if !saves {
+				if fails == "its login" {
+					err = errors.Join(os.Remove(h.path), os.Rename(aside, h.path))
+				} else {
+					err = change(`DROP TRIGGER full`)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if knows(newID) || !knows(strings.TrimSpace(string(oldID))) {
+					t.Error("the hub took the new one for a setup that wasn't saved")
+				}
+				before := asked.Load()
+				waitUntil(t, "another redial", func() bool { return asked.Load() >= before+2 })
+			}
+			if n := logins.Load(); n != 0 {
+				t.Errorf("%d logins at the old address", n)
+			}
+			if saves {
+				if h.hub.Hosts().ConnectedPeerClient(h.hostID) == nil {
+					t.Error("not connected to the new one")
+				}
+				if health, err := h.hub.Hosts().ProbeHostHealth(t.Context(), h.hostID); err != nil || health.HostID != newID {
+					t.Errorf("the new one: %+v, %v", health, err)
+				}
+			}
+		})
+	}
+}
+
+// The hub's connection still looks open, but novad only answers at a new address.
+// What counts is whether it takes the hub's login there.
+func TestStartChecksTheLoginAtTheNewAddress(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		h := newTokenHub(t)
+		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(h.box.proxy.URL + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		inside, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		behind := h.box.proxy.Config.Handler
+		fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if refuses && r.Header.Get("Authorization") != "" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			if r.URL.Path == "/healthz" {
+				_, _ = w.Write(inside)
+				return
+			}
+			behind.ServeHTTP(w, r)
+		}))
+		t.Cleanup(fresh.Close)
+		h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+		h.box.address.Store(&fresh.URL)
+		h.box.fail.Store("") // /healthz at the old one
+		h.box.answers.Store("curl -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
+		before := h.box.bootstraps()
+		if err := h.start(); (err != nil) != refuses || h.box.bootstraps() != before {
+			t.Errorf("refuses %v: %v, set up %d times", refuses, err, h.box.bootstraps()-before)
+		}
+		if meta := h.sandboxMeta(); meta.NeedsBootstrap != refuses || !meta.SetupFailed {
+			t.Errorf("refuses %v: after that: %+v", refuses, meta)
+		}
 	}
 }
 

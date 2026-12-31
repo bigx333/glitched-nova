@@ -811,7 +811,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
-			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
+			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity). A sandbox that goes to sleep before that doesn't compact.",
 			"compact cache expire idle 200k claude gemini antigravity",
 			q,
 			pal,
@@ -2662,6 +2662,33 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 			}
 			return preview
 		}, &p.MarkdownOpts).Key("inst-preview-md").Style(style.Width(style.Fill))
+	})
+
+	setGroupTitle("Sandboxes", nil)
+	setCard("inst-sandboxes-card", func() {
+		settingRowItem("inst-sandboxes", "Also use on sandboxes", "Agents on your sandboxes get the global instructions and the Captain and Crew prompts too, and can read them. Don't put logins in these texts.", "instructions prompts sandbox secret password", q, pal, func() {
+			prefSwitch(st, "set-inst-sandboxes", "Also use instructions and prompts on sandboxes", func() bool {
+				return st.Preferences.InstructionsOnSandboxesEnabled()
+			}, func(v bool) {
+				st.Preferences.InstructionsOnSandboxes = &v
+			})
+		})
+		ui.Dynamic(func() {
+			st.Track(state.DomainData)
+			if !st.Preferences.InstructionsOnSandboxesEnabled() {
+				return
+			}
+			for _, held := range st.Preferences.HeldFromSandboxes {
+				ui.Row().Key("inst-held-"+held.Name).
+					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space8)).
+					Children(func() {
+						ink := func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }
+						theme.Icon("exclamationmark.triangle", theme.IconControl, ink())
+						theme.Small.Apply(ui.Text(held.Name+" not sent to sandboxes. "+held.Why)).
+							Style(style.TextColor(ink), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+			}
+		})
 	})
 
 	setGroupTitle("Captain & Crew prompts", nil)
