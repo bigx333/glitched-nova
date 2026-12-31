@@ -501,10 +501,10 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed int
-	Ms                     int64
-	What                   string // "Read 3 files, ran 2 commands"
-	Short                  string // What for a narrow line
+	Total, Running, Failed, Denied int
+	Ms                             int64
+	What                           string // "Read 3 files, ran 2 commands"
+	Short                          string // What for a narrow line
 }
 
 // Stats sums up items.
@@ -521,7 +521,11 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			s.Failed++
+			if Denied(it) {
+				s.Denied++
+			} else {
+				s.Failed++
+			}
 		}
 	}
 	return s
@@ -646,6 +650,9 @@ func (s ClusterStats) How() string {
 	if s.Failed > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed", s.Failed))
 	}
+	if s.Denied > 0 {
+		parts = append(parts, fmt.Sprintf("%d denied", s.Denied))
+	}
 	if s.Running > 0 {
 		parts = append(parts, fmt.Sprintf("%d running", s.Running))
 	}
@@ -655,8 +662,17 @@ func (s ClusterStats) How() string {
 	return strings.Join(parts, " · ")
 }
 
+// Denied reports whether the user didn't let a tool call run. Nothing went wrong
+// then.
+func Denied(it protocol.TurnItem) bool {
+	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+}
+
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
+	if Denied(it) {
+		return ""
+	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {
 		return fmt.Sprintf("exit %d", *it.ExitCode)
 	}

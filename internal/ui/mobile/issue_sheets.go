@@ -203,7 +203,7 @@ func (s *Shell) startThreadWith(st *state.AppState, prompt string) {
 	s.startNewThread(st)
 	s.syncDraft(st)
 	if s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
-		s.DraftText = joinDrafts(prompt, s.DraftText)
+		s.DraftText = state.JoinDrafts(prompt, s.DraftText)
 	}
 	s.touch()
 }

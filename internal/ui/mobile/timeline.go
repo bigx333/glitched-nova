@@ -544,6 +544,9 @@ type toolCall struct {
 func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
 	v := toolview.Of(it, "", names)
 	call := toolCall{id: it.ID, title: v.Title, view: titleParts{v.Head, v.Tail}, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	if timeline.Denied(it) {
+		call.phase = "" // It says so, and nothing failed.
+	}
 	if it.DurationMs > 0 {
 		call.took, call.long = timeline.FormatDuration(it.DurationMs), timeline.TookLong(it.DurationMs)
 	}

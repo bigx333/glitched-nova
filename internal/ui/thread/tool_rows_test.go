@@ -139,3 +139,14 @@ func TestToDoUpdatesAreOneRow(t *testing.T) {
 		t.Errorf("%d lines: %q", n, tt.Texts())
 	}
 }
+
+// A call that the user refused didn't fail, and wasn't made either.
+func TestDeniedCallSaysSo(t *testing.T) {
+	_, tt := toolRowChat(t, &mockBackend{}, 640, protocol.TurnItem{
+		ID: "d", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make deploy", Error: protocol.DeniedByUser,
+	})
+	clickText(t, tt, "Ran a command · 1 denied")
+	if !tt.HasText("denied") || tt.HasText("failed") {
+		t.Errorf("shows %q", tt.Texts())
+	}
+}

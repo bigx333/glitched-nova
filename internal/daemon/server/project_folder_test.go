@@ -337,7 +337,7 @@ func TestProjectFolderRefusals(t *testing.T) {
 	f := newFolderFixture(t)
 	other := f.newRepo("other")
 	_, err := f.set(f.at("nowhere"))
-	f.refused(err, "nowhere", "no such file")
+	f.refused(err, "nowhere", "There is no folder")
 	file := f.at("file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)

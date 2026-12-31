@@ -211,6 +211,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 	cs := newComposerStateFor(st, threadID)
+	cs.takeDraft(st, threadID)
+	cs.keepDraft(c, st)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
@@ -408,7 +410,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, timelineEnd, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
@@ -518,8 +520,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
 						toEnd()
 					}
+					view, docked := root.Size(), dock.Size()
+					// The header stays, and two lines of the conversation.
+					const above = theme.HeaderHeight + theme.Space16 + timelineEnd + 2*composerLineHeight
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
+						Room:      func() float32 { return view.Get().Height - docked.Get().Height - above },
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
@@ -2185,6 +2191,9 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
+// timelineEnd is the space under the last message.
+const timelineEnd float32 = 48
+
 func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
@@ -2233,7 +2242,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 							return
 						}
 						col := p.TextMuted
-						if item.Phase == protocol.TurnPhaseFailed {
+						if item.Phase == protocol.TurnPhaseFailed && !timeline.Denied(item) {
 							col = p.Danger
 						}
 						theme.Icon(view.Icon, theme.IconControl, col)
@@ -2264,6 +2273,9 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					})
 					if failure := timeline.ToolFailure(item); failure != "" {
 						ui.Row().Style(mygostyle.NoShrink(true)).Children(func() { theme.TonalChip(theme.ToneDanger, failure) })
+					}
+					if timeline.Denied(item) {
+						theme.Label(theme.Small, "denied", p.TextMuted).Style(mygostyle.NoShrink(true))
 					}
 					if timeline.TookLong(item.DurationMs) {
 						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
@@ -2855,19 +2867,12 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
 	for _, a := range attachments {
+		att := a.file()
+		att.ThreadID, att.CreatedAt = threadID, now
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.SHA256, a.Thumb)
 		cacheSentCard(a.ID, a.SHA256, a.Card)
-		atts = append(atts, protocol.Attachment{
-			ID:        a.ID,
-			ThreadID:  threadID,
-			Filename:  a.Filename,
-			LocalPath: a.Path,
-			MimeType:  a.MimeType,
-			Size:      a.Size,
-			SHA256:    a.SHA256,
-			CreatedAt: now,
-		})
+		atts = append(atts, att)
 	}
 
 	return attIDs, atts

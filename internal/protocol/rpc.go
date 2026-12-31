@@ -7,7 +7,6 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -63,7 +62,10 @@ func (e *RPCError) Error() string {
 	if e == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+	if e.Message == "" {
+		return string(e.Code)
+	}
+	return e.Message // Users read it. Programs go by Code.
 }
 
 // UnknownMethod reports the answer of a hub, or of a machine behind it, that
