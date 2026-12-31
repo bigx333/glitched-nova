@@ -7,7 +7,6 @@ package toolview
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"path"
@@ -18,26 +17,58 @@ import (
 	"unicode"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // Field is a labelled line of an opened call.
-type Field struct {
-	Label, Value string
-	Long         bool // has the label above it rather than beside it
+type Field struct{ Label, Value string }
+
+// Todo is an item of a to-do list.
+type Todo struct {
+	Text  string
+	State TodoState
 }
+
+// TodoState is how far a to-do is.
+type TodoState uint8
+
+const (
+	TodoOpen TodoState = iota
+	TodoActive
+	TodoDone
+	TodoCanceled
+)
 
 // View is a tool call as the chat shows it.
 type View struct {
 	Icon    string
-	Title   string // "Read timeline.go"
+	Title   string // "Read internal/ui/thread/timeline.go"
 	Command string // of a shell call, all of it
 	Old     string // text that an edit replaced
 	New     string // and by what
+	Todos   []Todo // the list as the call left it
 	Fields  []Field
 }
 
-// Names returns the title of a thread, or "".
-type Names func(threadID string) string
+// Names tells what the app knows of the things that calls are about.
+type Names struct {
+	Thread func(id string) string   // the title of a thread, or ""
+	Path   func(file string) string // a file's path from the project's folder on
+}
+
+func (n Names) thread(id string) string {
+	if n.Thread == nil {
+		return ""
+	}
+	return n.Thread(id)
+}
+
+func (n Names) path(file string) string {
+	if n.Path == nil {
+		return file
+	}
+	return n.Path(file)
+}
 
 // Of puts a call into words. input is all of its arguments if the hub has them,
 // or "".
@@ -55,9 +86,19 @@ func Of(it protocol.TurnItem, input string, names Names) View {
 	if !whole && len(args) == 0 && summary != "" && !strings.HasPrefix(summary, "{") && summary != it.ToolName && len(spec.keys) > 0 {
 		args = object{{spec.keys[0], summary}} // the hub picked the main argument
 	}
-	running := it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning
-
 	v := View{Icon: spec.icon}
+	if state.IsVisualPreviewTool(it.ToolName) {
+		v.Title = "Previewed visual"
+		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			v.Title = "Previewing visual"
+		}
+		v.Fields = args.fields(names)
+		return v
+	}
+	if IsTodos(it) {
+		v.Title, v.Todos = spec.with, args.todos()
+		return v
+	}
 	if !known {
 		v.Title = Words(name)
 		if server != "" {
@@ -80,12 +121,13 @@ func Of(it protocol.TurnItem, input string, names Names) View {
 	if object == "" && spec.arg == file && len(it.TouchedPaths) > 0 {
 		object = it.TouchedPaths[0]
 	}
-	v.Title = spec.sentence(object, running, names)
+	v.Title = spec.sentence(object, names)
 	if spec.arg == file && len(it.TouchedPaths) > 1 {
 		v.Title += fmt.Sprintf(" and %d more", len(it.TouchedPaths)-1)
 	}
 	rest := slices.DeleteFunc(slices.Clone(args), func(m member) bool {
-		return m.key == key && spec.arg == command
+		file, _ := m.value.(string)
+		return m.key == key && spec.arg == command || file != "" && slices.Contains(it.TouchedPaths, file) // has a button
 	})
 	if spec.arg == command {
 		v.Command = object
@@ -114,11 +156,13 @@ func lookup(name, server string) (tool, bool) {
 	return tool{icon: "wrench.and.screwdriver"}, false
 }
 
-func (t tool) sentence(object string, running bool, names Names) string {
+func (t tool) sentence(object string, names Names) string {
 	switch t.arg {
 	case file:
 		if object != "" {
-			object = path.Base(strings.TrimRight(object, "/"))
+			if object = names.path(object); strings.HasPrefix(object, "/") {
+				object = path.Base(object) // The opened call says where.
+			}
 		}
 	case quoted:
 		if object != "" {
@@ -133,27 +177,18 @@ func (t tool) sentence(object string, running bool, names Names) string {
 			object = strings.TrimSuffix(strings.TrimPrefix(u.Host, "www.")+u.Path, "/")
 		}
 	}
-	form := t.done
-	if running {
-		form = t.doing
-	}
-	if !strings.Contains(form, "%") {
-		return form
-	}
 	if object = oneLine(object); object == "" {
 		return t.none
 	}
-	return strings.Replace(form, "%", object, 1)
+	return strings.Replace(t.with, "%", object, 1)
 }
 
 func threadName(id string, names Names) string {
 	if id == "" {
 		return ""
 	}
-	if names != nil {
-		if title := names(id); title != "" {
-			return title
-		}
+	if title := names.thread(id); title != "" {
+		return title
 	}
 	if strings.HasPrefix(id, "thr_") || strings.Contains(id, ", ") {
 		return "another thread"
@@ -227,12 +262,25 @@ func Words(name string) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// longValue is from where on a value stands under its label.
-const longValue = 60
+// opaque matches IDs that only a program can read.
+var opaque = regexp.MustCompile(`^(?:[a-z]{2,8}_[A-Za-z0-9-]+|[0-9a-f]{8}-[0-9a-f-]{27})$`)
+
+// withoutIDs leaves out the IDs of a thing that has a code, a title or a name
+// too, and that a call went well: its sign says it.
+func (o object) withoutIDs() object {
+	named := o.text("code", "identifier", "title", "name", "url") != ""
+	return slices.DeleteFunc(slices.Clone(o), func(m member) bool {
+		if m.key == "ok" && m.value == true {
+			return true
+		}
+		id, _ := m.value.(string)
+		return named && opaque.MatchString(id) && strings.HasSuffix(strings.ToLower(m.key), "id")
+	})
+}
 
 func (o object) fields(names Names) []Field {
 	var out []Field
-	for _, m := range o {
+	for _, m := range o.withoutIDs() {
 		value := readable(m.value, 0)
 		if value == "" {
 			continue
@@ -241,12 +289,68 @@ func (o object) fields(names Names) []Field {
 		if name, ok := strings.CutSuffix(label, " ID"); ok {
 			label = name
 		}
-		if names != nil {
-			if title := names(value); title != "" {
-				value = title
-			}
+		value = cmp.Or(names.thread(value), value)
+		if strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") {
+			value = names.path(value)
 		}
-		out = append(out, Field{Label: label, Value: value, Long: len(value) > longValue || strings.Contains(value, "\n")})
+		out = append(out, Field{Label: label, Value: value})
+	}
+	return out
+}
+
+// IsTodos reports whether a call writes the agent's to-do list.
+func IsTodos(it protocol.TurnItem) bool {
+	name, server := splitName(cmp.Or(it.ToolName, it.Title))
+	if server == "nova" && name == "tool_call" {
+		args, _ := parseObject(it.InputSummary)
+		name = args.text("name", "tool")
+	}
+	spec, _ := lookup(name, server)
+	return spec.with == todos.with
+}
+
+// MergeTodos leaves only the last of updates of the to-do list that directly
+// follow each other. One that failed stays.
+func MergeTodos(items []protocol.TurnItem) []protocol.TurnItem {
+	out := make([]protocol.TurnItem, 0, len(items))
+	for _, it := range items {
+		if n := len(out); n > 0 && out[n-1].Phase != protocol.TurnPhaseFailed && it.Phase != protocol.TurnPhaseFailed && IsTodos(out[n-1]) && IsTodos(it) {
+			out[n-1] = it
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func (o object) todos() []Todo {
+	var list []any
+	for _, key := range []string{"todos", "items", "plan", "tasks"} {
+		if l, ok := o.get(key).([]any); ok {
+			list = l
+			break
+		}
+	}
+	var out []Todo
+	for _, e := range list {
+		item, _ := e.(object)
+		text := oneLine(item.text("content", "title", "step", "text", "description"))
+		if text == "" {
+			continue
+		}
+		t := Todo{Text: text}
+		switch strings.ToLower(item.text("status", "state")) {
+		case "completed", "done", "complete":
+			t.State = TodoDone
+		case "in_progress", "inprogress", "active", "running":
+			t.State = TodoActive
+		case "canceled", "cancelled":
+			t.State = TodoCanceled
+		}
+		if item.get("completed") == true || item.get("done") == true {
+			t.State = TodoDone
+		}
+		out = append(out, t)
 	}
 	return out
 }
@@ -289,7 +393,7 @@ func readable(v any, depth int) string {
 		return strings.Join(parts, "\n")
 	case object:
 		var parts []string
-		for _, m := range v {
+		for _, m := range v.withoutIDs() {
 			if s := readable(m.value, depth+1); s != "" {
 				if strings.Contains(s, "\n") {
 					s = "\n" + s
@@ -306,17 +410,6 @@ func readable(v any, depth int) string {
 		return strings.Join(parts, "\n")
 	}
 	return fmt.Sprint(v)
-}
-
-// Input returns all the arguments of a call that the hub has kept, or "".
-func Input(it protocol.TurnItem) string {
-	var meta struct {
-		Input json.RawMessage `json:"input"`
-	}
-	if len(it.Meta) == 0 || json.Unmarshal(it.Meta, &meta) != nil || !strings.HasPrefix(string(meta.Input), "{") {
-		return ""
-	}
-	return string(meta.Input)
 }
 
 // PreviewLines is how much of a long text an opened call shows at first.

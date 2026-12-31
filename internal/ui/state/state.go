@@ -396,6 +396,7 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[ItemKey]CommandOutput
+	ToolInputs                 map[ItemKey]ToolInput
 	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.

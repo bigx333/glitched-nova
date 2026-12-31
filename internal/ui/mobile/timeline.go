@@ -12,6 +12,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
@@ -117,9 +118,10 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) {
 			continue
 		}
-		for i, it := range row.entry.Items {
+		items := toolview.MergeTodos(row.entry.Items)
+		for i, it := range items {
 			call := newToolCall(it, names)
-			call.last = i == len(row.entry.Items)-1
+			call.last = i == len(items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
 		}
 	}
@@ -171,7 +173,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
 		_ = s.track()
-		return built.Get().withOpenCalls(s.ExpandedItems, threadTitles(st))
+		return built.Get().withOpenCalls(s.ExpandedItems, panes.ToolNames(st, threadID))
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
@@ -504,7 +506,11 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, stats.Label(), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				// What failed stays to be seen where the line is too long.
+				Label(MetaStrong, stats.What, ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				if how := stats.How(); how != "" {
+					theme.Tabular(Label(MetaStrong, how, ink)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				}
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -517,16 +523,6 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
-// threadTitles names the threads that calls are about.
-func threadTitles(st *state.AppState) toolview.Names {
-	return func(id string) string {
-		if th, ok := st.FindThread(id); ok && th != nil {
-			return th.Title
-		}
-		return ""
-	}
-}
-
 // toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
 	id, title, detail, err string
@@ -537,7 +533,7 @@ type toolCall struct {
 }
 
 func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
-	call := toolCall{id: it.ID, title: toolview.Of(it, toolview.Input(it), names).Title, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	call := toolCall{id: it.ID, title: toolview.Of(it, "", names).Title, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
 	if it.DurationMs > 0 {
 		call.took = timeline.FormatDuration(it.DurationMs)
 	}

@@ -2515,6 +2515,7 @@ type codexItemPayload struct {
 	Server           string `json:"server"`
 	Tool             string `json:"tool"`
 	Query            string `json:"query"`
+	Arguments        json.RawMessage `json:"arguments"`
 	Error            codexWord `json:"error"`
 	Changes          []struct {
 		Path string `json:"path"`
@@ -2561,6 +2562,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 			ToolName:     toolName,
 			Title:        title,
 			InputSummary: summary,
+			InputJSON:    it.input(),
 			TouchedPaths: paths,
 		},
 	})
@@ -2660,6 +2662,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 			ToolName:      toolName,
 			Title:         title,
 			InputSummary:  summary,
+			InputJSON:     it.input(),
 			OutputPreview: truncatePreview(it.AggregatedOutput, 500),
 			TouchedPaths:  paths,
 			ExitCode:      it.ExitCode,
@@ -2985,6 +2988,22 @@ func (s *codexSession) launchPromptSuggestionSample(nativeThreadID, turnID, runI
 			},
 		})
 	}()
+}
+
+// input returns the arguments of the call as a JSON object, or "".
+func (it codexItemPayload) input() string {
+	switch it.Type {
+	case "mcpToolCall":
+		if args := bytes.TrimSpace(it.Arguments); bytes.HasPrefix(args, []byte("{")) {
+			return string(args)
+		}
+	case "commandExecution":
+		if cmd := formatCodexCommand(it.Command); cmd != "" {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			return string(raw)
+		}
+	}
+	return ""
 }
 
 func describeCodexItem(it codexItemPayload) (protocol.TurnItemKind, string, string, string, []string) {

@@ -100,3 +100,24 @@ func (s *AppState) threadInUse(threadID string) bool {
 	}
 	return slices.ContainsFunc(s.Tabs, func(t Tab) bool { return t.Route.Kind == RouteThread && t.Route.ID == threadID })
 }
+
+// ToolInput is what the hub has of the arguments of an opened tool call.
+type ToolInput struct {
+	JSON  string // "" while it loads, and if the hub has none
+	Ended bool   // It was asked for after the call ended, so it is the last.
+}
+
+// maxToolInputs is how many calls' arguments are kept. They load again when a
+// call is opened.
+const maxToolInputs = 200
+
+// SetToolInput keeps the arguments of a tool call.
+func (s *AppState) SetToolInput(key ItemKey, in ToolInput) {
+	if _, ok := s.ToolInputs[key]; s.ToolInputs == nil || !ok && len(s.ToolInputs) >= maxToolInputs {
+		s.ToolInputs = make(map[ItemKey]ToolInput)
+	}
+	s.ToolInputs[key] = in
+	if in.JSON != "" {
+		s.Touch(DomainData)
+	}
+}

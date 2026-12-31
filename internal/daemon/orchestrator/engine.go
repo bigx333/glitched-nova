@@ -37,6 +37,7 @@ import (
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 )
 
@@ -4673,8 +4674,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if tc.Title != "" {
 			item.Title = tc.Title
 		}
-		if tc.InputSummary != "" {
-			item.InputSummary = tc.InputSummary
+		// The secrets in it are hidden by now, so a cut can't leave half of one.
+		input, summary := toolinput.Keep(cmp.Or(tc.ToolName, item.ToolName), tc.InputJSON, tc.InputSummary)
+		if summary != "" {
+			item.InputSummary = summary
+		}
+		if len(input) > 0 {
+			item.Meta = input
 		}
 		if tc.OutputPreview != "" {
 			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)

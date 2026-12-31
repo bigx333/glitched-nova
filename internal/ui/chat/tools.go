@@ -1,15 +1,20 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/toolview"
 )
 
 const (
@@ -42,8 +47,62 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not
 // while it runs: what is loaded would lack what comes meanwhile.
 func OffersFullOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {
-	ended := item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed
-	return ended && !st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}].Full
+	return toolEnded(item) && !st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}].Full && outputCut(item, ToolOutput(st, threadID, item))
+}
+
+func toolEnded(item protocol.TurnItem) bool {
+	return item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed
+}
+
+// maxPreview is how much of an output the hub keeps with a call.
+const maxPreview = 4096
+
+// outputCut reports whether shown isn't all that a call has printed.
+func outputCut(item protocol.TurnItem, shown string) bool {
+	switch {
+	case shown == "":
+		// A command may have printed what only the hub knows of.
+		return item.JournalLength > 0 || item.Kind == protocol.TurnItemCommand && item.Error == ""
+	case item.JournalLength > 0:
+		return int64(len(shown)) < item.JournalLength
+	}
+	return strings.HasSuffix(shown, "...") || len(shown) >= maxPreview
+}
+
+// ToolInput returns the arguments of a call that LoadToolInput has loaded, or
+// "". The call's summary has a part of them.
+func ToolInput(st *state.AppState, threadID, itemID string) string {
+	return st.ToolInputs[state.ItemKey{ThreadID: threadID, ItemID: itemID}].JSON
+}
+
+// LoadToolInput loads the arguments of a call that is opened. An older hub, or
+// a machine that is away, doesn't give them: the call's summary shows then.
+func LoadToolInput(st *state.AppState, run state.RunCall, threadID string, item protocol.TurnItem) {
+	key := state.ItemKey{ThreadID: threadID, ItemID: item.ID}
+	have, asked := st.ToolInputs[key]
+	if item.ID == "" || item.Phase == protocol.TurnPhaseForming || asked && (have.Ended || !toolEnded(item)) {
+		return
+	}
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	if hub == nil {
+		return
+	}
+	st.SetToolInput(key, state.ToolInput{JSON: have.JSON, Ended: toolEnded(item)})
+	var res protocol.ThreadReadToolInputResult
+	run(20*time.Second, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadReadToolInput, protocol.ThreadReadToolInputParams{ThreadID: threadID, ItemID: item.ID}, &res)
+	}, func(err error) {
+		if st.HubEpoch() != epoch {
+			return
+		}
+		if err != nil {
+			delete(st.ToolInputs, key) // Opening it again tries again.
+			return
+		}
+		if res.Input != "" {
+			st.SetToolInput(key, state.ToolInput{JSON: res.Input, Ended: st.ToolInputs[key].Ended})
+		}
+	})
 }
 
 // LoadToolOutput loads all that a tool call has printed.
@@ -108,4 +167,39 @@ func ReadToolOutput(ctx context.Context, backend state.Backend, threadID, itemID
 		return start.String() + end.String(), nil
 	}
 	return strings.ToValidUTF8(fmt.Sprintf("%s\n\n… %d KB left out …\n\n%s", start.String(), (left+1023)/1024, end.String()), ""), nil
+}
+
+// RawLabel names the button that switches an opened call between the way the
+// hub has it and the readable one.
+func RawLabel(raw bool) string {
+	if raw {
+		return "Readable"
+	}
+	return "Raw"
+}
+
+// RawTool returns a call as the hub has it: its name, arguments, output and
+// error.
+func RawTool(st *state.AppState, threadID string, item protocol.TurnItem) []string {
+	return slices.DeleteFunc([]string{
+		cmp.Or(item.ToolName, item.Title), cmp.Or(ToolInput(st, threadID, item.ID), item.InputSummary), ToolOutput(st, threadID, item), item.Error,
+	}, func(s string) bool { return s == "" })
+}
+
+// TodoSign returns the sign of a to-do, with its color and that of the text.
+func TodoSign(s toolview.TodoState, p theme.Palette) (sign string, tint, ink style.Color) {
+	switch s {
+	case toolview.TodoDone:
+		return "checkmark.circle", p.SuccessInk, p.TextMuted
+	case toolview.TodoActive:
+		return "circle.inset.filled", p.AccentInk, p.Text
+	case toolview.TodoCanceled:
+		return "xmark", p.TextMuted, p.TextMuted
+	}
+	return "circle", p.TextMuted, p.Text
+}
+
+// TodoLabel is a to-do for a screen reader.
+func TodoLabel(t toolview.Todo) string {
+	return t.Text + ", " + [...]string{"to do", "in progress", "done", "canceled"}[t.State]
 }

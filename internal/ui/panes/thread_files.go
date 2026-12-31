@@ -15,6 +15,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -44,6 +45,20 @@ func ShownPath(st *state.AppState, threadID, file string) string {
 		return inside
 	}
 	return file
+}
+
+// ToolNames tells how to call the threads and files that tool calls of a thread
+// are about.
+func ToolNames(st *state.AppState, threadID string) toolview.Names {
+	return toolview.Names{
+		Thread: func(id string) string {
+			if th, ok := st.FindThread(id); ok && th != nil {
+				return th.Title
+			}
+			return ""
+		},
+		Path: func(file string) string { return ShownPath(st, threadID, file) },
+	}
 }
 
 // ListFolder returns a function that reads what is in the folder dir of a

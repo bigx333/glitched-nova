@@ -6,11 +6,13 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/visual"
 )
 
@@ -473,13 +475,18 @@ func ErrorDetail(m protocol.Message) string {
 type ClusterStats struct {
 	Total, Running, Failed int
 	Ms                     int64
+	What                   string // "Ran 2 commands, read 3 files"
 }
 
 // Stats sums up items.
 func Stats(items []protocol.TurnItem) ClusterStats {
-	s := ClusterStats{Total: len(items)}
+	var s ClusterStats
 	for _, it := range items {
 		s.Ms += it.DurationMs
+	}
+	items = toolview.MergeTodos(items)
+	s.Total, s.What = len(items), whatWasDone(items)
+	for _, it := range items {
 		switch it.Phase {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
@@ -490,34 +497,98 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 	return s
 }
 
-// Label is the line that stands for a collapsed cluster.
-func (s ClusterStats) Label() string {
-	label := fmt.Sprintf("%d tool action", s.Total)
-	if s.Total != 1 {
-		label += "s"
+// deed is what calls of a kind did: % stands for how many, or for "a" one.
+type deed struct{ one, more string }
+
+var (
+	usedTools = deed{"used a tool", "used % tools"}
+	deeds     = map[protocol.TurnItemKind]deed{
+		protocol.TurnItemCommand:   {"ran a command", "ran % commands"},
+		protocol.TurnItemFileRead:  {"read a file", "read % files"},
+		protocol.TurnItemFileEdit:  {"edited a file", "edited % files"},
+		protocol.TurnItemSearch:    {"searched once", "searched % times"},
+		protocol.TurnItemWebSearch: {"searched the web", "searched the web % times"},
+		protocol.TurnItemSubagent:  {"asked a helper", "asked % helpers"},
 	}
-	// Failures come first: a narrow line may be cut at its end.
-	if s.Failed > 0 {
-		label += fmt.Sprintf(" · %d failed", s.Failed)
+	updatedTodos = deed{"updated to-dos", "updated to-dos"}
+)
+
+// maxDeeds is how many kinds of calls a cluster's line names.
+const maxDeeds = 3
+
+// whatWasDone counts calls by kind, in the order they first came.
+func whatWasDone(items []protocol.TurnItem) string {
+	var order []deed
+	count, files := map[deed]int{}, map[deed]map[string]bool{}
+	for _, it := range items {
+		d, ok := deeds[it.Kind]
+		if !ok {
+			d = usedTools
+		}
+		if toolview.IsTodos(it) {
+			d = updatedTodos
+		}
+		if !slices.Contains(order, d) {
+			order = append(order, d)
+			files[d] = map[string]bool{}
+		}
+		if isFile := it.Kind == protocol.TurnItemFileRead || it.Kind == protocol.TurnItemFileEdit; !isFile || len(it.TouchedPaths) == 0 {
+			count[d]++
+			continue
+		}
+		for _, path := range it.TouchedPaths {
+			if !files[d][path] {
+				files[d][path] = true
+				count[d]++
+			}
+		}
 	}
-	if s.Running > 0 {
-		label += fmt.Sprintf(" · %d running", s.Running)
+	others := 0
+	if len(order) > maxDeeds {
+		for _, d := range order[maxDeeds-1:] {
+			others += count[d]
+		}
+		order = order[:maxDeeds-1]
 	}
-	if s.Ms > 0 {
-		label += " · " + FormatDuration(s.Ms)
+	var parts []string
+	for _, d := range order {
+		if n := count[d]; n == 1 {
+			parts = append(parts, d.one)
+		} else {
+			parts = append(parts, strings.Replace(d.more, "%", strconv.Itoa(n), 1))
+		}
 	}
-	return label
+	if others > 0 {
+		parts = append(parts, fmt.Sprintf("%d other actions", others))
+	}
+	what := strings.Join(parts, ", ")
+	if what == "" {
+		return ""
+	}
+	return strings.ToUpper(what[:1]) + what[1:]
 }
 
-// ToolTitle names a tool call.
-func ToolTitle(it protocol.TurnItem) string {
-	if state.IsVisualPreviewTool(it.ToolName) {
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			return "Previewing visual"
-		}
-		return "Previewed visual"
+// Label is the line that stands for a collapsed cluster.
+func (s ClusterStats) Label() string {
+	if how := s.How(); how != "" {
+		return s.What + " · " + how
 	}
-	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
+	return s.What
+}
+
+// How says how the calls went and how long they took.
+func (s ClusterStats) How() string {
+	var parts []string
+	if s.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", s.Failed))
+	}
+	if s.Running > 0 {
+		parts = append(parts, fmt.Sprintf("%d running", s.Running))
+	}
+	if s.Ms > 0 {
+		parts = append(parts, FormatDuration(s.Ms))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".

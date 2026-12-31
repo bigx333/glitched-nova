@@ -3,7 +3,6 @@ package mobile
 import (
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -27,6 +26,7 @@ type toolSheet struct {
 type toolPage struct {
 	key     state.ItemKey
 	loading *ui.Signal[bool] // all of the output
+	raw     *ui.Signal[bool] // shows the call as the hub has it
 }
 
 func (sh *toolSheet) leaveHub() {
@@ -39,7 +39,7 @@ func (s *Shell) openToolCall(threadID, itemID string) {
 	key := state.ItemKey{ThreadID: threadID, ItemID: itemID}
 	pg := sh.pages[key]
 	if pg == nil {
-		pg = &toolPage{key: key, loading: ui.NewSignal(false)}
+		pg = &toolPage{key: key, loading: ui.NewSignal(false), raw: ui.NewSignal(false)}
 		if sh.pages == nil {
 			sh.pages = make(map[state.ItemKey]*toolPage)
 		}
@@ -72,120 +72,190 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 		return last
 	}, nil).Get
 
-	ui.DynamicOn(func() string { return toolview.Of(item(), toolview.Input(item()), threadTitles(st)).Title }, func(title string) {
+	// Again once it ends: an agent may add to what it asked.
+	ui.DynamicOn(func() protocol.TurnItemPhase { return item().Phase }, func(protocol.TurnItemPhase) {
+		chat.LoadToolInput(st, phoneRunCall(st), pg.key.ThreadID, ui.Untrack(item))
+	})
+	names := panes.ToolNames(st, pg.key.ThreadID)
+	track := func() {
+		_ = st.Track(state.DomainData)
+		_ = st.TrackThreadMessages(pg.key.ThreadID) // other threads' output may push this one out
+	}
+	ui.DynamicOn(func() string { return toolview.Of(item(), "", names).Title }, func(title string) {
 		messageHeader(title, func() {
 			Button("mobile-tool-done", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Done"}).OnClick(func() { sh.open.Set(false) })
 		})
 	})
 	messageBody(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-			ui.DynamicOn(func() toolCall { return newToolCall(item(), threadTitles(st)) }, func(call toolCall) {
-				if call.failure != "" || call.took != "" {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						if call.failure != "" {
-							Label(MetaStrong, call.failure, theme.Roles.DangerInk)
-						}
-						if call.took != "" {
-							theme.Tabular(Label(Meta, call.took, theme.Roles.TextMuted))
-						}
-					})
-				}
-				it := ui.Untrack(item)
-				view := toolview.Of(it, toolview.Input(it), threadTitles(st))
-				if view.Command != "" {
-					codeWell(func() { Label(Mono, view.Command, theme.Roles.Text).Selectable() })
-				}
-				if view.Old != "" || view.New != "" {
-					codeWell(func() {
-						if view.Old != "" {
-							Label(Mono, "− "+strings.ReplaceAll(view.Old, "\n", "\n− "), theme.Roles.DiffDel).Selectable()
-						}
-						if view.New != "" {
-							Label(Mono, "+ "+strings.ReplaceAll(view.New, "\n", "\n+ "), theme.Roles.DiffAdd).Selectable()
-						}
-					})
-				}
-				renderToolFields(view.Fields)
-			})
-			ui.DynamicOnFunc(func() []string { return item().TouchedPaths }, func(paths []string) {
-				if len(paths) == 0 {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			ui.DynamicOn(func() [2]string { c := newToolCall(item(), names); return [2]string{c.failure, c.took} }, func(c [2]string) {
+				failure, took := c[0], c[1]
+				if failure == "" && took == "" {
 					return
 				}
-				Group(func() {
-					for _, file := range paths {
-						name, folder := path.Base(file), path.Dir(file)
-						if folder == "." {
-							folder = ""
-						}
-						GroupRow("mobile-tool-file-"+file, GroupRowSpec{
-							Leading: func() { IconTile("doc.text", nil) }, Title: name, Subtitle: folder, Chevron: true, AccessLabel: "Open " + file,
-						}).OnClick(func() {
-							mygo.Haptics.Selection()
-							sh.open.Set(false)
-							panes.OpenFileFromChat(st, pg.key.ThreadID, file, 0)
-						})
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					if failure != "" {
+						Label(MetaStrong, failure, theme.Roles.DangerInk)
+					}
+					if took != "" {
+						theme.Tabular(Label(Meta, took, theme.Roles.TextMuted))
 					}
 				})
-			}, slices.Equal)
-			ui.Show(func() bool {
-				_ = st.Track(state.DomainData)
-				_ = st.TrackThreadMessages(pg.key.ThreadID)
-				it := item()
-				return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, pg.key.ThreadID, it)
-			}, func() { renderToolOutput(st, pg, item) })
+			})
+			ui.Show(pg.raw.Get, func() {
+				ui.Dynamic(func() {
+					track()
+					codeWell(func() {
+						for _, part := range chat.RawTool(st, pg.key.ThreadID, item()) {
+							Label(Mono, part, theme.Roles.TextSecondary).Selectable()
+						}
+					})
+				})
+			}, func() {
+				renderToolAsked(st, sh, pg, item, names)
+				ui.Show(func() bool {
+					track()
+					it := item()
+					if toolview.IsTodos(it) && it.Error == "" {
+						return false // The list says it.
+					}
+					return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, pg.key.ThreadID, it)
+				}, func() { renderToolOutput(st, pg, item, names, track) })
+			})
+			renderToolActions(st, pg, item, track)
 		})
 	})
 }
 
-func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem) {
-	track := func() {
+// renderToolAsked shows what the call was asked to do.
+func renderToolAsked(st *state.AppState, sh *toolSheet, pg *toolPage, item func() protocol.TurnItem, names toolview.Names) {
+	type asked struct{ tool, title, summary, input string }
+	ui.DynamicOn(func() asked {
 		_ = st.Track(state.DomainData)
-		_ = st.TrackThreadMessages(pg.key.ThreadID) // other threads' output may push this one out
-	}
+		it := item()
+		return asked{it.ToolName, it.Title, it.InputSummary, chat.ToolInput(st, pg.key.ThreadID, it.ID)}
+	}, func(a asked) {
+		view := toolview.Of(ui.Untrack(item), a.input, names)
+		if view.Command == "" && view.Old == "" && view.New == "" && len(view.Todos) == 0 && len(view.Fields) == 0 {
+			return
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+			if view.Command != "" {
+				codeWell(func() { Label(Mono, view.Command, theme.Roles.Text).Selectable() })
+			}
+			if view.Old != "" || view.New != "" {
+				codeWell(func() {
+					for _, line := range toolview.Diff(view.Old, view.New) {
+						ink := theme.Roles.TextSecondary
+						switch line.Mark {
+						case '-':
+							ink = theme.Roles.DangerInk
+						case '+':
+							ink = theme.Roles.DiffAdd
+						}
+						Label(Mono, line.Text, ink).Selectable()
+					}
+				})
+			}
+			if len(view.Todos) > 0 {
+				Group(func() {
+					for _, todo := range view.Todos {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(10, ScreenMargin), style.Gap(rowGap)).Label(chat.TodoLabel(todo)).Children(func() {
+							ui.Dynamic(func() {
+								sign, tint, _ := chat.TodoSign(todo.State, theme.Current())
+								theme.Icon(sign, IconRow, tint).Style(style.NoShrink(true))
+							})
+							ink := theme.Roles.Text
+							if todo.State == toolview.TodoDone || todo.State == toolview.TodoCanceled {
+								ink = theme.Roles.TextMuted
+							}
+							Label(Body, todo.Text, ink).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+						})
+					}
+				})
+			}
+			renderToolFields(view.Fields)
+		})
+	})
+	ui.DynamicOnFunc(func() []string { return item().TouchedPaths }, func(paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		Group(func() {
+			for _, file := range paths {
+				name, folder := path.Base(file), path.Dir(names.Path(file))
+				if folder == "." {
+					folder = ""
+				}
+				GroupRow("mobile-tool-file-"+file, GroupRowSpec{
+					Leading: func() { IconTile("doc.text", nil) }, Title: name, Subtitle: folder, Chevron: true, AccessLabel: "Open " + file,
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					sh.open.Set(false)
+					panes.OpenFileFromChat(st, pg.key.ThreadID, file, 0)
+				})
+			}
+		})
+	}, slices.Equal)
+}
+
+func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem, names toolview.Names, track func()) {
 	output := func() string {
 		track()
 		return chat.ToolOutput(st, pg.key.ThreadID, item())
 	}
 	failed := func() string { return item().Error }
-	raw := ui.NewSignal(false)
-	readable := func() bool {
-		f, _ := toolview.Result(output(), nil)
-		return !raw.Get() && len(f) > 0 && failed() == ""
+	text := func() string {
+		_, s := toolview.Result(output(), names)
+		return s
 	}
-	Label(MetaStrong, "Result", theme.Roles.TextMuted)
-	defer Button("mobile-tool-raw", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Raw"}).OnClick(func() { raw.Set(!raw.Peek()) })
-	// Before the output, whose end may be far down.
-	ui.Show(func() bool {
-		track()
-		return chat.OffersFullOutput(st, pg.key.ThreadID, item())
-	}, func() {
-		ui.DynamicOn(pg.loading.Get, func(loading bool) {
-			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
-				if !loading {
-					chat.LoadToolOutput(st, phoneRunCall(st), pg.key, pg.loading)
-				}
+	hasFields := func() bool {
+		f, _ := toolview.Result(output(), names)
+		return len(f) > 0
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		Label(MetaStrong, "Result", theme.Roles.Text)
+		ui.Show(hasFields, func() {
+			ui.Dynamic(func() {
+				f, _ := toolview.Result(output(), names)
+				renderToolFields(f)
+			})
+		})
+		ui.Show(func() bool { return !hasFields() || failed() != "" }, func() {
+			codeWell(func() {
+				ui.Show(func() bool { return !hasFields() && (text() != "" || failed() == "") }, func() {
+					LabelBind(Mono, func() string { return nonEmpty(text(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
+				})
+				ui.Show(func() bool { return failed() != "" }, func() {
+					LabelBind(Mono, func() string {
+						if output() == "" {
+							return failed()
+						}
+						return "Error: " + failed()
+					}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
+				})
 			})
 		})
 	})
-	ui.Show(readable, func() {
-		ui.Dynamic(func() {
-			f, _ := toolview.Result(output(), threadTitles(st))
-			renderToolFields(f)
-		})
-		return
-	}, func() {
-		codeWell(func() {
-			ui.Show(func() bool { return output() != "" || failed() == "" }, func() {
-				LabelBind(Mono, func() string { return nonEmpty(output(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
-			})
-			ui.Show(func() bool { return failed() != "" }, func() {
-				LabelBind(Mono, func() string {
-					if output() == "" {
-						return failed()
+}
+
+// renderToolActions is the last line of the sheet.
+func renderToolActions(st *state.AppState, pg *toolPage, item func() protocol.TurnItem, track func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(4)).Children(func() {
+		ui.Show(func() bool {
+			track()
+			return chat.OffersFullOutput(st, pg.key.ThreadID, item())
+		}, func() {
+			ui.DynamicOn(pg.loading.Get, func(loading bool) {
+				Button("mobile-tool-load", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
+					if !loading {
+						chat.LoadToolOutput(st, phoneRunCall(st), pg.key, pg.loading)
 					}
-					return "Error: " + failed()
-				}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
+				})
 			})
+		})
+		ui.DynamicOn(pg.raw.Get, func(raw bool) {
+			Button("mobile-tool-raw", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: chat.RawLabel(raw)}).OnClick(func() { pg.raw.Set(!raw) })
 		})
 	})
 }
