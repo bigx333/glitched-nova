@@ -442,6 +442,9 @@ type Thread struct {
 	// AsksCaptain is set while the last that a crew thread told its Captain is a
 	// question without an answer.
 	AsksCaptain bool `json:"asksCaptain,omitempty"`
+	// AnsweredAt is when a run of the user last completed or failed, by the clock
+	// of its machine. Crew has none. The hub sets UnreadCount by it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`

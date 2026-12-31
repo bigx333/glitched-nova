@@ -236,6 +236,8 @@ type AppState struct {
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
 	chats []*shownChat   // See ShowChat.
+	// Away is set while the phone has another app in front, see SetAway.
+	Away bool
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -623,6 +625,15 @@ func (s *AppState) AttachWindow(win *mygo.Window) {
 	s.winMu.Lock()
 	s.win = win
 	s.winMu.Unlock()
+}
+
+// SetAway notes whether the phone has another app in front. A window tells that
+// by itself (ui.Context.WindowActive), but on a phone it stays active.
+func (s *AppState) SetAway(away bool) {
+	if s.Away != away {
+		s.Away = away
+		s.Touch(DomainNav)
+	}
 }
 
 // Window returns the attached *mygo.Window, or nil in headless mode.

@@ -813,6 +813,19 @@ func (b *clientBackend) SettleThread(ctx context.Context, id string, settled boo
 	return err
 }
 
+func (b *clientBackend) SawThread(ctx context.Context, id string, answeredAt *time.Time) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	if answeredAt == nil { // Left out, it would be all answers there are by then.
+		none := time.Unix(0, 0)
+		answeredAt = &none
+	}
+	_, err = cli.ThreadMarkRead(ctx, protocol.ThreadMarkReadParams{ID: id, AnsweredAt: answeredAt})
+	return err
+}
+
 func (b *clientBackend) MarkThreadRead(ctx context.Context, id string, unread bool) error {
 	cli, err := b.ready()
 	if err != nil {
