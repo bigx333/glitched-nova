@@ -55,7 +55,7 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	}
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
-	if err == nil && res.Answered && captain.HostID != "" {
+	if err == nil && res.Answered && captain.HostID != "" && there.Status == protocol.RequestStatusPending { // An answer sent again gives nothing.
 		err = s.notePickedAccess(context.WithoutCancel(ctx), hostID, p.ThreadID, captain.PermissionMode, p.Resolution.Access)
 	}
 	return res, err
@@ -63,8 +63,8 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 
 // notePickedAccess records that the Captain on hostID has the access picked, which
 // the user gave it with a plan, if the hub still has was for it. Its machine has
-// to say so too: the agent can have refused the answer, or this is an old one sent
-// again after another change. What a machine says never gives more by itself.
+// to say so too, as the agent can have refused the answer. What a machine says
+// never gives more by itself.
 func (s *Server) notePickedAccess(ctx context.Context, hostID, captainID string, was, picked protocol.PermissionMode) error {
 	var now protocol.Thread
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: captainID}, &now); err != nil {

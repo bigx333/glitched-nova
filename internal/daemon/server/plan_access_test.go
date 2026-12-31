@@ -89,9 +89,8 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 		t.Errorf("the thread has %+v, %v", th, err)
 	}
 
-	// The same answer, sent again after the user has lowered the access.
-	lower := ask
-	if _, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &lower}); err != nil {
+	// The same answer, sent again after the hub alone has lowered the access.
+	if err := hub.SetRemoteCaptainMode(ctx, h.thread, ask); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := answer(); err != nil {
