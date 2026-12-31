@@ -21,8 +21,8 @@ type bulk struct {
 	failed string      // e.g. "Not archived"
 	gone   bool        // what the hub took is deleted
 	// ask, if set, gets the threads the hub refused to delete because their
-	// sandboxes would go too. They don't count as failed.
-	ask func(ids []string, sandboxes []protocol.SandboxDeletePreview)
+	// sandboxes or the work of subagents would go too. They don't count as failed.
+	ask func(ids []string, sandboxes []protocol.SandboxDeletePreview, losses []protocol.WorkLoss)
 }
 
 func (tc bulk) run(st *state.AppState, ids []string) {
@@ -31,6 +31,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 	var lastErr error
 	var refused []string
 	var sandboxes []protocol.SandboxDeletePreview
+	var losses []protocol.WorkLoss
 	for _, id := range ids {
 		var was, tried protocol.Thread
 		if th, found := st.FindThread(id); found {
@@ -63,6 +64,9 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 						sandboxes = append(sandboxes, p)
 					}
 				}
+			} else if work := protocol.WorkLossesToConfirm(err); tc.ask != nil && len(work) > 0 {
+				refused = append(refused, id)
+				losses = append(losses, work...)
 			} else {
 				lastErr = err
 				if tc.undo != nil {
@@ -80,7 +84,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 				st.PushToast(state.ToastError, fmt.Sprintf("%s: %d of %d threads", tc.failed, len(ids)-ok-len(refused), len(ids)), lastErr.Error())
 			}
 			if len(refused) > 0 {
-				tc.ask(refused, sandboxes)
+				tc.ask(refused, sandboxes, losses)
 			}
 		})
 	}
@@ -244,7 +248,8 @@ func ConfirmDelete(st *state.AppState, ids []string, onConfirm func()) {
 	st.Touch(state.DomainModal)
 }
 
-// deleteThreads deletes threads, asking about the sandboxes that would go too.
+// deleteThreads deletes threads, asking about the sandboxes and the work that
+// would go too.
 func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeleteParams) {
 	bulk{
 		call: func(ctx context.Context, hub state.Backend, id string) error {
@@ -257,13 +262,20 @@ func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeletePa
 			st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", n))
 		},
 		failed: "Not deleted",
-		ask: func(refused []string, sandboxes []protocol.SandboxDeletePreview) {
+		ask: func(refused []string, sandboxes []protocol.SandboxDeletePreview, losses []protocol.WorkLoss) {
 			what := "this thread"
 			if len(refused) > 1 {
 				what = "these threads"
 			}
-			st.ConfirmSandboxDeletes(what, sandboxes, func(how protocol.ThreadDeleteParams) {
-				deleteThreads(st, refused, how)
+			again := func(how protocol.ThreadDeleteParams) { deleteThreads(st, refused, how) }
+			if len(sandboxes) == 0 {
+				st.ConfirmWorkLoss(what, losses, how, again)
+				return
+			}
+			// The hub asks about the work after this.
+			st.ConfirmSandboxDeletes(what, sandboxes, func(yes protocol.ThreadDeleteParams) {
+				yes.LoseWork = how.LoseWork
+				again(yes)
 			})
 		},
 	}.run(st, ids)

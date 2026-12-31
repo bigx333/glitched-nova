@@ -1,0 +1,137 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/protocol"
+)
+
+// lossyHub refuses a deletion with the next of refusals.
+type lossyHub struct {
+	BaseBackend
+	refusals  []error
+	threads   []protocol.ThreadDeleteParams
+	worktrees []protocol.WorktreeDeleteParams
+	preview   protocol.WorkLoss
+	noPreview error
+}
+
+func (b *lossyHub) refuse() error {
+	if len(b.refusals) == 0 {
+		return nil
+	}
+	err := b.refusals[0]
+	b.refusals = b.refusals[1:]
+	return err
+}
+
+func (b *lossyHub) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
+	b.threads = append(b.threads, p)
+	return b.refuse()
+}
+
+func (b *lossyHub) Call(_ context.Context, method string, params, result any) error {
+	switch method {
+	case protocol.MethodWorktreeDeletePreview:
+		*result.(*protocol.WorkLoss) = b.preview
+		return b.noPreview
+	case protocol.MethodWorktreeDelete:
+		b.worktrees = append(b.worktrees, params.(protocol.WorktreeDeleteParams))
+		return b.refuse()
+	}
+	return errors.New("unexpected " + method)
+}
+
+var (
+	oneLoss   = protocol.WorkLoss{ID: "one", Path: "/w/one", Branch: "nova/one", Changed: []string{"a.go"}, ChangedCount: 1}
+	otherLoss = protocol.WorkLoss{ID: "other", Path: "/w/other", Ignored: []string{".env"}, IgnoredCount: 1}
+)
+
+func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
+	be := &lossyHub{refusals: []error{
+		protocol.NewSandboxDeleteNeedsConfirm("", "", protocol.SandboxDeletePreview{Name: "blue-box"}),
+		protocol.NewWorkLossNeedsConfirm(oneLoss),
+		protocol.NewWorkLossNeedsConfirm(oneLoss, otherLoss), // it came since
+	}}
+	st, done := NewAppState(be), 0
+	st.DeleteThread(runNow, "t", func(err error) {
+		if err != nil {
+			t.Error(err)
+		}
+		done++
+	})
+	confirm(t, st)
+	if asked := confirm(t, st); !strings.Contains(asked, "/w/one") || !strings.Contains(asked, "1 file (a.go)") {
+		t.Errorf("asked %q", asked)
+	}
+	if done != 0 {
+		t.Fatal("it is done before the last question")
+	}
+	if asked := confirm(t, st); !strings.Contains(asked, "2 folders") || !strings.Contains(asked, ".env") {
+		t.Errorf("asked %q", asked)
+	}
+	want := protocol.ThreadDeleteParams{ID: "t", DeleteSandbox: true, LoseWork: []string{"one", "one", "other"}}
+	if done != 1 || st.Modal != nil || len(be.threads) != 4 || !reflect.DeepEqual(be.threads[3], want) {
+		t.Errorf("done %d, calls %+v", done, be.threads)
+	}
+}
+
+func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
+	w := protocol.Worktree{ID: "w", Branch: "nova/one"}
+	rift := protocol.WorkLoss{Path: "/w/one", Branch: "nova/one", Rift: true, Trash: "/w/.trash"}
+	for name, c := range map[string]struct {
+		hub      lossyHub
+		has      []string
+		not      string
+		loseWork [][]string // of the calls
+	}{
+		"clean": {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one"}}, has: []string{"The branch nova/one is kept."}, not: "Not committed", loseWork: [][]string{nil}},
+		"work":  {hub: lossyHub{preview: oneLoss}, has: []string{"is kept", "1 file (a.go)"}, loseWork: [][]string{{"one"}}},
+		"Rift":  {hub: lossyHub{preview: rift}, has: []string{"its branch nova/one goes with it", "/w/.trash", "rift gc"}, not: "is kept", loseWork: [][]string{nil}},
+		"more since": {hub: lossyHub{preview: oneLoss, refusals: []error{protocol.NewWorkLossNeedsConfirm(otherLoss)}},
+			has: []string{"a.go", ".env"}, loseWork: [][]string{{"one"}, {"other"}}},
+		"old hub": {hub: lossyHub{noPreview: protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "x"`, false)},
+			has: []string{"couldn't check"}, not: "is kept", loseWork: [][]string{nil}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := &c.hub
+			st, done, asked := NewAppState(be), 0, ""
+			st.DeleteWorktree(runNow, w, func(err error) { done++ })
+			if len(be.worktrees) != 0 {
+				t.Fatal("deleted without a question")
+			}
+			for range c.loseWork {
+				asked += confirm(t, st)
+			}
+			for _, part := range c.has {
+				if !strings.Contains(asked, part) {
+					t.Errorf("%q doesn't say %q", asked, part)
+				}
+			}
+			if c.not != "" && strings.Contains(asked, c.not) {
+				t.Errorf("%q says %q", asked, c.not)
+			}
+			var got [][]string
+			for _, p := range be.worktrees {
+				got = append(got, p.LoseWork)
+				if p.Force {
+					t.Error("it is forced")
+				}
+			}
+			if done != 1 || !slices.EqualFunc(got, c.loseWork, slices.Equal[[]string]) {
+				t.Errorf("done %d, agreed to %q", done, got)
+			}
+		})
+	}
+	be := &lossyHub{noPreview: errors.New("the hub is away")}
+	st, got := NewAppState(be), error(nil)
+	st.DeleteWorktree(runNow, w, func(err error) { got = err })
+	if got == nil || st.Modal != nil {
+		t.Errorf("a look that failed: %v, %+v", got, st.Modal)
+	}
+}

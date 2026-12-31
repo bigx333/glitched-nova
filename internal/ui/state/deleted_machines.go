@@ -68,14 +68,14 @@ func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
 // RunCall runs work off the UI thread and then done on it.
 type RunCall func(timeout time.Duration, work func(ctx context.Context) error, done func(err error))
 
-// DeleteThread deletes a thread. If its sandbox would go with it, the hub
-// refuses, and the user is asked first. done isn't called when they decline.
+// DeleteThread deletes a thread. If its sandbox or the work of subagents would
+// go with it, the hub refuses, and the user is asked first. done isn't called when they decline.
 func (s *AppState) DeleteThread(run RunCall, id string, done func(err error)) {
 	hub, run := s.OnHub(run)
 	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: id}, nil, done)
 }
 
-// deleteThread asks again if a sandbox goes too. still, if set, says whether
+// deleteThread asks again if a sandbox or work goes too. still, if set, says whether
 // the thread is to be deleted when the user has answered.
 func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDeleteParams, still func() bool, done func(err error)) {
 	run(SandboxDeleteTimeout, func(ctx context.Context) error {
@@ -85,14 +85,22 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 		}
 		return err
 	}, func(err error) {
+		again := func(how protocol.ThreadDeleteParams) {
+			if still != nil && !still() {
+				return
+			}
+			how.ID = p.ID
+			s.deleteThread(hub, run, how, still, done)
+		}
 		if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {
 			s.ConfirmSandboxDeletes("this thread", ask, func(how protocol.ThreadDeleteParams) {
-				if still != nil && !still() {
-					return
-				}
-				how.ID = p.ID
-				s.deleteThread(hub, run, how, still, done)
+				how.LoseWork = p.LoseWork
+				again(how)
 			})
+			return
+		}
+		if losses := protocol.WorkLossesToConfirm(err); len(losses) > 0 {
+			s.ConfirmWorkLoss("this thread", losses, p, again)
 			return
 		}
 		done(err)

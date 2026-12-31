@@ -264,7 +264,27 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 	if err != nil || wt.ArchivedAt == nil {
 		t.Fatalf("worktree archive: %+v %v", wt, err)
 	}
-	if _, err := cli.ThreadDelete(ctx, root.ID); err != nil {
+	// The subagent's files aren't committed, so an app that doesn't ask can't delete them.
+	_, err = cli.ThreadDelete(ctx, root.ID)
+	losses := protocol.WorkLossesToConfirm(err)
+	if len(losses) != 1 || losses[0].ChangedCount != 3 || !strings.Contains(err.Error(), "new.go") {
+		t.Fatalf("deleting a subagent's work without asking: %v", err)
+	}
+	// More work since the question: it is asked again, and nothing has gone.
+	if err := os.WriteFile(filepath.Join(dir, "later.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, LoseWork: []string{losses[0].ID}})
+	again := protocol.WorkLossesToConfirm(err)
+	if len(again) != 1 || again[0].ChangedCount != 4 || again[0].ID == losses[0].ID {
+		t.Fatalf("deleting work that came later: %v", err)
+	}
+	for _, id := range []string{root.ID, id} {
+		if _, err := cli.ThreadGet(ctx, id); err != nil {
+			t.Fatalf("the refused deletion took %s: %v", id, err)
+		}
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, LoseWork: []string{again[0].ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

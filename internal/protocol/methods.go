@@ -45,6 +45,7 @@ const (
 	MethodWorktreeArchive     = "worktree.archive"
 	MethodWorktreeRestore     = "worktree.restore"
 	MethodWorktreeDelete      = "worktree.delete"
+	MethodWorktreeDeletePreview = "worktree.deletePreview"
 	MethodWorktreeInstallRift = "worktree.installRift"
 
 	// thread.*
@@ -53,6 +54,7 @@ const (
 	MethodThreadCreate          = "thread.create"
 	MethodThreadUpdate          = "thread.update"
 	MethodThreadDelete          = "thread.delete"
+	MethodThreadDeletePreview    = "thread.deletePreview"
 	MethodThreadArchive         = "thread.archive"
 	MethodThreadPin             = "thread.pin"
 	MethodThreadSettle          = "thread.settle"
@@ -489,6 +491,19 @@ type ThreadDeleteParams struct {
 	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// LoseWork has the IDs of the losses (WorkLoss) in subagents' worktrees that
+	// the user agreed to. Without them the call is refused with WorkLossNeedsConfirm.
+	LoseWork []string `json:"loseWork,omitempty"`
+}
+
+// ThreadDeletePreviewParams asks what work on this machine would go with threads
+// and their subagents.
+type ThreadDeletePreviewParams struct {
+	IDs []string `json:"ids"`
+}
+
+type ThreadDeletePreviewResult struct {
+	Losses []WorkLoss `json:"losses,omitempty"`
 }
 
 // IDParams addresses a single resource by ID.
@@ -690,10 +705,14 @@ type WorktreeEnsureParams struct {
 	Branch     string `json:"branch,omitempty"`
 }
 
+// WorktreeDeleteParams deletes a worktree. If work would go with it, the call is
+// refused with WorkLossNeedsConfirm, unless LoseWork has the ID of the loss or
+// Force is set, which deletes whatever is there.
 type WorktreeDeleteParams struct {
 	ID           string `json:"id"`
 	Force        bool   `json:"force,omitempty"`
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
+	LoseWork     []string `json:"loseWork,omitempty"`
 }
 
 type WorktreeInstallRiftParams struct {

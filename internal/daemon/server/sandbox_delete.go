@@ -605,7 +605,6 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		last = (isEphemeral || isCaptain) && !anyLeft(threads, leaving) && !s.otherCrewOn(ctx, hostID, p.ID, true)
 	}
 
-	remote := protocol.IDParams{ID: p.ID}
 	if last {
 		ids := slices.Concat(with, []string{p.ID})
 		preview := s.previewWithThreads(ctx, host, ids)
@@ -630,8 +629,17 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 	}
 
 	if isSandbox && isCaptain {
+		// Ask about all of them before the first one goes. An older machine can't say.
+		var preview protocol.ThreadDeletePreviewResult
+		err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: slices.Concat(with, []string{p.ID})}, &preview)
+		if err != nil && !protocol.UnknownMethod(err) {
+			return nil, err
+		}
+		if err := errUnlessAgreed(p, preview.Losses); err != nil {
+			return nil, err
+		}
 		for _, id := range with {
-			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: id}); err != nil && !isPeerNotFound(err) {
+			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: id, LoseWork: p.LoseWork}); err != nil && !isPeerNotFound(err) {
 				return nil, err // It is still on the sandbox.
 			}
 			if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
@@ -639,7 +647,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 			}
 		}
 	}
-	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, remote)
+	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: p.ID, LoseWork: p.LoseWork})
 	if err != nil {
 		if !isPeerNotFound(err) || !isSandbox {
 			return nil, err
@@ -661,6 +669,11 @@ func takeOffSandbox(ctx context.Context, cli *client.Client, ids []string, limit
 		}
 	}()
 	<-ctx.Done()
+}
+
+// goesWith reports whether a sandbox goes once the subagents in leaving do.
+func (s *Server) goesWith(ctx context.Context, host protocol.Host, leaving map[string]bool) bool {
+	return isEphemeralSandboxHost(host) && !anyLeft(s.threadsOnHost(ctx, host.ID), leaving) && !s.otherCrewOn(ctx, host.ID, "", true)
 }
 
 // confirmSubagentSandboxes refuses to delete a thread of this machine when its
@@ -698,7 +711,7 @@ func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.Thread
 			continue
 		}
 		host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
-		if err != nil || !isEphemeralSandboxHost(host) || anyLeft(s.threadsOnHost(ctx, hostID), leaving[hostID]) || s.otherCrewOn(ctx, hostID, "", true) {
+		if err != nil || !s.goesWith(ctx, host, leaving[hostID]) {
 			continue
 		}
 		ids := make([]string, 0, len(leaving[hostID]))

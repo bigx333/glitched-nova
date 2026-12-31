@@ -1131,6 +1131,20 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		}
 		return s.worktrees.InstallRift(ctx)
 
+	case protocol.MethodWorktreeDeletePreview:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveWorktreeHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodWorktreeDeletePreview, p)
+		}
+		wt, err := s.store.GetWorktree(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.worktrees.WorkLoss(ctx, wt.RepoPath, wt.Path)
+
 	case protocol.MethodWorktreeDelete:
 		p, err := decodeParams[protocol.WorktreeDeleteParams](req.Params)
 		if err != nil {
@@ -1144,7 +1158,7 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if wt.RepoPath != "" && wt.Path != "" {
-			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch); err != nil {
+			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{LoseWork: p.LoseWork, Force: p.Force, DeleteBranch: p.DeleteBranch}); err != nil {
 				return nil, err
 			}
 		}
@@ -1961,6 +1975,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ThreadID:  th.ID,
 		})
 		return th, nil
+
+	case protocol.MethodThreadDeletePreview:
+		p, err := decodeParams[protocol.ThreadDeletePreviewParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		losses, err := s.workLosses(ctx, p.IDs...)
+		return protocol.ThreadDeletePreviewResult{Losses: losses}, err
 
 	case protocol.MethodThreadDelete:
 		p, err := decodeParams[protocol.ThreadDeleteParams](req.Params)
@@ -3030,6 +3052,13 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
 	if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+		return err
+	}
+	losses, err := s.workLosses(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if err := errUnlessAgreed(p, losses); err != nil {
 		return err
 	}
 	s.untrackNewbornCaptain(p.ID)

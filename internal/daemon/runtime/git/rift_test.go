@@ -290,7 +290,14 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 	if wm.UseRift() {
 		t.Fatal("expected UseRift() == false before Delete test")
 	}
-	if err := wm.Delete(ctx, repoDir, wt1.Path, false, false); err != nil {
+	losses := protocol.WorkLossesToConfirm(wm.Delete(ctx, repoDir, wt1.Path, DeleteOptions{}))
+	if len(losses) != 1 || !losses[0].Rift || losses[0].ChangedCount == 0 || losses[0].Trash != filepath.Join(filepath.Dir(wt1.Path), ".trash") {
+		t.Fatalf("a dirty Rift workspace must not go unasked, got %+v", losses)
+	}
+	if _, statErr := os.Stat(wt1.Path); statErr != nil || strings.Contains(fixture.readLog(t), "remove "+wt1.Path) {
+		t.Fatalf("the refused Delete touched the workspace: %v", statErr)
+	}
+	if err := wm.Delete(ctx, repoDir, wt1.Path, DeleteOptions{LoseWork: []string{losses[0].ID}}); err != nil {
 		t.Fatalf("Delete rift workspace with UseRift=false: %v", err)
 	}
 	if _, statErr := os.Stat(wt1.Path); !os.IsNotExist(statErr) {
@@ -317,7 +324,7 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 	}
 
 	// Standard git worktree still deletes via git worktree remove (not rift remove).
-	if err := wm.Delete(ctx, repoDir, stdWT.Path, true, true); err != nil {
+	if err := wm.Delete(ctx, repoDir, stdWT.Path, DeleteOptions{Force: true, DeleteBranch: true}); err != nil {
 		t.Fatalf("Delete standard worktree: %v", err)
 	}
 	if strings.Contains(fixture.readLog(t), "remove "+stdWT.Path) {
@@ -376,13 +383,15 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 	if err := markMade(filepath.Join(repoDir, ".git"), orphan); err != nil {
 		t.Fatal(err)
 	}
-	if err := wm.Delete(ctx, repoDir, orphan, false, false); !errors.Is(err, ErrRiftNotFound) {
-		t.Fatalf("expected ErrRiftNotFound on non-forced Delete without rift, got %v", err)
+	// This one can't be read either, so the user is asked, and told that it goes for good.
+	err = wm.Delete(ctx, repoDir, orphan, DeleteOptions{})
+	if l := protocol.WorkLossesToConfirm(err); len(l) != 1 || l[0].Unchecked == "" || !strings.Contains(err.Error(), "Rift isn't installed") {
+		t.Fatalf("expected non-forced Delete without rift to ask, got %v", err)
 	}
 	if got, readErr := os.ReadFile(filepath.Join(orphan, archiveMarkerFile)); readErr != nil || !bytes.Equal(got, legacyMetadata) {
 		t.Fatalf("failed rift delete must preserve marker content, got %q err=%v", string(got), readErr)
 	}
-	if err := wm.Delete(ctx, repoDir, orphan, true, false); err != nil {
+	if err := wm.Delete(ctx, repoDir, orphan, DeleteOptions{Force: true}); err != nil {
 		t.Fatalf("expected forced Delete fallback to succeed without rift, got %v", err)
 	}
 	if _, statErr := os.Stat(orphan); !os.IsNotExist(statErr) {
@@ -426,7 +435,7 @@ func TestRiftDisabledPreservesDefaultGitWorktreeBehavior(t *testing.T) {
 		t.Fatalf("expected zero rift CLI calls when UseRift=false, got:\n%s", log)
 	}
 
-	if err := wm.Delete(ctx, repoDir, wt.Path, true, true); err != nil {
+	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{Force: true, DeleteBranch: true}); err != nil {
 		t.Fatalf("Delete default git worktree: %v", err)
 	}
 	if log := fixture.readLog(t); log != "" {

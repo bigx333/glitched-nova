@@ -460,6 +460,16 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// deleteWorkScene asks on a chat about the work that goes with its subagents.
+func deleteWorkScene(w, h float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmWorkLoss("this thread", askWork, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+	}
+}
+
 // usageScene opens the Agents tab with the usage of n accounts, and their
 // details if open.
 func usageScene(width float32, n int, open bool) func(*mobileGallery) {
@@ -2121,6 +2131,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
 
 		// Questions.
+		{name: "confirm-work", setup: deleteWorkScene(galWidth, galHeight)},
+		{name: "confirm-work-320", setup: deleteWorkScene(320, 568)},
 		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
 		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
 		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},

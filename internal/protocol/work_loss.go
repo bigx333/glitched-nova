@@ -1,0 +1,136 @@
+package protocol
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// WorkLoss is what goes with a worktree's folder when it is deleted.
+type WorkLoss struct {
+	// ID stands for this folder with exactly these files and commits. A caller
+	// confirms with it, so work that came later isn't covered. It is empty if
+	// nothing would be lost.
+	ID     string `json:"id,omitempty"`
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+
+	// The lists have the first few, and the counts are of all.
+	Changed      []string `json:"changed,omitempty"` // not committed
+	ChangedCount int      `json:"changedCount,omitempty"`
+	Ignored      []string `json:"ignored,omitempty"`
+	IgnoredCount int      `json:"ignoredCount,omitempty"`
+	Commits      []string `json:"commits,omitempty"` // titles of those that aren't pushed
+	CommitCount  int      `json:"commitCount,omitempty"`
+
+	CommitsKept bool   `json:"commitsKept,omitempty"` // the project's repository has them on Branch
+	Submodules  bool   `json:"submodules,omitempty"`  // their commits aren't looked at
+	Rift        bool   `json:"rift,omitempty"`        // a copy with a repository of its own
+	Trash       string `json:"trash,omitempty"`       // where Rift moves it, or "" if it is deleted for good
+	Unchecked   string `json:"unchecked,omitempty"`   // why Nova couldn't look
+}
+
+// Consequences says in plain sentences what deleting the folder does.
+func (l WorkLoss) Consequences() string {
+	var out []string
+	if l.Unchecked != "" {
+		out = append(out, "Nova couldn't check it for work that is only there: "+strings.TrimRight(l.Unchecked, ".")+".")
+	}
+	if l.ChangedCount > 0 {
+		out = append(out, "Not committed: "+someOf(l.Changed, l.ChangedCount, "file")+".")
+	}
+	if l.IgnoredCount > 0 {
+		out = append(out, "Ignored by Git: "+someOf(l.Ignored, l.IgnoredCount, "entry")+".")
+	}
+	if l.CommitCount > 0 {
+		line := "Not pushed: " + someOf(l.Commits, l.CommitCount, "commit") + "."
+		switch {
+		case l.CommitsKept:
+			line += " They stay in the project's repository on the branch " + l.Branch + "."
+		case l.Rift && l.ID == "":
+		out = append(out, l.riftBranch()+" Rift isn't installed on that machine. Nova needs it to delete the copy.")
+	case l.Rift:
+			line += " The project's repository doesn't have them."
+		default:
+			line += " They are on no branch, so they go too."
+		}
+		out = append(out, line)
+	}
+	if l.Submodules {
+		out = append(out, "It has submodules. Nova doesn't check them for commits that aren't pushed.")
+	}
+	switch {
+	case l.Rift && l.Trash != "":
+		out = append(out, l.riftBranch()+" Rift moves it to "+l.Trash+", where it stays until \"rift gc\" is run.")
+	case l.Rift:
+		out = append(out, l.riftBranch()+" Rift isn't installed on that machine, so Nova deletes the folder for good.")
+	}
+	return strings.Join(out, "\n")
+}
+
+func (l WorkLoss) riftBranch() string {
+	if l.Branch == "" {
+		return "This is a Rift copy with its own repository, which goes with it."
+	}
+	return "This is a Rift copy with its own repository, so its branch " + l.Branch + " goes with it."
+}
+
+// someOf is "3 files (a, b and 1 more)".
+func someOf(names []string, n int, one string) string {
+	many := one + "s"
+	if one == "entry" {
+		many = "entries"
+	}
+	word := many
+	if n == 1 {
+		word = one
+	}
+	list := strings.Join(names, ", ")
+	if more := n - len(names); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return fmt.Sprintf("%d %s (%s)", n, word, list)
+}
+
+// WorkLossNeedsConfirm is the Details of the conflict error for a call that
+// would delete work without saying so.
+type WorkLossNeedsConfirm struct {
+	ConfirmWorkLoss []WorkLoss `json:"confirmWorkLoss"`
+}
+
+// NewWorkLossNeedsConfirm refuses a deletion until the caller names the losses
+// in loseWork.
+func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
+	e := NewRPCError(ErrCodeConflict, "This would delete work that may be nowhere else. "+strings.ReplaceAll(DescribeWorkLosses(losses), "\n", " ")+
+		" Confirm it in an up-to-date Nova app, or name each id in loseWork.", false)
+	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
+	return e
+}
+
+// DescribeWorkLosses names each folder and what goes with it.
+func DescribeWorkLosses(losses []WorkLoss) string {
+	const most = 6
+	var parts []string
+	for i, l := range losses {
+		if i == most {
+			parts = append(parts, fmt.Sprintf("And %d more folders with such work.", len(losses)-most))
+			break
+		}
+		parts = append(parts, l.Path+":\n"+l.Consequences())
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// WorkLossesToConfirm returns the work that a refused call would have deleted.
+func WorkLossesToConfirm(err error) []WorkLoss {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeConflict || len(rpcErr.Details) == 0 {
+		return nil
+	}
+	var d WorkLossNeedsConfirm
+	if json.Unmarshal(rpcErr.Details, &d) != nil {
+		return nil
+	}
+	return d.ConfirmWorkLoss
+}
