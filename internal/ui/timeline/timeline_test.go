@@ -246,6 +246,7 @@ func TestTodoCountAcrossStepBoundary(t *testing.T) {
 		items = append(items, protocol.TurnItem{ID: fmt.Sprint(i), Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: name, InputSummary: `{"name":"todos_set"}`})
 	}
 	items[3].Phase = protocol.TurnPhaseFailed
+	items[1].Place, items[2].Place = &protocol.Place{Text: 2}, &protocol.Place{Text: 2}
 	for split := 1; split < len(items); split++ {
 		var gap protocol.EarlierItems
 		for _, it := range items[:split] {
@@ -253,7 +254,7 @@ func TestTodoCountAcrossStepBoundary(t *testing.T) {
 		}
 		gap.BeforeItemID = items[split].ID
 		full, partial := timeline.Stats(items), timeline.Stats(items[split:], gap)
-		if full.Total != 4 || partial.Total != full.Total || partial.Failed != 1 {
+		if full.Total != 5 || partial.Total != full.Total || partial.Failed != 1 {
 			t.Fatalf("split %d: partial %+v, loaded %+v", split, partial, full)
 		}
 	}

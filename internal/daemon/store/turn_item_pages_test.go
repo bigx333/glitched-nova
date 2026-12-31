@@ -224,3 +224,66 @@ func TestOversizedStepDoesNotPunchAHole(t *testing.T) {
 		t.Fatal("accepted an incomplete continuation")
 	}
 }
+
+func TestUnlinkedCallBelongsToOneRunPage(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Split run"}))(t)
+	for _, id := range []string{"old", "new"} {
+		must(st.writer.Execute(ctx, `INSERT INTO messages(id,thread_id,run_id,role,created_at,updated_at)
+			VALUES(?,?,'run','assistant',1,1)`, id, th.ID))(t)
+	}
+	must(st.writer.Execute(ctx, `WITH RECURSIVE calls(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM calls WHERE i<149)
+		INSERT INTO turn_items(id,thread_id,run_id,kind,phase,created_at,updated_at)
+		SELECT printf('step%03d', i),?,'run','command','done',i,i FROM calls`, th.ID))(t)
+	p := protocol.MessageListParams{ThreadID: th.ID, Limit: 1, PageTurnItems: true}
+	latest := must(st.ListMessages(ctx, p))(t)
+	p.BeforeID = "new"
+	older := must(st.ListMessages(ctx, p))(t)
+	if len(latest.Earlier) != 1 || latest.Earlier[0].Calls+len(latest.TurnItems) != 150 || len(older.Earlier)+len(older.TurnItems) != 0 {
+		t.Fatalf("same run counted again: latest %+v, older %+v (%d rows)", latest.Earlier, older.Earlier, len(older.TurnItems))
+	}
+	p.PageTurnItems = false
+	if got := len(must(st.ListMessages(ctx, p))(t).TurnItems); got != 150 {
+		t.Fatalf("changed legacy page: %d calls", got)
+	}
+}
+
+func TestOnePrefixWhenEarlierMessagesExtendAPartialRun(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Two long answers"}))(t)
+	for i, id := range []string{"old", "new"} {
+		must(st.writer.Execute(ctx, `INSERT INTO messages(id,thread_id,run_id,role,created_at,updated_at)
+			VALUES(?,?,'run','assistant',?,1)`, id, th.ID, i+1))(t)
+		must(st.writer.Execute(ctx, `WITH RECURSIVE calls(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM calls WHERE i<149)
+			INSERT INTO turn_items(id,thread_id,run_id,message_id,kind,phase,created_at,updated_at)
+			SELECT printf('step%03d', i+?),?,'run',?,'command','done',i+?,1 FROM calls`, i*150, th.ID, id, i*150+2))(t)
+	}
+	must(st.writer.Execute(ctx, `INSERT INTO turn_items(id,thread_id,run_id,kind,phase,created_at,updated_at)
+		VALUES('first',?,'run','command','failed',1,1)`, th.ID))(t)
+	p := protocol.MessageListParams{ThreadID: th.ID, Limit: 1, PageTurnItems: true}
+	latest := must(st.ListMessages(ctx, p))(t)
+	p.BeforeID, p.ExtendSteps = "new", &latest.Earlier[0]
+	older := must(st.ListMessages(ctx, p))(t)
+	older.MergeSteps(latest.TurnItems, latest.Earlier)
+	latest.MergeSteps(older.TurnItems, older.Earlier) // a late refresh of the narrower window
+	if len(latest.Earlier) != 1 || latest.Earlier[0].Failed != 1 || latest.Earlier[0].Calls+len(latest.TurnItems) != 301 || latest.Earlier[0].BeforeItemID != latest.TurnItems[0].ID {
+		t.Fatalf("expected one prefix before %s, got %+v", latest.TurnItems[0].ID, latest.Earlier)
+	}
+	for len(latest.Earlier) != 0 {
+		gap := latest.Earlier[0]
+		next := must(st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, BeforeItems: &gap.TurnItemCursor}))(t)
+		if !gap.AdvancedBy(next) {
+			t.Fatalf("could not continue %+v", gap)
+		}
+		next.MergeSteps(latest.TurnItems, latest.Earlier)
+		latest = next
+	}
+	if len(latest.TurnItems) != 301 || latest.TurnItems[0].ID != "first" {
+		t.Fatalf("loaded %d steps, want the unlinked failure before 300 linked calls", len(latest.TurnItems))
+	}
+	for i, it := range latest.TurnItems[1:] {
+		if it.ID != fmt.Sprintf("step%03d", i) {
+			t.Fatalf("got %s at %d", it.ID, i)
+		}
+	}
+}

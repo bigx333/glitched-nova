@@ -28,6 +28,16 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 		return
 	}
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage, PageTurnItems: true}
+	for _, gap := range s.EarlierSteps[threadID] {
+		if gap.RunID != "" && gap.RunID == msgs[0].RunID {
+			// The step cursor must cover the combined message window, even
+			// when the first page came from a short cached read.
+			gap.Limit = len(msgs)
+			gap.BeforeID = ""
+			params.ExtendSteps = &gap
+			break
+		}
+	}
 	epoch, stream := s.HubEpoch(), s.ThreadStreamSeq(threadID)
 	copyOnly := func() bool {
 		return s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads
@@ -104,8 +114,7 @@ func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCur
 			done(false)
 			return
 		}
-		s.EarlierSteps[threadID] = slices.Replace(slices.Clone(gaps), i, i+1, page.Earlier...)
-		s.mergeOlderTurnItems(threadID, page.TurnItems)
+		s.mergeOlderSteps(threadID, page)
 		done(true)
 	})
 }
@@ -142,8 +151,6 @@ func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor)
 			if i < 0 {
 				return
 			}
-			page.KeepLoadedSteps(s.ActiveTurnItems[threadID], gaps)
-			s.EarlierSteps[threadID] = slices.Delete(slices.Clone(gaps), i, i+1)
 			s.mergeOlderSteps(threadID, page)
 			s.TouchThreadMessages(threadID)
 		}

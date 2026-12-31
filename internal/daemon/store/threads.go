@@ -2877,7 +2877,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if p.AllTurnItems && !p.PageTurnItems {
 			turnItems, err = listTurnItemsConn(ctx, reader, p.ThreadID, "")
 		} else {
-			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID, p.PageTurnItems)
+			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, beforeRow, hasMore, activeRunID, p)
 		}
 		if err != nil {
 			return err
@@ -3154,11 +3154,12 @@ func listTurnItemsForPageConn(
 	threadID string,
 	messages []protocol.Message,
 	hasBefore bool,
-	beforeCreated int64,
+	beforeCreated, beforeRow int64,
 	hasMore bool,
 	activeRunID string,
-	paged bool,
+	p protocol.MessageListParams,
 ) ([]protocol.TurnItem, error) {
+	paged := p.PageTurnItems
 	cols := turnItemSelectCols
 	if paged {
 		cols = turnItemHeaderCols
@@ -3241,6 +3242,24 @@ func listTurnItemsForPageConn(
 	// messages does not pull older messages' tool items onto a newer page.
 	if err := queryInChunks("", "message_id", msgIDs); err != nil {
 		return nil, err
+	}
+	// A call without a message belongs to the newest page mentioning its
+	// run. Otherwise it can be hidden (and counted) on both sides of a cut.
+	if paged && hasBefore && len(runIDs) > 0 {
+		newer, err := db.Query(ctx, `SELECT DISTINCT run_id FROM messages
+			WHERE thread_id = ? AND is_active = 1 AND (created_at, rowid) >= (?, ?)`, threadID, beforeCreated, beforeRow)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range newer.Values {
+			delete(runSeen, asString(row[0]))
+		}
+		runIDs = slices.DeleteFunc(runIDs, func(id string) bool {
+			_, here := runSeen[id]
+			// An extension still needs the relative order of the first
+			// unlinked call and the calls on the preceding messages.
+			return !here && (p.ExtendSteps == nil || p.ExtendSteps.RunID != id)
+		})
 	}
 	if err := queryInChunks("AND message_id = '' ", "run_id", runIDs); err != nil {
 		return nil, err

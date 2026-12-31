@@ -49,7 +49,11 @@ func (it TurnItem) IsTodos() bool {
 }
 
 func (g EarlierItems) SamePlace(it TurnItem) bool {
-	return g.MessageID == it.MessageID && (g.Place == it.Place || g.Place != nil && it.Place != nil && *g.Place == *it.Place)
+	return it.AtPlace(g.MessageID, g.Place)
+}
+
+func (it TurnItem) AtPlace(message string, place *Place) bool {
+	return message == it.MessageID && (place == it.Place || place != nil && it.Place != nil && *place == *it.Place)
 }
 
 // Add counts a child in the rows to load, but only the parent's call
@@ -63,12 +67,14 @@ func (g *EarlierItems) Add(it TurnItem) {
 	if it.ParentID != "" || it.Kind == TurnItemKindNotification {
 		return
 	}
-	if !g.SamePlace(it) {
-		g.Mixed = true
-	}
+	// Keep the last place for the next comparison, including across the
+	// boundary between the prefix and the first visible call.
+	same := g.SamePlace(it)
+	g.Mixed = g.Mixed || !same
+	g.MessageID, g.Place = it.MessageID, it.Place
 	g.Ms += it.DurationMs
 	todo := it.Phase != TurnPhaseFailed && it.IsTodos()
-	if !todo || !g.LastTodo {
+	if !todo || !g.LastTodo || !same {
 		g.Calls++
 	}
 	g.LastTodo = todo
@@ -84,52 +90,76 @@ func (g *EarlierItems) Add(it TurnItem) {
 	}
 }
 
-// KeepLoadedSteps restores a longer suffix already opened in memory or on
-// disk, only if it accounts for the same prefix, including changed statuses.
-func (page *MessageListResult) KeepLoadedSteps(saved []TurnItem, earlier []EarlierItems) {
-	if len(page.Earlier) == 0 || len(saved) == 0 {
-		return
+// CompareStepVersions orders snapshots of the same call. A completed call
+// wins a timestamp tie with a live one, even on an undated older page.
+func CompareStepVersions(a, b TurnItem) int {
+	if c := cmp.Or(a.UpdatedAt, a.CreatedAt).Compare(cmp.Or(b.UpdatedAt, b.CreatedAt)); c != 0 {
+		return c
 	}
-	known := make(map[string]bool, len(page.TurnItems))
-	for _, row := range page.TurnItems {
-		known[row.ID] = true
+	finished := func(it TurnItem) bool { return it.Phase == TurnPhaseDone || it.Phase == TurnPhaseFailed }
+	switch {
+	case finished(a) == finished(b):
+		return 0
+	case finished(a):
+		return 1
+	default:
+		return -1
 	}
-	var remaining []EarlierItems
-	rows := slices.Clone(page.TurnItems)
-	for _, gap := range page.Earlier {
-		var prior EarlierItems
-		start := gap.FirstID
-		for _, old := range earlier {
-			if old.FirstID == start && old.RunID == gap.RunID && old.Rows < gap.Rows && old.BeforeItemID != "" {
-				prior, start = old, old.BeforeItemID
-				break
-			}
-		}
-		at := slices.IndexFunc(saved, func(it TurnItem) bool { return it.ID == start })
-		count := prior
-		begin := len(rows)
-		if at >= 0 {
-			for _, it := range saved[at:] {
-				if it.ID == gap.BeforeItemID || count.Rows >= gap.Rows {
-					break
+}
+
+// MergeSteps adds a partial reply to the rows still in scope. A summary
+// describes missing rows, never a reason to discard a row we already have.
+func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierItems) {
+	rows := make([]TurnItem, 0, len(saved)+len(page.TurnItems))
+	byID := make(map[string]int, cap(rows))
+	for _, group := range [][]TurnItem{saved, page.TurnItems} {
+		for _, it := range group {
+			if i, ok := byID[it.ID]; ok && it.ID != "" {
+				if CompareStepVersions(it, rows[i]) >= 0 {
+					rows[i] = it
 				}
-				if it.RunID != gap.RunID || known[it.ID] {
+				continue
+			}
+			byID[it.ID] = len(rows)
+			rows = append(rows, it)
+		}
+	}
+
+	// The furthest cursor is the one before the oldest loaded ordinary
+	// step, regardless of the order the message pages arrived in. Pinned
+	// calls can be even older and do not advance the cursor.
+	boundary := func(g EarlierItems) int {
+		if i, ok := byID[g.BeforeItemID]; ok && g.BeforeItemID != "" {
+			return i
+		}
+		return -1
+	}
+	var gaps []EarlierItems
+	byRun := make(map[string]int)
+	for _, group := range [][]EarlierItems{earlier, page.Earlier} {
+		for _, g := range group {
+			if _, loaded := byID[g.FirstID]; loaded {
+				continue
+			}
+			if i, ok := byRun[g.RunID]; ok {
+				old, next := boundary(gaps[i]), boundary(g)
+				// A narrower refresh may end at the same step but exclude
+				// messages we already paged into this run.
+				if old == next && gaps[i].Limit > g.Limit {
 					continue
 				}
-				count.Add(it)
-				rows = append(rows, it)
+				if old >= 0 && (next < 0 || CompareTurnItems(rows[old], rows[next]) < 0) {
+					continue
+				}
+				gaps[i] = g
+			} else {
+				byRun[g.RunID] = len(gaps)
+				gaps = append(gaps, g)
 			}
-		}
-		count.TurnItemCursor, count.Place = gap.TurnItemCursor, gap.Place
-		if count != gap {
-			rows = rows[:begin]
-			remaining = append(remaining, gap)
-		} else if prior.Rows > 0 {
-			remaining = append(remaining, prior)
 		}
 	}
 	slices.SortFunc(rows, CompareTurnItems)
-	page.TurnItems, page.Earlier = rows, remaining
+	page.TurnItems, page.Earlier = rows, gaps
 }
 
 // AdvancedBy rejects replies for a different page or from a hub that only

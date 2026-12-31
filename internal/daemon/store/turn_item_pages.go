@@ -60,8 +60,19 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		items = items[start:]
 	}
 	var ordinary, required []int
+	var prefix protocol.EarlierItems
+	unlinkedFirst := false
 	for i, it := range items {
 		if p.BeforeItems != nil && it.RunID != p.BeforeItems.RunID {
+			continue
+		}
+		extending := p.ExtendSteps != nil && p.BeforeID != "" && it.RunID == p.ExtendSteps.RunID && p.BeforeItems == nil
+		if extending && it.MessageID == "" {
+			// Unlinked calls belong to the newer page and are already
+			// counted. One may precede even the older linked calls.
+			if it.ID == p.ExtendSteps.FirstID && prefix.Rows == 0 {
+				unlinkedFirst = true
+			}
 			continue
 		}
 		live := it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning || pending[it.ToolCallID]
@@ -73,6 +84,8 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 			if p.BeforeItems == nil {
 				required = append(required, i)
 			}
+		} else if extending {
+			prefix.Add(it)
 		} else {
 			ordinary = append(ordinary, i)
 		}
@@ -117,6 +130,23 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 	}
 	gaps := map[string]int{}
 	page.Earlier = nil
+	if prefix.Rows > 0 {
+		prev := p.ExtendSteps
+		if unlinkedFirst {
+			prefix.FirstID = prev.FirstID
+		}
+		prefix.BeforeItemID = prev.BeforeItemID
+		prefix.Limit = prev.Limit + len(page.Messages)
+		prefix.Mixed = true
+		prefix.Rows += prev.Rows
+		prefix.Calls += prev.Calls
+		prefix.Failed += prev.Failed
+		prefix.Denied += prev.Denied
+		prefix.Stopped += prev.Stopped
+		prefix.Ms += prev.Ms
+		prefix.LastTodo = prev.LastTodo
+		page.Earlier = append(page.Earlier, prefix)
+	}
 	add := func(i int) {
 		it := items[i]
 		j, ok := gaps[it.RunID]
@@ -131,7 +161,7 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		add(i)
 	}
 	for {
-		for j := range page.Earlier {
+		for _, j := range gaps {
 			page.Earlier[j].BeforeItemID = ""
 		}
 		for _, i := range ordinary[split:] {

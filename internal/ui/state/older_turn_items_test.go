@@ -84,17 +84,19 @@ func TestRefreshKeepsOpenedSteps(t *testing.T) {
 	}
 	page.Earlier[0].Failed++
 	st.ApplyMessageList("t", page)
-	if items := st.TurnItemsFor("t"); len(items) != 1 || len(st.EarlierSteps["t"]) != 1 || st.EarlierSteps["t"][0].Failed != 1 {
-		t.Fatalf("lost changed status: %+v", items)
+	if items := st.TurnItemsFor("t"); len(items) != 3 || len(st.EarlierSteps["t"]) != 0 {
+		t.Fatalf("a changed count evicted real rows: %+v", items)
 	}
 }
 
 type changingRun struct {
 	BaseBackend
-	page protocol.MessageListResult
+	params protocol.MessageListParams
+	page   protocol.MessageListResult
 }
 
 func (h *changingRun) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	h.params = p
 	return h.page, nil
 }
 
@@ -128,10 +130,73 @@ func TestEarlierStepDeltaKeepsMessageCursor(t *testing.T) {
 	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{FirstID: "a", BeforeItemID: "b", BeforeID: "m2", RunID: "r"}, MessageID: "m1", Rows: 1, Calls: 1}
 	st.EarlierSteps["t"] = []protocol.EarlierItems{gap}
 	st.NoteEarlierMessages("t")
+	running := protocol.TurnItem{ID: "b", RunID: "r", MessageID: "m1", Phase: protocol.TurnPhaseRunning, UpdatedAt: time.Unix(1, 0)}
+	st.ActiveTurnItems["t"] = []protocol.TurnItem{running}
+	failed := running
+	failed.Phase, failed.UpdatedAt = protocol.TurnPhaseFailed, time.Unix(2, 0)
 	gap.Failed = 1
-	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1"}}, Earlier: []protocol.EarlierItems{gap}}
+	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1"}}, Earlier: []protocol.EarlierItems{gap}, TurnItems: []protocol.TurnItem{failed}}
 	st.applyDelta(&protocol.DeltaEvent{Kind: protocol.DeltaToolActivity, ThreadID: "t", RunID: "r", ToolActivity: &protocol.ToolActivityDelta{ItemID: "a", Phase: protocol.TurnPhaseFailed}})
 	if !st.HasEarlierMessages("t") || st.EarlierSteps["t"][0].Failed != 1 || len(st.ActiveMessages["t"]) != 3 {
 		t.Fatal("refresh lost the message cursor or left the prefix stale")
+	}
+	if got := st.ActiveTurnItems["t"]; len(got) != 1 || got[0].Phase != protocol.TurnPhaseFailed {
+		t.Fatalf("a shown call stayed running after the refresh: %+v", got)
+	}
+	st.MergeOlderPage("t", protocol.MessageListResult{TurnItems: []protocol.TurnItem{running}})
+	if st.ActiveTurnItems["t"][0].Phase != protocol.TurnPhaseFailed {
+		t.Fatal("a late reply undid the failure")
+	}
+}
+
+func TestOneGapPerRunAcrossPages(t *testing.T) {
+	a := protocol.TurnItem{ID: "a", RunID: "r"}
+	b := protocol.TurnItem{ID: "b", RunID: "r", MessageID: "older"}
+	c := protocol.TurnItem{ID: "c", RunID: "r", MessageID: "newer"}
+	var small, large protocol.EarlierItems
+	small.Add(a)
+	small.BeforeID, small.BeforeItemID = "newer", b.ID
+	large.Add(a)
+	large.Add(b)
+	large.BeforeItemID = c.ID
+	older := protocol.MessageListResult{Earlier: []protocol.EarlierItems{small}, TurnItems: []protocol.TurnItem{b}}
+	newer := protocol.MessageListResult{Earlier: []protocol.EarlierItems{large}, TurnItems: []protocol.TurnItem{c}}
+	for _, pages := range [][]protocol.MessageListResult{{newer, older}, {older, newer}} {
+		st := NewAppState(nil)
+		for _, p := range pages {
+			st.MergeOlderPage("t", p)
+		}
+		if got := st.EarlierSteps["t"]; len(got) != 1 || got[0] != small || len(st.ActiveTurnItems["t"]) != 2 {
+			t.Fatalf("want only the call before b, got %+v", got)
+		}
+		st.MergeOlderPage("t", protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
+		st.MergeOlderPage("t", newer)
+		if len(st.EarlierSteps["t"]) != 0 || len(st.ActiveTurnItems["t"]) != 3 {
+			t.Fatal("a late page reopened a fully loaded run")
+		}
+	}
+}
+
+func TestLoadingEarlierMessagesContinuesOpenRun(t *testing.T) {
+	hub := &changingRun{}
+	st := NewAppState(hub)
+	st.Connection = ConnConnected
+	st.ActiveMessages["t"] = []protocol.Message{{ID: "m2", RunID: "r"}}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "b", BeforeItemID: "c"}, Rows: 1, Calls: 1}
+	st.EarlierSteps["t"] = []protocol.EarlierItems{gap}
+	st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "c", RunID: "r"}}
+	extended := gap
+	extended.FirstID, extended.Rows, extended.Calls, extended.Limit = "a", 2, 2, 2
+	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r"}}, Earlier: []protocol.EarlierItems{extended}}
+	st.LoadOlderMessages("t", func(bool) {}, func(_ *protocol.MessageListResult, err error) {
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if p := hub.params; p.BeforeID != "m2" || p.ExtendSteps == nil || p.ExtendSteps.BeforeItemID != "c" || p.ExtendSteps.Limit != 1 {
+		t.Fatalf("didn't extend the pending run: %+v", p)
+	}
+	if got := st.EarlierSteps["t"]; len(got) != 1 || got[0] != extended {
+		t.Fatalf("wrong prefix after extending: %+v", got)
 	}
 }

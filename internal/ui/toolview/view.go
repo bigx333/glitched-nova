@@ -405,7 +405,8 @@ func IsTodos(it protocol.TurnItem) bool { return it.IsTodos() }
 func MergeTodos(items []protocol.TurnItem) []protocol.TurnItem {
 	out := make([]protocol.TurnItem, 0, len(items))
 	for _, it := range items {
-		if n := len(out); n > 0 && out[n-1].Phase != protocol.TurnPhaseFailed && it.Phase != protocol.TurnPhaseFailed && IsTodos(out[n-1]) && IsTodos(it) {
+		if n := len(out); n > 0 && out[n-1].Phase != protocol.TurnPhaseFailed && it.Phase != protocol.TurnPhaseFailed &&
+			it.AtPlace(out[n-1].MessageID, out[n-1].Place) && IsTodos(out[n-1]) && IsTodos(it) {
 			out[n-1] = it
 			continue
 		}

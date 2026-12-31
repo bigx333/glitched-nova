@@ -434,7 +434,14 @@ func loadHistory(ctx context.Context, db *sqlite.DB, key, threadID string, p pro
 		scope = ""
 	}
 	turnItems := filterClientTurnItemsForPage(messages, allTurnItems, hasBefore, beforeTime, hasMore, scope)
-	slices.SortFunc(turnItems, protocol.CompareTurnItems)
+	if len(earlier) != 0 {
+		// A cache read can span several of the hub's message pages.
+		page := protocol.MessageListResult{TurnItems: turnItems, Earlier: earlier}
+		page.MergeSteps(nil, nil)
+		turnItems, earlier = page.TurnItems, page.Earlier
+	} else {
+		slices.SortFunc(turnItems, protocol.CompareTurnItems)
+	}
 
 	var (
 		requests     []protocol.RuntimeRequest
@@ -533,9 +540,14 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		return nil
 	}
 
-	if len(res.Earlier) != 0 {
+	partial := len(res.Earlier) != 0
+	if partial {
 		if old, ok := loadHistory(ctx, db, key, threadID, p); ok {
-			res.KeepLoadedSteps(old.TurnItems, old.Earlier)
+			// Only store the rows sent. Earlier replies already have their
+			// own rows on disk, even when a hidden call has changed.
+			page := res
+			page.MergeSteps(old.TurnItems, old.Earlier)
+			res.Earlier = page.Earlier
 		}
 		// Without a message to carry the cursor, ask for a fresh page next time.
 		if len(res.Messages) == 0 {
@@ -701,7 +713,17 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	// cached item versions and messages) and replace only items covered by a
 	// latest-page refresh without dropping tools on retained older messages.
 	if p.BeforeID == "" {
-		if !res.HasMore || pastGap {
+		if partial {
+			// Absence from a short page is not a deletion. Only remove
+			// linked rows whose message was itself removed above.
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?
+					AND COALESCE(json_extract(payload_json, '$.messageId'), '') <> ''
+					AND json_extract(payload_json, '$.messageId') NOT IN
+						(SELECT id FROM client_messages WHERE hub_key = ? AND thread_id = ?)`,
+				Args: []any{key, threadID, key, threadID},
+			})
+		} else if !res.HasMore || pastGap {
 			stmts = append(stmts, sqlite.Statement{
 				SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`,
 				Args: []any{key, threadID},
@@ -721,7 +743,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		}
 	}
 
-	return saveItems(ctx, db, key, threadID, stmts, res, p.BeforeID != "")
+	return saveItems(ctx, db, key, threadID, stmts, res, partial || p.BeforeID != "")
 }
 
 // An item-only response advances only the matching cursor. It cannot change
@@ -752,19 +774,19 @@ func saveEarlierSteps(ctx context.Context, db *sqlite.DB, key, threadID string, 
 	return nil
 }
 
-func saveItems(ctx context.Context, db *sqlite.DB, key, threadID string, stmts []sqlite.Statement, res protocol.MessageListResult, older bool) error {
+func saveItems(ctx context.Context, db *sqlite.DB, key, threadID string, stmts []sqlite.Statement, res protocol.MessageListResult, partial bool) error {
 	var err error
 	if len(res.TurnItems) > 0 {
 		var (
-			allMsgsStale    bool
-			existingItemMod map[string]time.Time
+			allMsgsStale  bool
+			existingItems map[string]protocol.TurnItem
 		)
-		if older {
+		if partial {
 			allMsgsStale, err = allClientMessagesStale(ctx, db, key, threadID, res.Messages)
 			if err != nil {
 				return err
 			}
-			existingItemMod, err = existingClientTurnItemUpdatedAt(ctx, db, key, threadID)
+			existingItems, err = existingClientStepVersions(ctx, db, key, threadID, res.TurnItems)
 			if err != nil {
 				return err
 			}
@@ -773,16 +795,16 @@ func saveItems(ctx context.Context, db *sqlite.DB, key, threadID string, stmts [
 			if strings.TrimSpace(item.ID) == "" {
 				continue
 			}
-			if older {
-				prevMod, exists := existingItemMod[item.ID]
-				itemMod := clientTurnItemUpdatedAt(item)
+			if partial {
+				prior, exists := existingItems[item.ID]
+				order := protocol.CompareStepVersions(item, prior)
 				if allMsgsStale {
 					// Reject unseen or older/undated items from a stale older page,
 					// while still letting a demonstrably newer item update win.
-					if !exists || !itemMod.After(prevMod) {
+					if !exists || order <= 0 {
 						continue
 					}
-				} else if exists && prevMod.After(itemMod) {
+				} else if exists && order < 0 {
 					continue
 				}
 			}
@@ -803,13 +825,6 @@ func saveItems(ctx context.Context, db *sqlite.DB, key, threadID string, stmts [
 
 	_, err = db.Transaction(ctx, stmts)
 	return err
-}
-
-func clientTurnItemUpdatedAt(it protocol.TurnItem) time.Time {
-	if !it.UpdatedAt.IsZero() {
-		return it.UpdatedAt
-	}
-	return it.CreatedAt
 }
 
 func ensureClientThreadMetaActiveRunID(ctx context.Context, db *sqlite.DB) error {
@@ -940,13 +955,23 @@ func allClientMessagesStale(ctx context.Context, db *sqlite.DB, key, threadID st
 	return nonEmpty > 0 && stale == nonEmpty, nil
 }
 
-func existingClientTurnItemUpdatedAt(ctx context.Context, db *sqlite.DB, key, threadID string) (map[string]time.Time, error) {
-	rows, err := db.Query(ctx, `SELECT id, COALESCE(json_extract(payload_json, '$.updatedAt'), ''), created_at
-		FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`, key, threadID)
+func existingClientStepVersions(ctx context.Context, db *sqlite.DB, key, threadID string, items []protocol.TurnItem) (map[string]protocol.TurnItem, error) {
+	// Only compare the incoming IDs, even if thousands of steps are cached.
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	encoded, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]time.Time, len(rows.Values))
+	rows, err := db.Query(ctx, `SELECT id, COALESCE(json_extract(payload_json, '$.updatedAt'), ''), created_at,
+		COALESCE(json_extract(payload_json, '$.phase'), '')
+		FROM client_turn_items WHERE hub_key = ? AND thread_id = ? AND id IN (SELECT value FROM json_each(?))`, key, threadID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]protocol.TurnItem, len(rows.Values))
 	for _, r := range rows.Values {
 		ts := time.UnixMilli(clientCacheInt64(r[2])).UTC()
 		if raw := clientCacheString(r[1]); raw != "" {
@@ -954,7 +979,7 @@ func existingClientTurnItemUpdatedAt(ctx context.Context, db *sqlite.DB, key, th
 				ts = parsed
 			}
 		}
-		out[clientCacheString(r[0])] = ts
+		out[clientCacheString(r[0])] = protocol.TurnItem{UpdatedAt: ts, Phase: protocol.TurnItemPhase(clientCacheString(r[3]))}
 	}
 	return out, nil
 }

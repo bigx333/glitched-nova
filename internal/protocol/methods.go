@@ -1082,6 +1082,9 @@ type MessageListParams struct {
 	// BeforeItems asks for the preceding steps of a single run on that page.
 	PageTurnItems bool            `json:"pageTurnItems,omitempty"`
 	BeforeItems   *TurnItemCursor `json:"beforeItems,omitempty"`
+	// When scrolling across a run with a prefix still unopened, extend
+	// that prefix instead of leaving a second hole between loaded calls.
+	ExtendSteps *EarlierItems `json:"extendSteps,omitempty"`
 	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
 	AllTurnItems bool `json:"-"`
 }
