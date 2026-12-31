@@ -363,13 +363,17 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 		if reason, _ := whyNotReached(err); err == nil || !repair || ctx.Err() != nil || reason != notReached {
 			return h, err
 		}
+		s.reachedForTest("unreached")
 	}
 	// Nothing was sent yet.
 	switch done, rerr := s.repairNovad(ctx, hostID, repairForUse); {
 	case rerr != nil:
 		return h, rerr
 	case done == repairNotNeeded && !marked:
-		return h, err
+		// Another use may have repaired it meanwhile.
+		if _, silent := s.novadWorks(ctx, hostID); silent != nil {
+			return h, err
+		}
 	}
 	s.reachedForTest("repaired")
 	return s.hosts.Connect(ctx, hostID)

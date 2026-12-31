@@ -401,11 +401,15 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 // notAnsweringError is what the user gets for a Boat machine whose novad gave no answer.
 type notAnsweringError struct {
 	error
-	name string
+	name  string
+	looks bool // The hub repairs it now.
 }
 
 func (e *notAnsweringError) Unwrap() error { return e.error }
 func (e *notAnsweringError) Error() string {
+	if !e.looks {
+		return fmt.Sprintf("Nova on %s isn't answering. Try again in a moment.", e.name)
+	}
 	return fmt.Sprintf("Nova on %s isn't answering. The hub looks at it, and starts it again if it has ended. Try again in a moment.", e.name)
 }
 
@@ -432,7 +436,8 @@ func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err
 		return err
 	}
 	// One at a time, with a pause after it: an open chat asks again and again.
-	if _, busy := s.repairsByUse.LoadOrStore(hostID, true); !busy {
+	looks, busy := s.repairsByUse.LoadOrStore(hostID, true)
+	if !busy {
 		s.goCleanup(func() {
 			defer s.repairsByUse.Delete(hostID)
 			ctx, cancel := context.WithTimeout(s.bgCtx, waitingDeliverTimeout)
@@ -440,29 +445,27 @@ func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err
 			if _, err := s.connectAwake(hosts.WithoutWaking(ctx, hostID), hostID, true); err != nil && ctx.Err() == nil {
 				slog.Warn("repair a sandbox for its use", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
 			}
+			s.repairsByUse.Store(hostID, false)
 			select {
 			case <-time.After(deadNovadPauses[0]):
 			case <-s.bgCtx.Done():
 			}
 		})
 	}
-	return &notAnsweringError{err, cmp.Or(h.Name, "this machine")}
+	return &notAnsweringError{err, cmp.Or(h.Name, "this machine"), looks.(bool)}
 }
 
 // connectByUser is Connect for the user. On a Boat machine that runs it starts novad
 // if that has ended, and it wakes one that Boat stopped without the hub noticing.
 func (s *Server) connectByUser(ctx context.Context, hostID string) (protocol.Host, error) {
 	was := s.runsOnBoat(ctx, hostID)
-	if was == nil {
+	// The connection may still look open. If Boat doesn't say, the machine counts as running.
+	if was == nil || s.reconcileBoatState(ctx, *was, nil) != sandbox.StateRunning {
 		return s.hosts.Connect(ctx, hostID)
 	}
 	h, err := s.connectAwake(ctx, hostID, true)
-	if errors.Is(err, errMachineAsleep) {
-		s.reconcileBoatState(ctx, *was, nil)
-		return s.hosts.Connect(ctx, hostID)
-	}
 	if reason, _ := whyNotReached(err); err != nil && reason == notReached && ctx.Err() == nil {
-		err = &notAnsweringError{err, cmp.Or(was.Name, "this machine")}
+		err = &notAnsweringError{err, cmp.Or(was.Name, "this machine"), false}
 	}
 	return h, err
 }

@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,17 +37,47 @@ func TestConnectToTheHubItself(t *testing.T) {
 
 // Boat stopped the machine, and the hub hasn't noticed. Connect wakes it at once.
 func TestConnectWakesAMachineThatBoatStopped(t *testing.T) {
-	d := newDeadBox(t, false)
+	for _, looksOpen := range []bool{false, true} {
+		d := &deadBox{tokenHub: newTokenHub(t)}
+		if !looksOpen {
+			d.disconnect()
+			d.die()
+			d.revive()
+		}
+		starts := d.box.startCalls.Load()
+		id := d.row().Sandbox.SandboxID
+		d.box.mockSandboxAdapter.mu.Lock()
+		inst := d.box.sandboxes[id]
+		inst.State = sandbox.StateStopped
+		d.box.sandboxes[id] = inst
+		d.box.mockSandboxAdapter.mu.Unlock()
+		if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.startCalls.Load() != starts+1 {
+			t.Errorf("connection open %v: %v, woken %d times", looksOpen, err, d.box.startCalls.Load()-starts)
+		}
+	}
+}
+
+// A chat's repair ends between the failed dial of Connect and its look at the machine.
+func TestConnectWhileAChatRepairs(t *testing.T) {
+	d := &deadBox{tokenHub: newTokenHub(t)}
+	th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	d.disconnect()
+	d.die()
 	d.revive()
-	id := d.row().Sandbox.SandboxID
-	d.box.mockSandboxAdapter.mu.Lock()
-	inst := d.box.sandboxes[id]
-	inst.State = sandbox.StateStopped
-	d.box.sandboxes[id] = inst
-	d.box.mockSandboxAdapter.mu.Unlock()
-	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.startCalls.Load() != d.starts+1 {
-		t.Errorf("%v, woken %d times", err, d.box.startCalls.Load()-d.starts)
+	before := d.box.bootstraps()
+	var once atomic.Bool
+	d.hub.AtStepForTest(func(step string) {
+		if step != "unreached" || !once.CompareAndSwap(false, true) {
+			return
+		}
+		_, _ = d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		waitUntil(t, "the chat's repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
+	})
+	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.bootstraps() != before+1 || !once.Load() {
+		t.Errorf("%v, set up %d times", err, d.box.bootstraps()-before)
 	}
 }
 
@@ -56,9 +87,23 @@ func TestConnectSaysThatNovadIsNotAnswering(t *testing.T) {
 	d.disconnect()
 	d.box.hangs.Store(true)
 	before := d.box.bootstraps()
-	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err == nil || strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "answer") {
+	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err == nil || strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "answering") || strings.Contains(err.Error(), "looks at it") {
 		t.Errorf("it says %v", err)
 	}
+	read := func() string {
+		_, err := d.hub.Hosts().ProxyRPC(t.Context(), d.hostID, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: "any"})
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+	if text := read(); !strings.Contains(text, "looks at it") {
+		t.Errorf("a chat says %q while the hub looks", text)
+	}
+	waitUntil(t, "the hub has looked", func() bool {
+		text := read()
+		return strings.Contains(text, "isn't answering") && !strings.Contains(text, "looks at it")
+	})
 	if n := d.box.bootstraps() - before; n != 0 {
 		t.Errorf("set up %d times", n)
 	}
