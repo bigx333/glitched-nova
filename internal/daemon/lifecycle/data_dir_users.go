@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // databaseName is the file that a daemon has open from its start to its end, see
@@ -19,11 +20,15 @@ const databaseName = "nova.sqlite"
 // procDir is where Linux describes each process.
 var procDir = "/proc"
 
+// endingTime is how long a daemon that can't be looked at may take to end. One that
+// ends gives up its memory first, and with it its name and its arguments, while it
+// still has its files.
+const endingTime = time.Second
+
 // DataDirUsers returns the other processes that use dataDir as its daemon: who
 // has its lock, and on Linux also the daemons whose lock isn't seen, whatever
 // port they have, also while they end. One that only waits for the lock is none.
-// It is an error if a daemon of this user can't be looked at, as for a moment while
-// one ends.
+// It is an error if a daemon of this user can't be looked at and doesn't end.
 //
 // A daemon whose lock isn't seen is found by its database, or by the lock that it
 // was started for this directory with. That does for a sandbox, where files get
@@ -51,12 +56,17 @@ func DataDirUsers(dataDir string) ([]int, error) {
 	}
 	procs, _ := filepath.Glob(procDir + "/[0-9]*") // none but on Linux
 	parents := map[int]int{}
+	deadline := time.Now().Add(endingTime)
 	for _, proc := range procs {
 		pid, _ := strconv.Atoi(filepath.Base(proc))
 		if pid == os.Getpid() || slices.Contains(pids, pid) || !mayBeDaemon(proc) {
 			continue
 		}
 		uses, err := usesDataDir(proc, dir, database, lock)
+		for err != nil && !HasEnded(pid) && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			uses, err = usesDataDir(proc, dir, database, lock)
+		}
 		if err != nil && HasEnded(pid) {
 			continue
 		} else if err != nil {
@@ -99,6 +109,9 @@ func usesDataDir(proc, dir string, database, lock os.FileInfo) (bool, error) {
 	args, err := os.ReadFile(proc + "/cmdline")
 	if err != nil {
 		return false, err
+	}
+	if len(args) == 0 {
+		return false, errors.New("it has no arguments")
 	}
 	if argv := strings.Split(string(args), "\x00"); !slices.Contains([]string{"novad", "nova"}, programName(exe)) ||
 		len(argv) < 2 || argv[1] != "daemon" && !strings.HasPrefix(argv[1], "-") { // novad needs no "daemon"
