@@ -2603,6 +2603,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	switch r := res.(type) {
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
+		if p.BeforeItems != nil {
+			return r, err
+		}
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
 		r.Requests = s.engine.WithPlanAccess(s.withAnswers(ctx, r.Requests, "")...)
 		return r, err
@@ -2623,6 +2626,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		p, err := decodeParams[protocol.MessageListParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if c := p.BeforeItems; c != nil {
+			p.BeforeID, p.Limit, p.SinceSeq, p.PageTurnItems = c.BeforeID, c.Limit, 0, true
 		}
 		p.AllTurnItems = !p.ItemsByPage
 		hostID := s.resolveThreadHost(ctx, p.ThreadID)
@@ -2670,8 +2676,37 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				}
 				return nil, err
 			}
+			if p.BeforeItems != nil {
+				if remote.Messages != nil {
+					// An older machine only understands BeforeID. If messages
+					// arrived, walk back to the original end of the window.
+					for end := p.BeforeItems.ThroughID; end != "" && len(remote.Messages) > 0; {
+						i := slices.IndexFunc(remote.Messages, func(m protocol.Message) bool { return m.ID == end })
+						if i == len(remote.Messages)-1 || i < 0 && !remote.HasMore {
+							break
+						}
+						before := remote.Messages[i+1].ID // first message if the entire page is newer
+						if before == remoteParams.BeforeID || before == "" {
+							break
+						}
+						remoteParams.BeforeID = before
+						remote = protocol.MessageListResult{}
+						if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
+							return nil, err
+						}
+					}
+					err = s.store.PagePeerItems(ctx, &remote, p)
+				}
+				return remote, err
+			}
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
+			}
+			// The replica must remain complete for older apps. Only its
+			// background sync writes it when a reply has gaps.
+			if len(remote.Earlier) > 0 {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+				return remote, nil
 			}
 			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
 				// It would leave a gap in the copy more often than a whole page.
@@ -2681,7 +2716,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
-			return remote, nil
+			if p.PageTurnItems {
+				err = s.store.PagePeerItems(ctx, &remote, p)
+			}
+			return remote, err
 		}
 		res, err := s.store.ListMessages(ctx, p)
 		if err != nil {

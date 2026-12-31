@@ -187,7 +187,9 @@ func ownItems(st *state.AppState, threadID string, items []protocol.TurnItem, sh
 		switch {
 		case it.ParentID == "":
 		case root.ID == it.ID: // The call isn't here.
-			if SaysText(it) || st.HasEarlierMessages(threadID) {
+			if SaysText(it) || st.HasEarlierMessages(threadID) || slices.ContainsFunc(st.EarlierSteps[threadID], func(g protocol.EarlierItems) bool {
+				return g.RunID == it.RunID
+			}) {
 				continue // It shows once the call is loaded.
 			}
 		case shows(it):

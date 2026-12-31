@@ -411,6 +411,8 @@ type AppState struct {
 	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
 	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
+	EarlierSteps               map[string][]protocol.EarlierItems
+	refreshingSteps            map[protocol.TurnItemCursor]bool
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
@@ -622,6 +624,7 @@ func NewAppState(backend Backend) *AppState {
 		ThreadErrors:               make(map[string]string),
 		ActiveMessages:             make(map[string][]protocol.Message),
 		ActiveTurnItems:            make(map[string][]protocol.TurnItem),
+		EarlierSteps:               make(map[string][]protocol.EarlierItems),
 		ActiveRequests:             make(map[string][]protocol.RuntimeRequest),
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
@@ -1928,6 +1931,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.forgetChatPlace(id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
+	delete(s.EarlierSteps, id)
 	delete(s.ActiveRequests, id)
 	delete(s.QueuedMessages, id)
 	delete(s.PromptSuggestions, id)
@@ -2079,6 +2083,7 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 		delete(s.ActiveMessages, pendingID)
 	}
 	delete(s.ActiveTurnItems, pendingID)
+	delete(s.EarlierSteps, pendingID)
 	delete(s.ActiveRequests, pendingID)
 	delete(s.QueuedMessages, pendingID)
 
@@ -2744,15 +2749,14 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		s.joinHeldText(threadID, &merged[i])
 	}
 
-	items := make([]protocol.TurnItem, len(res.TurnItems))
-	copy(items, res.TurnItems)
-	itemIDs := make(map[string]struct{}, len(items))
-	for _, it := range items {
-		if it.ID != "" {
-			itemIDs[it.ID] = struct{}{}
-		}
+	partial := make(map[string]bool, len(res.Earlier))
+	for _, gap := range res.Earlier {
+		partial[gap.RunID] = true
 	}
-	var keptOlderItems []protocol.TurnItem
+	incoming := make(map[string]bool, len(res.TurnItems))
+	for _, it := range res.TurnItems {
+		incoming[it.ID] = true
+	}
 	var olderMsgIDs, olderRunIDs map[string]bool
 	var oldestKept time.Time
 	hasAllOlder := s.earlierThan[threadID] == ""
@@ -2769,32 +2773,26 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			}
 		}
 	}
+	var earlier []protocol.EarlierItems
+	for _, gap := range s.EarlierSteps[threadID] {
+		if partial[gap.RunID] || olderMsgIDs[gap.MessageID] || gap.MessageID == "" && olderRunIDs[gap.RunID] {
+			earlier = append(earlier, gap)
+		}
+	}
+	// Only a complete refresh can remove absent rows. Include overlapping
+	// IDs too, so a late page cannot overwrite a newer live update.
+	var saved []protocol.TurnItem
 	for _, cur := range s.ActiveTurnItems[threadID] {
-		if cur.ID != "" {
-			if _, exists := itemIDs[cur.ID]; exists {
-				continue
-			}
-		}
-		if cur.Phase == protocol.TurnPhaseRunning || cur.Phase == protocol.TurnPhaseForming {
-			if cur.ID != "" {
-				itemIDs[cur.ID] = struct{}{}
-			}
-			items = append(items, cur)
-			continue
-		}
-		if len(older) > 0 && ((cur.MessageID != "" && olderMsgIDs[cur.MessageID]) ||
-			(cur.MessageID == "" && cur.RunID != "" && olderRunIDs[cur.RunID]) ||
-			(cur.MessageID == "" && (hasAllOlder || !cur.CreatedAt.Before(oldestKept)) && (oldestIncoming.IsZero() || cur.CreatedAt.Before(oldestIncoming)))) {
-			if cur.ID != "" {
-				itemIDs[cur.ID] = struct{}{}
-			}
-			keptOlderItems = append(keptOlderItems, cur)
+		if partial[cur.RunID] || cur.ID != "" && incoming[cur.ID] ||
+			cur.Phase == protocol.TurnPhaseRunning || cur.Phase == protocol.TurnPhaseForming ||
+			len(older) > 0 && ((cur.MessageID != "" && olderMsgIDs[cur.MessageID]) ||
+				(cur.MessageID == "" && cur.RunID != "" && olderRunIDs[cur.RunID]) ||
+				(cur.MessageID == "" && (hasAllOlder || !cur.CreatedAt.Before(oldestKept)) && (oldestIncoming.IsZero() || cur.CreatedAt.Before(oldestIncoming)))) {
+			saved = append(saved, cur)
 		}
 	}
-	if len(keptOlderItems) > 0 {
-		items = append(keptOlderItems, items...)
-	}
-	s.ActiveTurnItems[threadID] = items
+	res.MergeSteps(saved, earlier)
+	s.ActiveTurnItems[threadID], s.EarlierSteps[threadID] = res.TurnItems, res.Earlier
 
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
@@ -2940,44 +2938,18 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
-	s.mergeOlderTurnItems(threadID, page.TurnItems)
+	s.mergeOlderSteps(threadID, page)
 	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
 		s.NoteEarlierMessages(threadID)
 	}
 }
 
-func (s *AppState) mergeOlderTurnItems(threadID string, older []protocol.TurnItem) {
-	if threadID == "" || len(older) == 0 {
+func (s *AppState) mergeOlderSteps(threadID string, page protocol.MessageListResult) {
+	if threadID == "" || len(page.TurnItems)+len(page.Earlier) == 0 {
 		return
 	}
-	existing := s.ActiveTurnItems[threadID]
-	have := make(map[string]struct{}, len(existing))
-	for _, it := range existing {
-		if it.ID != "" {
-			have[it.ID] = struct{}{}
-		}
-	}
-	added := make([]protocol.TurnItem, 0, len(older))
-	for _, it := range older {
-		if it.ID != "" {
-			if _, exists := have[it.ID]; exists {
-				continue
-			}
-			have[it.ID] = struct{}{}
-		}
-		added = append(added, it)
-	}
-	if len(added) == 0 {
-		return
-	}
-	merged := append(added, existing...)
-	slices.SortStableFunc(merged, func(a, b protocol.TurnItem) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Ordinal, b.Ordinal)
-	})
-	s.ActiveTurnItems[threadID] = merged
+	page.MergeSteps(s.ActiveTurnItems[threadID], s.EarlierSteps[threadID])
+	s.ActiveTurnItems[threadID], s.EarlierSteps[threadID] = page.TurnItems, page.Earlier
 	s.Touch(DomainMessages)
 }
 
@@ -4165,9 +4137,16 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		ta := d.ToolActivity
 		items := s.ActiveTurnItems[tid]
 		idx := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == ta.ItemID })
-		now := time.Now()
+		received := time.Now()
 		if idx >= 0 {
 			it := &items[idx]
+			if protocol.CompareStepVersions(protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}, *it) < 0 {
+				return
+			}
+			if !d.Timestamp.IsZero() {
+				it.UpdatedAt = d.Timestamp
+			}
+			it.ReceivedAt = received
 			it.Phase = ta.Phase
 			if ta.Title != "" {
 				it.Title = ta.Title
@@ -4193,9 +4172,16 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if len(ta.Meta) > 0 {
 				it.Meta = ta.Meta
 			}
-			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
+			// The delta has no creation position. An unseen ID in a partial
+			// run may already be counted, even if its phase just changed.
+			for _, gap := range s.EarlierSteps[tid] {
+				if gap.RunID == d.RunID && (gap.Mixed || gap.MessageID == "" || ta.MessageID == "" || gap.MessageID == ta.MessageID) {
+					s.refreshSteps(tid, gap.TurnItemCursor)
+					return
+				}
+			}
 			from := ""
 			if ta.Kind == protocol.TurnItemKindNotification {
 				from = ParseNotificationTurnItem(protocol.TurnItem{InputSummary: ta.Input}).FromThreadID
@@ -4220,8 +4206,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				Place:         ta.Place,
 				ParentID:      ta.ParentID,
 				Meta:          ta.Meta,
-				CreatedAt:     now,
-				UpdatedAt:     now,
+				CreatedAt:     d.Timestamp,
+				UpdatedAt:     d.Timestamp,
+				ReceivedAt:    received,
 			})
 		}
 

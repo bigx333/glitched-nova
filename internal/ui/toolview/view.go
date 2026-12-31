@@ -398,22 +398,15 @@ func (o object) fields(names Names) []Field {
 }
 
 // IsTodos reports whether a call writes the agent's to-do list.
-func IsTodos(it protocol.TurnItem) bool {
-	name, server := splitName(cmp.Or(it.ToolName, it.Title))
-	if server == "nova" && name == "tool_call" {
-		args, _ := parseObject(it.InputSummary)
-		name = args.text("name", "tool")
-	}
-	spec, _ := lookup(name, server)
-	return spec.with == todos.with
-}
+func IsTodos(it protocol.TurnItem) bool { return it.IsTodos() }
 
 // MergeTodos leaves only the last of updates of the to-do list that directly
 // follow each other. One that failed stays.
 func MergeTodos(items []protocol.TurnItem) []protocol.TurnItem {
 	out := make([]protocol.TurnItem, 0, len(items))
 	for _, it := range items {
-		if n := len(out); n > 0 && out[n-1].Phase != protocol.TurnPhaseFailed && it.Phase != protocol.TurnPhaseFailed && IsTodos(out[n-1]) && IsTodos(it) {
+		if n := len(out); n > 0 && out[n-1].Phase != protocol.TurnPhaseFailed && it.Phase != protocol.TurnPhaseFailed &&
+			it.AtPlace(out[n-1].MessageID, out[n-1].Place) && IsTodos(out[n-1]) && IsTodos(it) {
 			out[n-1] = it
 			continue
 		}

@@ -91,7 +91,8 @@ const (
 type Entry struct {
 	Key        string
 	Kind       Kind
-	MessageIdx int                 // index into st.ActiveMessages[threadID], or -1
+	MessageIdx int // index into st.ActiveMessages[threadID], or -1
+	Earlier    []protocol.EarlierItems
 	Items      []protocol.TurnItem // for KindActivityCluster / KindDiffCard / KindWaitingMarker / visuals
 	Visual     state.VisualTurnData
 	Visuals    []state.VisualTurnData
@@ -457,6 +458,9 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		appendGroup("orphan", tail)
 	}
 	entries = dedupeVisualEntries(entries)
+	for _, gap := range st.EarlierSteps[threadID] {
+		entries = placeEarlier(entries, msgs, gap)
+	}
 
 	// Reply actions whose reply isn't loaded still show, at the end.
 	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
@@ -506,6 +510,35 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 }
 
 // compareTime sorts a missing time last.
+// Combine a prefix with its own cluster only when all the omitted calls
+// were at that place. Otherwise give the run a separate disclosure, leaving
+// the visible clusters, plans and child transcripts at their actual places.
+func placeEarlier(entries []Entry, msgs []protocol.Message, gap protocol.EarlierItems) []Entry {
+	at := len(entries)
+	for i, e := range entries {
+		if e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == gap.MessageID {
+			at = min(at, i)
+		}
+		if e.Kind != KindActivityCluster {
+			continue
+		}
+		for _, it := range e.Items {
+			if it.RunID != gap.RunID {
+				continue
+			}
+			if it.MessageID == gap.MessageID {
+				at = min(at, i)
+			}
+			if !gap.Mixed && it.ID == gap.BeforeItemID && gap.SamePlace(it) {
+				entries[i].Earlier = append(e.Earlier, gap)
+				entries[i].Key = "cluster-" + gap.FirstID
+				return entries
+			}
+		}
+	}
+	return slices.Insert(entries, at, Entry{Key: "earlier-" + gap.FirstID, Kind: KindActivityCluster, MessageIdx: -1, Earlier: []protocol.EarlierItems{gap}})
+}
+
 func compareTime(a, b time.Time) int {
 	switch {
 	case a.IsZero() && b.IsZero():
@@ -613,14 +646,25 @@ type ClusterStats struct {
 }
 
 // Stats sums up items.
-func Stats(items []protocol.TurnItem) ClusterStats {
+func Stats(items []protocol.TurnItem, earlier ...protocol.EarlierItems) ClusterStats {
 	var s ClusterStats
 	for _, it := range items {
 		s.Ms += it.DurationMs
 	}
+	for _, gap := range earlier {
+		s.Total += gap.Calls
+		s.Failed += gap.Failed
+		s.Denied += gap.Denied
+		s.Stopped += gap.Stopped
+		s.Ms += gap.Ms
+		if gap.LastTodo && slices.ContainsFunc(items, func(it protocol.TurnItem) bool {
+			return it.ID == gap.BeforeItemID && it.Phase != protocol.TurnPhaseFailed && it.IsTodos() && gap.SamePlace(it)
+		}) {
+			s.Total--
+		}
+	}
 	items = toolview.MergeTodos(items)
-	counts := countDeeds(items)
-	s.Total, s.What, s.Short = len(items), sentence(counts, len(mainDeeds)), sentence(counts, 3)
+	s.Total += len(items)
 	for _, it := range items {
 		switch it.Phase {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
@@ -635,6 +679,18 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 				s.Denied++
 			}
 		}
+	}
+	if len(earlier) > 0 {
+		s.What = fmt.Sprintf("%d tool calls", s.Total)
+		if s.Total == 1 {
+			s.What = "1 tool call"
+		} else if s.Total == 0 {
+			s.What = "Earlier steps"
+		}
+		s.Short = s.What
+	} else {
+		counts := countDeeds(items)
+		s.What, s.Short = sentence(counts, len(mainDeeds)), sentence(counts, 3)
 	}
 	return s
 }
