@@ -472,7 +472,7 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 		}
 		return nil, nil
 	})
-	b, st, _ := hub.dial(t)
+	b, st, ui := hub.dial(t)
 	var told []string
 	b.SetNotifyFunc(func(_, _, body, _ string) { told = append(told, body) })
 	if err := b.Hydrate(t.Context(), st); err != nil {
@@ -486,9 +486,14 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(told) != 1 || told[0] != "new" {
-		t.Fatalf("told of %q, want only the new question", told)
-	}
+	// The thread isn't in the snapshot. Its lookup and the notification
+	// can finish after both reads.
+	ui.eventually(t, "the notification", func() bool { return len(told) != 0 })
+	ui.run(func() {
+		if len(told) != 1 || told[0] != "new" {
+			t.Fatalf("told of %q, want only the new question", told)
+		}
+	})
 }
 
 // A request can come as an event, in a list of the thread's requests and in the

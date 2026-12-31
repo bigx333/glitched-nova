@@ -270,6 +270,11 @@ func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) erro
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
 
+// LockDelivery waits for the current delivery pass and holds off the next one.
+func (s *Server) LockDelivery(hostID string) (unlock func()) {
+	return s.subagentPeerLocks.Lock("deliver:" + hostID)
+}
+
 // DeliverWaiting has what waits for a machine tried now.
 func (s *Server) DeliverWaiting(hostID string) { s.deliverWaiting(hostID) }
 

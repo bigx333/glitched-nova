@@ -595,13 +595,14 @@ func TestEngine_DrainSeparatesNotificationSteers(t *testing.T) {
 func assertSteerStaysQueued(t *testing.T, eng *Engine, mock *provider.MockAdapter, threadID string) {
 	t.Helper()
 	waitUntil(t, 2*time.Second, func() bool { return len(queuedSteerRedispatches(t, eng, threadID)) == 1 }, "steer was not queued")
-	for deadline := time.Now().Add(400 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if n := len(queuedSteerRedispatches(t, eng, threadID)); n != 1 {
-			t.Fatalf("queued steers = %d, want the steer still queued", n)
-		}
-		if n := len(mock.Sessions()[0].SentTurns()); n != 1 {
-			t.Fatalf("sent turns = %d, want the steer not sent", n)
-		}
+	waitUntil(t, 2*time.Second, func() bool {
+		return !eng.followUpPending(threadID) && !eng.turnEnding(threadID)
+	}, "the held run did not finish draining the queue")
+	if n := len(queuedSteerRedispatches(t, eng, threadID)); n != 1 {
+		t.Fatalf("queued steers = %d, want the steer still queued", n)
+	}
+	if n := len(mock.Sessions()[0].SentTurns()); n != 1 {
+		t.Fatalf("sent turns = %d, want the steer not sent", n)
 	}
 }
 
@@ -609,6 +610,13 @@ func assertSteerStaysQueued(t *testing.T, eng *Engine, mock *provider.MockAdapte
 // the run is held for the steer's follow-up turn.
 func settleHoldingSteer(t *testing.T, eng *Engine, as *activeSession, threadID string) {
 	t.Helper()
+	// SendTurn records the turn before the pump gets its text. A late
+	// text delta after our synthetic end would start the follow-up.
+	waitUntil(t, 2*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.assistantText.Len() > 0
+	}, "the running turn produced no text")
 	eng.handleProviderEvent(context.Background(), as, turnEndEvent(nil))
 	if !eng.followUpPending(threadID) {
 		t.Fatal("the run was not held for the steer's follow-up")
@@ -663,10 +671,14 @@ type gatedRejectingSteerSession struct {
 	gate    chan struct{}
 }
 
-func (s gatedRejectingSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+func (s gatedRejectingSteerSession) Steer(ctx context.Context, _, _ string, _ []provider.TurnAttachment) error {
 	close(s.entered)
-	<-s.gate
-	return provider.ErrUnsupported
+	select {
+	case <-s.gate:
+		return provider.ErrUnsupported
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // A steer rejected with ErrUnsupported after its run settled and was held for

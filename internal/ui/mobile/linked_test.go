@@ -217,6 +217,7 @@ func TestPhonePullKeepsItsArtifactFilter(t *testing.T) {
 type linkedHub struct {
 	*phonePullHub
 	gate   chan struct{} // holds the lists of pull requests, if set
+	asked  chan struct{} // the background call has taken its gate
 	issues []protocol.Issue
 }
 
@@ -225,6 +226,7 @@ func (h *linkedHub) ListPulls(ctx context.Context, p protocol.PRListParams) (pro
 	gate := h.gate
 	h.mu.Unlock()
 	if gate != nil {
+		h.asked <- struct{}{}
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -248,7 +250,15 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
 	first, second := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(first); close(second) })
-	hub := &linkedHub{phonePullHub: be, gate: first, issues: phoneIssues()}
+	hub := &linkedHub{phonePullHub: be, gate: first, asked: make(chan struct{}, 1), issues: phoneIssues()}
+	waitForList := func() {
+		t.Helper()
+		select {
+		case <-hub.asked:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the phone didn't ask for the pull requests")
+		}
+	}
 	be.pulls[1].LinkedThreadID = "th-1"
 	st.Backend = hub
 	st.Pulls, st.Issues, st.IssueStates = nil, nil, phoneIssueStates() // the states came, the issues didn't
@@ -259,6 +269,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading pull requests…", "Loading issues…")
 	wantNoTexts(t, tt, none, noIssue)
+	waitForList()
 	hub.mu.Lock()
 	hub.gate = nil
 	hub.mu.Unlock()
@@ -313,6 +324,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.AttachWindow(&mygo.Window{})
 	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	advanceFrames(tt, 200*time.Millisecond)
+	waitForList()
 	wantTexts(t, tt, "Loading pull requests…")
 	wantNoTexts(t, tt, none)
 }
