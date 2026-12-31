@@ -1068,7 +1068,9 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 				}
 				return out
 			}
-			ui.For(indexedFn, func(it indexedQueued) string { return it.qm.ID + it.qm.Error }, func(it indexedQueued) {
+			ui.For(indexedFn, func(it indexedQueued) string {
+				return it.qm.ID + it.qm.Error + it.qm.EditID + it.qm.Text + fmt.Sprint(st.EditedQueued(threadID) == it.qm.ID, st.CanEditQueued(threadID, it.qm))
+			}, func(it indexedQueued) {
 				qm := it.qm
 				ui.Row().Key("qrow-"+qm.ID).
 					Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space8)).
@@ -1078,13 +1080,23 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 						theme.Body.Apply(ui.Text(queuedPreview(qm))).
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
+						if qm.EditID != "" {
+							theme.Label(theme.Small, state.EditedNote(st.EditedQueued(threadID) == qm.ID), theme.Roles.TextMuted).Style(style.NoShrink(true))
+						}
+						if st.EditedQueued(threadID) == qm.ID {
+							return // Its actions are at the message box.
+						}
+						if st.CanEditQueued(threadID, qm) {
+							theme.Button("qedit-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "pencil", Label: "Edit"}).
+								OnClick(func() { st.EditQueued(threadID, qm.ID) })
+						}
 						cancel, cancelLabel := "Cancel", "Cancel queued message"
 						switch {
 						case qm.Error != "":
 							cancel, cancelLabel = "Discard", "Discard message"
 							theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
 								OnClick(func() { st.RetryWaiting(threadID, qm.ID) })
-						case qm.Mode != protocol.QueuedMessageModeWaiting:
+						case qm.Mode != protocol.QueuedMessageModeWaiting && qm.EditID == "":
 							theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
 								OnClick(func() { steerQueuedMessage(st, threadID, qm) })
 						}
@@ -1362,6 +1374,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) {
 			return false
 		}
+		if opts.ThreadID != "" && st.EditedQueued(opts.ThreadID) != "" {
+			text := trimmed
+			if prompt, ok := CommandPrompt(trimmed, SlashCommands(st, opts.ThreadID)); ok {
+				text = prompt
+			}
+			st.SaveQueuedEdit(opts.ThreadID, raw, protocol.ComposeMessageWithLinkedThreads(text, cs.LinkedThreads.Peek()))
+			return false // The message box changes once the hub has it.
+		}
 		if PlanWaits(st, opts.ThreadID, trimmed) {
 			return false
 		}
@@ -1434,6 +1454,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 		renderComposerOffers(st, cs, opts)
 		renderSendWait(cs, opts.KeyPrefix)
+		renderQueuedEdit(st, opts.KeyPrefix, opts.ThreadID)
 
 		// Optional inline attachment path adder
 		ui.Show(cs.ShowAttachBar.Get, func() {
@@ -1484,7 +1505,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		draftedFn := func() bool {
 			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
-		hasContentFn := func() bool { return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() }
+		editsFn := func() bool {
+			st.Track(state.DomainNav, state.DomainData)
+			return opts.ThreadID != "" && st.EditedQueued(opts.ThreadID) != ""
+		}
+		hasContentFn := func() bool {
+			return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() && !(editsFn() && st.SavingQueuedEdit(opts.ThreadID))
+		}
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -2093,9 +2120,11 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							)
 						})
 					}, func() {
-						submitLabel := opts.SubmitLabel
-						if submitLabel == "" {
-							submitLabel = "Send"
+						submitLabel := func() string {
+							if editsFn() {
+								return "Save to queue"
+							}
+							return cmp.Or(opts.SubmitLabel, "Send")
 						}
 						sendHover := ui.NewSignal(false)
 						sendPress := ui.NewSignal(false)
@@ -2142,7 +2171,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							).
 							Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
 							Tooltip(func() string {
-								tip := composerSendTooltip(st, submitLabel)
+								if editsFn() {
+									return submitLabel() + " (" + sendKey(st) + ")"
+								}
+								tip := composerSendTooltip(st, submitLabel())
 								if runningFn() {
 									tip += "\n" + state.FormatShortcut(ui.Cmd, ui.KeyPeriod) + " stops the run"
 								}
@@ -2225,7 +2257,7 @@ func sendKey(st *state.AppState) string {
 // one way only.
 func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOptions) string {
 	switch {
-	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID):
+	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID) || st.EditedQueued(opts.ThreadID) != "":
 		return ""
 	case busyDeliveryFor(st, cs, opts.ThreadID) == "steer":
 		return "queue"

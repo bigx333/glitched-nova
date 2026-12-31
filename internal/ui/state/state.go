@@ -491,6 +491,14 @@ type AppState struct {
 	// nothing tries to reach it: again after each try that failed.
 	OnHubWanted func()
 
+	// EditDrafts is where the text of queued messages that are being edited is kept,
+	// if not among the drafts here. queuedEdits has the chat of each edit by the
+	// DraftKey of its thread, and queuedEditCalls the threads whose edit the hub is
+	// being asked about.
+	EditDrafts      EditDrafts
+	queuedEdits     map[string]string
+	queuedEditCalls map[string]bool
+
 	// AddToNewThread puts d into the draft of a new thread, and returns what opens
 	// it. If nil, it is that of the desktop.
 	AddToNewThread func(d ComposerDraft) (open func())

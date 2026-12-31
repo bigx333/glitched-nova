@@ -7,6 +7,7 @@
 package mobile
 
 import (
+	"maps"
 	"context"
 	"errors"
 	"fmt"
@@ -770,6 +771,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
+	st.EditDrafts = s.editDrafts(st)
+	st.ResumeQueuedEdits(append(slices.Collect(maps.Keys(s.Drafts)), s.DraftChat))
 	st.AddToNewThread = func(d state.ComposerDraft) func() {
 		s.addToDraft(st, "", d)
 		return func() { s.startNewThread(st) }

@@ -134,3 +134,27 @@ func renderSendWait(cs *composerState, keyPrefix string) {
 			})
 	})
 }
+
+// renderQueuedEdit says that the message box has a queued message, and takes it
+// back to the thread's own draft.
+func renderQueuedEdit(st *state.AppState, keyPrefix, threadID string) {
+	if threadID == "" {
+		return
+	}
+	ui.Show(func() bool {
+		st.Track(state.DomainNav)
+		return st.EditedQueued(threadID) != ""
+	}, func() {
+		ui.Row().Key(keyPrefix+"-queued-edit").
+			Style(style.Width(style.Fill), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
+			Children(func() {
+				theme.Icon("pencil", theme.IconControl, theme.Roles.TextMuted)
+				theme.Small.Apply(ui.Text(func() string {
+					st.TrackThreadMessages(threadID)
+					return st.EditingTitle(threadID)
+				})).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				theme.Button(keyPrefix+"-queued-edit-cancel", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Cancel edit"}).
+					OnClick(func() { st.CancelQueuedEdit(threadID) })
+			})
+	})
+}

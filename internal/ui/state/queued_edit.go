@@ -1,0 +1,262 @@
+package state
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/protocol"
+)
+
+// A queued message is edited in the message box. Its text is then a draft of its
+// own, under a chat that names the thread, the message and the edit, so that the
+// thread's draft stays as it is, and the edit goes on after a restart. The hub
+// doesn't send the message meanwhile.
+
+const editMark = "#"
+
+func editChat(threadID, itemID, editID string) string {
+	return threadID + editMark + itemID + editMark + editID
+}
+
+func splitEditChat(chat string) (threadID, itemID, editID string, ok bool) {
+	parts := strings.Split(chat, editMark)
+	if len(parts) != 3 {
+		return chat, "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
+// EditDrafts is where an app keeps the text of an edit, by hub and chat. Take
+// removes it, and AddToThread puts what it was given into the thread's draft.
+type EditDrafts struct {
+	Put         func(hubID, chat string, d ComposerDraft)
+	Take        func(hubID, chat string) ComposerDraft
+	AddToThread func(hubID, threadID string, d ComposerDraft)
+}
+
+func (s *AppState) editDrafts() EditDrafts {
+	if s.EditDrafts.Put != nil {
+		return s.EditDrafts
+	}
+	return EditDrafts{
+		Put: s.SetDraft,
+		Take: func(hubID, chat string) ComposerDraft {
+			d := s.drafts.byKey[DraftKey(hubID, chat)]
+			s.SetDraft(hubID, chat, ComposerDraft{})
+			return d
+		},
+		AddToThread: s.AddToDraft,
+	}
+}
+
+// ResumeQueuedEdits goes on with the edits whose drafts were kept, by their keys.
+func (s *AppState) ResumeQueuedEdits(draftKeys []string) {
+	for _, key := range draftKeys {
+		hubID, chat, _ := strings.Cut(key, " ")
+		if threadID, _, _, ok := splitEditChat(chat); ok {
+			s.setQueuedEdit(hubID, threadID, chat)
+		}
+	}
+}
+
+func (s *AppState) setQueuedEdit(hubID, threadID, chat string) {
+	if s.queuedEdits == nil {
+		s.queuedEdits = make(map[string]string)
+	}
+	if key := DraftKey(hubID, threadID); chat != "" {
+		s.queuedEdits[key] = chat
+	} else {
+		delete(s.queuedEdits, key)
+	}
+	s.Touch(DomainNav, DomainMessages, DomainData)
+}
+
+// DraftChat is the chat whose draft the message box of a thread shows: the thread,
+// or the edit of one of its queued messages. It takes either for the thread.
+func (s *AppState) DraftChat(chat string) string {
+	threadID, _, _, _ := splitEditChat(chat)
+	return cmp.Or(s.queuedEdits[DraftKey(s.ActiveHub.Key(), threadID)], threadID)
+}
+
+// EditedQueued is the queued message that the message box of a thread edits, or "".
+func (s *AppState) EditedQueued(threadID string) (itemID string) {
+	if s == nil {
+		return ""
+	}
+	_, itemID, _, _ = splitEditChat(s.DraftChat(threadID))
+	return itemID
+}
+
+// CanEditQueued reports whether qm can be edited here now.
+func (s *AppState) CanEditQueued(threadID string, qm protocol.QueuedMessage) bool {
+	return qm.Mode == "queue" && s.EditedQueued(threadID) == ""
+}
+
+// EditingTitle says what the message box of a thread edits.
+func (s *AppState) EditingTitle(threadID string) string {
+	const title = "Editing a queued message"
+	id := s.EditedQueued(threadID)
+	for _, qm := range s.QueuedMessages[threadID] {
+		switch n := len(qm.Attachments); {
+		case qm.ID != id || n == 0:
+		case n == 1:
+			return title + ". Its file stays with it."
+		default:
+			return fmt.Sprintf("%s. Its %d files stay with it.", title, n)
+		}
+	}
+	return title
+}
+
+// NoFilesInEdit tells the user that a queued message takes no more files, and
+// reports whether the message box of a thread edits one.
+func (s *AppState) NoFilesInEdit(threadID string) bool {
+	if s.EditedQueued(threadID) == "" {
+		return false
+	}
+	s.PushToast(ToastInfo, "File not added", "A queued message keeps the files it was sent with. Save or cancel the edit first.")
+	return true
+}
+
+func (s *AppState) queuedEdit(threadID, action string, p protocol.MessageQueueEditParams, done func(protocol.MessageQueueEditResult, error)) {
+	p.ThreadID, p.Action = threadID, action
+	var res protocol.MessageQueueEditResult
+	backend := s.PinHub()
+	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
+		return backend.Call(ctx, protocol.MethodMessageQueueEdit, p, &res)
+	}, func(err error) { done(res, err) })
+}
+
+const goneFromQueue = "The agent has it already, or it was cancelled."
+
+// EditQueued puts a queued message into the message box to be edited, once the hub
+// keeps it from being sent.
+func (s *AppState) EditQueued(threadID, itemID string) {
+	if s.EditedQueued(threadID) != "" || s.queuedEditCalls[threadID] {
+		return
+	}
+	hubID, editID := s.ActiveHub.Key(), uuid.NewString()
+	s.markQueuedEditCall(threadID, true)
+	s.queuedEdit(threadID, protocol.QueueEditBegin, protocol.MessageQueueEditParams{ItemID: itemID, EditID: editID}, func(res protocol.MessageQueueEditResult, err error) {
+		s.markQueuedEditCall(threadID, false)
+		switch {
+		case err != nil:
+			s.PushToast(ToastError, "Could not edit the message", err.Error())
+			return
+		case res.Item == nil:
+			s.noteQueued(hubID, threadID, itemID, nil)
+			s.PushToast(ToastInfo, "The message can't be edited anymore", goneFromQueue)
+			return
+		}
+		s.noteQueued(hubID, threadID, itemID, res.Item)
+		links, text := protocol.SplitMessageLinkedThreads(res.Item.Text)
+		chat := editChat(threadID, itemID, editID)
+		s.setQueuedEdit(hubID, threadID, chat)
+		s.editDrafts().Put(hubID, chat, ComposerDraft{Text: text, Links: links})
+	})
+}
+
+func (s *AppState) markQueuedEditCall(threadID string, runs bool) {
+	if s.queuedEditCalls == nil {
+		s.queuedEditCalls = make(map[string]bool)
+	}
+	s.queuedEditCalls[threadID] = runs
+	s.Touch(DomainMessages, DomainData)
+}
+
+// SavingQueuedEdit reports whether the hub is being asked about the edit in a
+// thread's message box.
+func (s *AppState) SavingQueuedEdit(threadID string) bool { return s.queuedEditCalls[threadID] }
+
+// SaveQueuedEdit gives the message that is being edited its new text. written is
+// what the message box holds, which text was made of. The thread's own draft comes
+// back once the hub has the text, or the message is gone: then what was written goes
+// into that draft.
+func (s *AppState) SaveQueuedEdit(threadID, written, text string) {
+	s.endQueuedEdit(threadID, protocol.QueueEditSave, written, text)
+}
+
+// CancelQueuedEdit leaves the message as it was queued.
+func (s *AppState) CancelQueuedEdit(threadID string) {
+	s.endQueuedEdit(threadID, protocol.QueueEditCancel, "", "")
+}
+
+func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
+	hubID, chat := s.ActiveHub.Key(), s.DraftChat(threadID)
+	_, itemID, editID, ok := splitEditChat(chat)
+	if !ok || s.queuedEditCalls[threadID] {
+		return
+	}
+	p := protocol.MessageQueueEditParams{ItemID: itemID, EditID: editID, Text: text}
+	saves := action == protocol.QueueEditSave
+	if saves {
+		// The same text again is the same save, whose answer may have been lost.
+		p.CommandID = fmt.Sprintf("%s:%x", editID, sha256.Sum256([]byte(text)))
+	}
+	s.markQueuedEditCall(threadID, true)
+	s.queuedEdit(threadID, action, p, func(res protocol.MessageQueueEditResult, err error) {
+		s.markQueuedEditCall(threadID, false)
+		if err != nil {
+			title := "Could not cancel the edit"
+			if saves {
+				title = "Could not save the message"
+			}
+			s.PushToast(ToastError, title, err.Error())
+			return
+		}
+		drafts := s.editDrafts()
+		left := drafts.Take(hubID, chat)
+		s.setQueuedEdit(hubID, threadID, "")
+		lost := saves && (res.Item == nil || res.Taken)
+		// A file can't be added to a queued message, and what was typed since isn't
+		// in it. That is for the next one.
+		if !lost && (!saves || strings.TrimSpace(left.Text) == strings.TrimSpace(written)) {
+			left.Text, left.Links = "", nil
+		}
+		if !left.Empty() {
+			drafts.AddToThread(hubID, threadID, left)
+		}
+		s.noteQueued(hubID, threadID, itemID, res.Item)
+		switch {
+		case !lost:
+		case res.Taken:
+			s.PushToast(ToastWarning, "The message was edited elsewhere", "Your text wasn't saved. It is in the message box.")
+		default:
+			s.PushToast(ToastWarning, "The message is no longer queued", goneFromQueue+" What you wrote is in the message box.")
+		}
+	})
+}
+
+// noteQueued shows a queued message as the hub has it, or takes it away.
+func (s *AppState) noteQueued(hubID, threadID, itemID string, item *protocol.QueuedMessage) {
+	if hubID != s.ActiveHub.Key() {
+		return
+	}
+	queue := slices.Clone(s.QueuedMessages[threadID])
+	i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return qm.ID == itemID })
+	switch {
+	case i < 0:
+		return
+	case item == nil:
+		queue = slices.Delete(queue, i, i+1)
+	default:
+		queue[i].Text, queue[i].EditID = item.Text, item.EditID
+	}
+	s.QueuedMessages[threadID] = queue
+	s.Touch(DomainMessages, DomainData)
+}
+
+// EditedNote stands beside a queued message that isn't sent as it is being edited.
+func EditedNote(here bool) string {
+	if here {
+		return "Editing below"
+	}
+	return "Being edited"
+}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -22,7 +23,7 @@ func (s *Shell) syncDraft(st *state.AppState) {
 	shows := now(s.DraftChat)
 	open := s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat
 	if open {
-		shows = now(state.DraftKey(hub, s.currentChatThreadID(st)))
+		shows = now(state.DraftKey(hub, st.DraftChat(s.currentChatThreadID(st))))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
 	if w := s.sendWaits[from]; w != nil && w.threadID == "" && (!open || shows != from) {
@@ -106,6 +107,43 @@ func (s *Shell) addToDraft(st *state.AppState, threadID string, d state.Composer
 		s.draftTextSig.Set(s.DraftText)
 	}
 	s.touch()
+}
+
+// editDrafts keeps the text of queued messages that are being edited.
+func (s *Shell) editDrafts(st *state.AppState) state.EditDrafts {
+	key := func(hubID, chat string) string {
+		if hubID == st.ActiveHub.Key() {
+			hubID = st.ActiveHub.ID
+		}
+		return state.DraftKey(hubID, chat)
+	}
+	add := func(hubID, chat string, d state.ComposerDraft) {
+		s.syncDraft(st)
+		to := key(hubID, chat)
+		s.addDraftFiles(st, to, d)
+		s.addDraftText(to, d.Text)
+		syncSig(s.draftTextSig, s.DraftText)
+		s.touch()
+	}
+	return state.EditDrafts{Put: add, AddToThread: add, Take: func(hubID, chat string) (d state.ComposerDraft) {
+		from := key(hubID, chat)
+		if d.Text = s.Drafts[from]; s.DraftChat == from {
+			d.Text, s.DraftText = s.DraftText, ""
+		}
+		delete(s.Drafts, from)
+		s.keepDraftFiles(func(f DraftFile) bool {
+			if f.Chat != from {
+				return true
+			}
+			if f.Thread != (protocol.LinkedThreadRef{}) {
+				d.Links = append(d.Links, f.Thread)
+			} else if f.uploaded() {
+				d.Files = append(d.Files, f.Attachment)
+			}
+			return false
+		})
+		return d
+	}}
 }
 
 // dismissLaunch dismisses a launch and puts what it was to do into the draft of
