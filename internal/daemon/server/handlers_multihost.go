@@ -1906,6 +1906,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 		return nil // Never make another machine a sandbox.
 	}
 
+	wasAsleep := runsNothing(existing) // Before h changes the same Sandbox.
 	h := existing
 	if isNew {
 		h = protocol.Host{
@@ -2017,6 +2018,10 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	saved, uerr := s.store.SaveSandboxHost(ctx, h, sb.ID)
 	if uerr != nil {
 		return nil
+	}
+	if !isNew && !wasAsleep && runsNothing(saved) {
+		// What its threads do changed with it, and it can't say so itself.
+		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{HostID: hostID})
 	}
 	return &saved
 }
