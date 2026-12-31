@@ -646,6 +646,43 @@ func TestCrewOnConnectedMachine(t *testing.T) {
 	}
 }
 
+func TestCrewAdoptsAListedSandbox(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	ctx := t.Context()
+	// The provider already has a running sandbox. Give the hub a way to
+	// reach the test peer without an explicit Connect or Start.
+	if _, err := f.adapter.mockSandboxAdapter.Create(ctx, nil, protocol.SandboxCreateParams{Name: "workshop"}); err != nil {
+		t.Fatal(err)
+	}
+	sb := refreshBoat(t, f.app)
+	if _, err := f.hub.Store().ChangeHost(ctx, sb.HostID, func(h *protocol.Host) (func() error, error) {
+		h.HTTPURL, h.WSURL = f.peer.URL(), f.peer.WSURL()
+		h.ExtraHeaders = map[string]string{"X-Nova-Token": f.peer.Tokens().Full}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		h, err := f.hub.Store().GetHost(ctx, sb.HostID)
+		if err != nil || h.Sandbox == nil || h.Sandbox.Managed != want {
+			t.Errorf("want managed %v, got %+v, %v", want, h.Sandbox, err)
+		}
+	}
+	check(false)
+	p := crewParams("Painter")
+	p.HostID, p.WorktreeMode = sb.HostID, "scratch"
+	if th := f.spawn(t, p); th.HostID != sb.HostID {
+		t.Fatalf("crew ran on %q instead of %q", th.HostID, sb.HostID)
+	}
+	check(true)
+	if err := f.hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	check(true)
+}
+
 // A restart in the middle of a start neither loses the crew thread nor tells the
 // Captain twice, and a retry gives it the same ID.
 func TestCrewStartSurvivesHubRestart(t *testing.T) {

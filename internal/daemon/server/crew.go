@@ -982,6 +982,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		return protocol.Thread{}, err
 	}
 	if res.Thread.HostID = hostID; s.isRemoteHost(hostID) {
+		s.noteSandboxUse(bg, hostID)
 		s.rememberRemoteThreadInfo(*res.Thread, hostID)
 	}
 	s.engine.EmitHint(bg, protocol.TableThreads, protocol.HintUpdate, captain.ID, protocol.HintScopes{ThreadID: captain.ID, ProjectID: captain.ProjectID})
