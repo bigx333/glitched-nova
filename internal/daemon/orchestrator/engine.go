@@ -857,6 +857,15 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err := e.store.ClearLeftAttention(ctx); err != nil {
 		return report, fmt.Errorf("clear left attention: %w", err)
 	}
+	shown, err := e.store.ShowCutOff(ctx)
+	if err != nil {
+		return report, fmt.Errorf("show the runs that were cut off: %w", err)
+	}
+	for _, id := range shown {
+		if !slices.Contains(cut, id) {
+			cut = append(cut, id)
+		}
+	}
 	if err := e.store.SortCutOff(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
 	}

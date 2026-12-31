@@ -405,3 +405,58 @@ func TestRecoverOnBootClearsLeftAttention(t *testing.T) {
 		}
 	}
 }
+
+// The chat says that a restart cut a run off also if that had no answer yet, or one
+// that is whole.
+func TestCutOffRunAlwaysShowsIt(t *testing.T) {
+	ctx := context.Background()
+	for name, answers := range map[string][]string{"no answer": nil, "a whole answer": {"complete"}, "two": {"complete", "complete"}, "a cut one": {"complete", "aborted"}} {
+		for _, killed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, killed %v", name, killed), func(t *testing.T) {
+				r := newCardRig(t, false)
+				_ = r.eng.Shutdown(ctx)
+				at := time.Now().Add(-time.Minute)
+				run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, status := range answers {
+					if _, err := r.st.CreateMessage(ctx, protocol.Message{ThreadID: r.th.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: status, Text: fmt.Sprint("answer ", i), CreatedAt: at.Add(time.Duration(i+1) * time.Second)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !killed { // The daemon noted the end itself.
+					now := time.Now()
+					if err := r.st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusAborted, "", protocol.RunErrorRestarted, nil, &now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 { // The next start finds it as it is.
+					eng := newCardEngine(t, r.st, provider.NewMockAdapter())
+					if _, err := eng.RecoverOnBoot(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cut int
+				for i, m := range list.Messages {
+					if m.CutOff {
+						cut++
+						if i != len(list.Messages)-1 {
+							t.Errorf("it says so before the end: %+v", list.Messages)
+						}
+					}
+				}
+				if cut != 1 {
+					t.Errorf("%d answers say that they were cut off: %+v", cut, list.Messages)
+				}
+				if want := len(answers); name == "a cut one" && len(list.Messages) != want {
+					t.Errorf("%d messages, want %d", len(list.Messages), want)
+				}
+			})
+		}
+	}
+}

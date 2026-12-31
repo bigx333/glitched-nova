@@ -1934,6 +1934,24 @@ const (
 // have instead of "local". Call it before anything else uses the store.
 func (s *Store) SetLocalHost(id string) { s.localHost = id }
 
+// ShowCutOff gives each run that was cut off and has yet to go on an answer that
+// ended with it, for the chat to say so under. It may have ended before the agent
+// wrote any, or after one that is whole. It returns the threads that got one.
+func (s *Store) ShowCutOff(ctx context.Context) ([]string, error) {
+	const unseen = cutOffRun + ` AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = runs.id AND m.role = 'assistant' AND m.status = 'aborted')`
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runs WHERE `+unseen)
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO messages (id, thread_id, run_id, role, status, text, reasoning, version_group_id, version_index, is_active, branch_id, model_id, created_at, updated_at)
+		SELECT 'cut_' || id, thread_id, id, 'assistant', 'aborted', '', '', 'cut_' || id, 1, 1, 'main', model_id, COALESCE(completed_at, started_at), COALESCE(completed_at, started_at) FROM runs WHERE ` + unseen}})
+	return out, err
+}
+
 // SortCutOff settles which of the runs that were cut off don't go on by themselves.
 // That can change until they go on.
 func (s *Store) SortCutOff(ctx context.Context) error {
