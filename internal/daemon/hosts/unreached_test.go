@@ -98,6 +98,23 @@ func TestOtherFailuresKeepTheirText(t *testing.T) {
 	if _, err := b.mgr.Connect(t.Context(), "box"); err == nil || err.Error() != lost {
 		t.Errorf("half an identity: %v", err)
 	}
+	b.answers(func(_ http.ResponseWriter, req *http.Request) bool {
+		if req.Header.Get("Upgrade") != "" {
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	})
+	if _, err := b.mgr.Connect(t.Context(), "box"); err == nil || err.Error() != lost {
+		t.Errorf("no WebSocket: %v", err)
+	}
+
+	// Who sets a machine up gets everything.
+	b.answers(func(http.ResponseWriter, *http.Request) bool { panic(http.ErrAbortHandler) })
+	res, err := b.mgr.TestHost(t.Context(), protocol.HostTestParams{Transport: protocol.HostTransportDirect, HTTPURL: b.old.URL})
+	if err == nil || !strings.Contains(err.Error(), b.old.URL) || res.Error != err.Error() {
+		t.Errorf("a test of the address: %+v, %v", res, err)
+	}
+
 	for want, f := range map[string]func(http.ResponseWriter){
 		"ready=false":                    func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"ready":false}`) },
 		"HTTP 503: it is still updating": func(w http.ResponseWriter) { http.Error(w, "it is still updating", http.StatusServiceUnavailable) },
