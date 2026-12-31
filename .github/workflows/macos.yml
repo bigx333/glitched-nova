@@ -4,7 +4,7 @@ name: macOS
 # macOS or have the label "test on mac", and by hand. There are few Macs, so ci.yml
 # tests everything on Linux.
 #
-#   gh workflow run macos.yml --ref <branch> [-f commit=<sha>]
+#   gh workflow run macos.yml --ref <branch>
 
 on:
   push:
@@ -13,10 +13,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
-    inputs:
-      commit:
-        description: A commit, instead of the branch's newest
-        required: false
 
 permissions:
   contents: read
@@ -79,7 +75,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit }}
           persist-credentials: false
 
       - name: Set up Go

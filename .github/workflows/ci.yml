@@ -2,8 +2,8 @@ name: CI
 
 # The whole suite on Linux, divided among several machines. macos.yml has the Mac.
 #
-# By hand, for a branch or a commit:
-#   gh workflow run ci.yml --ref <branch> [-f commit=<sha>]
+# By hand, for a branch of this repository:
+#   gh workflow run ci.yml --ref <branch>
 
 on:
   push:
@@ -11,10 +11,6 @@ on:
       - main
   pull_request:
   workflow_dispatch:
-    inputs:
-      commit:
-        description: A commit, instead of the branch's newest
-        required: false
 
 permissions:
   contents: read
@@ -36,7 +32,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit }}
           persist-credentials: false
 
       - name: Set up Go
@@ -80,7 +75,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit }}
           persist-credentials: false
 
       - name: Set up Go
@@ -115,7 +109,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit }}
           persist-credentials: false
 
       - name: Set up Go
