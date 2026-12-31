@@ -32,7 +32,8 @@ import (
 // "passes" (and waits until another process has it). After that, "?" is for one
 // without the data directory's lock, "!" for one that doesn't stop, and "+" for
 // one that is still starting. "~" is for one whose lock and database are open, but
-// whose lock isn't seen, and "^" for one that has closed the database already.
+// whose lock isn't seen, and "^" for one that has closed the database already. "%"
+// is for one that gives up its lock and its port, but doesn't stop.
 const envTestNovad = "NOVAD_TEST_RUN_AS"
 
 func TestMain(m *testing.M) {
@@ -50,7 +51,7 @@ func actAsNovad(as string) {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	df, _ := parseDaemonFlags(os.Args[2:], os.Stderr, os.Stderr)
-	answer := strings.TrimRight(as, "?!+~^")
+	answer := strings.TrimRight(as, "?!+~^%")
 	locked := df.dataDir
 	if strings.HasSuffix(as, "+") {
 		locked = filepath.Join(df.dataDir, "novad-starts")
@@ -101,7 +102,10 @@ func actAsNovad(as string) {
 	}))
 	fmt.Println("up")
 	<-stop
-	if strings.HasSuffix(as, "!") { // doesn't stop
+	if strings.HasSuffix(as, "%") {
+		_, _ = lock.Unlock(), ln.Close()
+	}
+	if strings.HasSuffix(as, "!") || strings.HasSuffix(as, "%") { // doesn't stop
 		select {}
 	}
 }
@@ -259,7 +263,8 @@ func TestTakeOver(t *testing.T) {
 		{name: "gives up its lock", as: "leaves", active: token, fails: "by something else meanwhile. Try again", leave: true},
 		{name: "gives up its lock and has another token", as: "leaves", fails: "by something else meanwhile. Try again", leave: true},
 		{name: "another data directory", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}, fails: "address already in use", leave: true},
-		{name: "doesn't stop", as: "ready!", fails: "did not stop within 1s, so no new one was started: daemon lock already held (pid {pid})", leave: true},
+		{name: "doesn't stop", as: "ready!", fails: "did not stop within 1s, so no new one was started: process {pid} still runs", leave: true},
+		{name: "gives up everything, but doesn't stop", as: "ready%", fails: "did not stop within 1s, so no new one was started: process {pid} still runs", leave: true},
 		{name: "is starting", as: "busy+", args: takingOver, fails: "still starting. Try again later, or stop and start the sandbox if that doesn't help: daemon lock already held (pid {pid})", leave: true},
 		{name: "under another program", as: "ready", active: token, args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}", "--remote-token-file", "{dir}/remote-token"}, fails: "process {pid} uses", leave: true},
 	} {

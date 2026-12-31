@@ -28,7 +28,8 @@ const endingTime = time.Second
 // DataDirUsers returns the other processes that use dataDir as its daemon: who
 // has its lock, and on Linux also the daemons whose lock isn't seen, whatever
 // port they have, also while they end. One that only waits for the lock is none.
-// It is an error if a daemon of this user can't be looked at and doesn't end.
+// It is an error if a daemon of this user that may be one of them can't be looked
+// at and doesn't end.
 //
 // A daemon whose lock isn't seen is found by its database, or by the lock that it
 // was started for this directory with. That does for a sandbox, where files get
@@ -102,23 +103,28 @@ func statusNumber(proc, line string) int {
 }
 
 func usesDataDir(proc, dir string, database, lock os.FileInfo) (bool, error) {
-	exe, err := os.Readlink(proc + "/exe")
-	if err != nil {
-		return false, err
-	}
-	args, err := os.ReadFile(proc + "/cmdline")
+	args, err := os.ReadFile(proc + "/cmdline") // Everybody can read this too.
 	if err != nil {
 		return false, err
 	}
 	if len(args) == 0 {
 		return false, errors.New("it has no arguments")
 	}
-	if argv := strings.Split(string(args), "\x00"); !slices.Contains([]string{"novad", "nova"}, programName(exe)) ||
-		len(argv) < 2 || argv[1] != "daemon" && !strings.HasPrefix(argv[1], "-") { // novad needs no "daemon"
+	argv := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
+	if len(argv) < 2 || argv[1] != "daemon" && !strings.HasPrefix(argv[1], "-") { // novad needs no "daemon"
 		return false, nil
 	}
-	fds, err := os.ReadDir(proc + "/fd")
-	if err != nil {
+	exe, err := os.Readlink(proc + "/exe")
+	if err == nil && !slices.Contains([]string{"novad", "nova"}, programName(exe)) {
+		return false, nil
+	}
+	var fds []os.DirEntry
+	if err == nil {
+		fds, err = os.ReadDir(proc + "/fd")
+	}
+	if err != nil && startedForAnother(argv, dir) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
@@ -164,6 +170,34 @@ func ProgramName(pid int) string {
 }
 
 func programName(exe string) string { return filepath.Base(strings.TrimSuffix(exe, " (deleted)")) }
+
+// startedForAnother reports whether the arguments of a daemon name another data
+// directory than dir for sure. A path that isn't absolute could be any.
+func startedForAnother(argv []string, dir string) bool {
+	named := ""
+	for i, arg := range argv {
+		name, value, ok := strings.Cut(arg, "=")
+		if name != "--data-dir" && name != "-data-dir" {
+			continue
+		}
+		if !ok && i+1 < len(argv) {
+			value = argv[i+1]
+		}
+		named = value // The last one counts.
+	}
+	if !filepath.IsAbs(named) || filepath.Clean(named) == dir {
+		return false
+	}
+	its, err := os.Stat(named)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	mine, err := os.Stat(dir)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return !os.SameFile(its, mine)
+}
 
 func startedFor(args, dir string) bool {
 	return slices.ContainsFunc(strings.Split(args, "\x00"), func(arg string) bool {

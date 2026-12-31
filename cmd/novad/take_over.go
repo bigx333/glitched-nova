@@ -154,9 +154,10 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	if err := p.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return false, fmt.Errorf("stop the old novad: %w", err)
 	}
-	// If it doesn't end, it still uses dataDir, and the caller finds that.
-	for deadline := time.Now().Add(oldNovadStopTimeout); !lifecycle.HasEnded(pid) && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
+	for deadline := time.Now().Add(oldNovadStopTimeout); !lifecycle.HasEnded(pid); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("the old novad did not stop within %v, so no new one was started: process %d still runs", oldNovadStopTimeout, pid)
+		}
 	}
 	return false, nil
 }
