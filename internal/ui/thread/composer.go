@@ -354,6 +354,7 @@ type composerOptions struct {
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
+	OnEscape          func() bool // reports whether it took the key
 	OnCompact         func()
 	OnFork            func()
 	OnRollback        func(checkpointID string)
@@ -1670,6 +1671,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						cs.ShowAccessPop.Set(false)
 						return true
 					}
+					if opts.OnEscape != nil && opts.OnEscape() {
+						return true
+					}
 					if !opts.isRunning() && sug != "" && empty {
 						if st != nil {
 							st.DismissPromptSuggestion(opts.ThreadID)
@@ -1687,7 +1691,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
 				allows := hasAllow && key == allowKey && mods == allowMods
-				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st.CardsAboveComposer(opts.ThreadID))
+				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st, st.CardsAboveComposer(opts.ThreadID))
 				if now := c.Now(); conflictsWithPermission {
 					cs.cardKeyAt = now
 				} else if allows && now.Sub(cs.cardKeyAt) < chat.CardGuardTime {

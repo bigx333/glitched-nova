@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,12 +27,6 @@ type takeoverUIState struct {
 	// Minimized collapses the stack to a one-line bar. It lives as long as
 	// the stack element does, so it resets once no request is pending.
 	Minimized *ui.Signal[bool]
-
-	// ClarifyTakeover per-request state (keyed by requestID)
-	ClarifyStep     map[string]*ui.Signal[int]
-	ClarifySelected map[string]map[string]*ui.Signal[[]string] // reqID -> questionID -> optionIDs
-	ClarifyOther    map[string]map[string]*ui.Signal[string]   // reqID -> questionID -> custom text
-	ClarifyUseOther map[string]map[string]*ui.Signal[bool]     // reqID -> questionID -> using other
 
 	// EnvironmentRequestTakeover per-request field values (reqID -> key -> value)
 	EnvValues  map[string]map[string]*ui.Signal[string]
@@ -79,7 +74,7 @@ func (ts *takeoverUIState) step(pending []protocol.RuntimeRequest, id string, by
 // takesAllowKey reports whether the card that the stack shows of pending takes
 // Cmd+Enter: a permission card for its Allow, and a question card with an answer
 // for its Confirm. Asked as a key comes, it reads the stack's state as it is.
-func (ts *takeoverUIState) takesAllowKey(pending []protocol.RuntimeRequest) bool {
+func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.RuntimeRequest) bool {
 	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
 		return false
 	}
@@ -87,8 +82,9 @@ func (ts *takeoverUIState) takesAllowKey(pending []protocol.RuntimeRequest) bool
 	switch shown.Kind {
 	case protocol.RequestKindClarify:
 		questions := clarifyQuestions(shown)
-		step := min(max(ts.clarifyStep(shown.Key()).Peek(), 0), len(questions)-1)
-		return ui.Untrack(func() bool { return ts.clarifyAnswered(shown.Key(), questions[step]) })
+		draft := st.QuestionDraft(shown)
+		q := questions[min(max(draft.Step.Peek(), 0), len(questions)-1)]
+		return ui.Untrack(func() bool { return clarifyAnswered(q, draft.Answer(q.ID)) })
 	case protocol.RequestKindEnvRequest:
 		return false
 	}
@@ -110,22 +106,18 @@ func clarifyQuestions(req protocol.RuntimeRequest) []protocol.ClarifyQuestion {
 }
 
 // clarifyAnswered reports whether q of a question card has an answer to confirm.
-func (ts *takeoverUIState) clarifyAnswered(reqID string, q protocol.ClarifyQuestion) bool {
-	return len(ts.clarifySelected(reqID, q.ID).Get()) > 0 ||
-		(ts.clarifyUseOther(reqID, q.ID).Get() || len(q.Options) == 0) && strings.TrimSpace(ts.clarifyOther(reqID, q.ID).Get()) != ""
+func clarifyAnswered(q protocol.ClarifyQuestion, a *state.QuestionAnswer) bool {
+	return len(a.Selected.Get()) > 0 ||
+		(a.UseOther.Get() || len(q.Options) == 0) && strings.TrimSpace(a.Other.Get()) != ""
 }
 
 func newTakeoverUIState() *takeoverUIState {
 	return &takeoverUIState{
-		Turned:          ui.NewSignal(0),
-		Minimized:       ui.NewSignal(false),
-		ClarifyStep:     make(map[string]*ui.Signal[int]),
-		ClarifySelected: make(map[string]map[string]*ui.Signal[[]string]),
-		ClarifyOther:    make(map[string]map[string]*ui.Signal[string]),
-		ClarifyUseOther: make(map[string]map[string]*ui.Signal[bool]),
-		EnvValues:       make(map[string]map[string]*ui.Signal[string]),
-		EnvReveals:      make(map[string]map[string]*ui.Signal[bool]),
-		AllFiles:        make(map[string]*ui.Signal[bool]),
+		Turned:     ui.NewSignal(0),
+		Minimized:  ui.NewSignal(false),
+		EnvValues:  make(map[string]map[string]*ui.Signal[string]),
+		EnvReveals: make(map[string]map[string]*ui.Signal[bool]),
+		AllFiles:   make(map[string]*ui.Signal[bool]),
 	}
 }
 
@@ -136,51 +128,6 @@ func (ts *takeoverUIState) allFiles(reqID string) *ui.Signal[bool] {
 		ts.AllFiles[reqID] = sig
 	}
 	return sig
-}
-
-func (ts *takeoverUIState) clarifyStep(reqID string) *ui.Signal[int] {
-	if s, ok := ts.ClarifyStep[reqID]; ok {
-		return s
-	}
-	s := ui.NewSignal(0)
-	ts.ClarifyStep[reqID] = s
-	return s
-}
-
-func (ts *takeoverUIState) clarifySelected(reqID, qID string) *ui.Signal[[]string] {
-	if ts.ClarifySelected[reqID] == nil {
-		ts.ClarifySelected[reqID] = make(map[string]*ui.Signal[[]string])
-	}
-	if s, ok := ts.ClarifySelected[reqID][qID]; ok {
-		return s
-	}
-	s := ui.NewSignalFunc[[]string](nil, slices.Equal)
-	ts.ClarifySelected[reqID][qID] = s
-	return s
-}
-
-func (ts *takeoverUIState) clarifyOther(reqID, qID string) *ui.Signal[string] {
-	if ts.ClarifyOther[reqID] == nil {
-		ts.ClarifyOther[reqID] = make(map[string]*ui.Signal[string])
-	}
-	if s, ok := ts.ClarifyOther[reqID][qID]; ok {
-		return s
-	}
-	s := ui.NewSignal("")
-	ts.ClarifyOther[reqID][qID] = s
-	return s
-}
-
-func (ts *takeoverUIState) clarifyUseOther(reqID, qID string) *ui.Signal[bool] {
-	if ts.ClarifyUseOther[reqID] == nil {
-		ts.ClarifyUseOther[reqID] = make(map[string]*ui.Signal[bool])
-	}
-	if s, ok := ts.ClarifyUseOther[reqID][qID]; ok {
-		return s
-	}
-	s := ui.NewSignal(false)
-	ts.ClarifyUseOther[reqID][qID] = s
-	return s
 }
 
 func (ts *takeoverUIState) envValue(reqID, key, defaultVal string) *ui.Signal[string] {
@@ -517,7 +464,8 @@ func renderClarifyTakeover(
 	c := ui.Current()
 	guard := ts.Guard
 	questions := clarifyQuestions(req)
-	stepSig := ts.clarifyStep(req.Key())
+	draft := st.QuestionDraft(req)
+	stepSig := draft.Step
 
 	ui.DynamicOn(func() int {
 		s := stepSig.Get()
@@ -531,9 +479,8 @@ func renderClarifyTakeover(
 	}, func(step int) {
 		q := questions[step]
 
-		selSig := ts.clarifySelected(req.Key(), q.ID)
-		otherSig := ts.clarifyOther(req.Key(), q.ID)
-		useOtherSig := ts.clarifyUseOther(req.Key(), q.ID)
+		picked := draft.Answer(q.ID)
+		selSig, otherSig, useOtherSig := picked.Selected, picked.Other, picked.UseOther
 
 		allowOther := q.AllowOther || len(q.Options) == 0
 		useOtherFn := func() bool {
@@ -565,8 +512,49 @@ func renderClarifyTakeover(
 			}
 		}
 
+		// The arrow keys choose the answer after or before the chosen one. With
+		// several to choose they only point at one, for Space to take.
+		pointed := ui.NewSignal(-1)
+		rows := len(q.Options)
+		if allowOther {
+			rows++
+		}
+		optionID := func(i int) string { return cmp.Or(q.Options[i].ID, q.Options[i].Label) }
+		choose := func(i int) {
+			if i < len(q.Options) {
+				toggleOption(optionID(i))
+			} else {
+				selectOther()
+			}
+		}
+		moveBy := func(by int) {
+			c.Blur() // Enter and Space are for the card now, not for what was clicked.
+			at := pointed.Peek()
+			if !q.MultiSelect {
+				at = slices.IndexFunc(q.Options, func(o protocol.ClarifyOption) bool {
+					return slices.Contains(selSig.Peek(), cmp.Or(o.ID, o.Label))
+				})
+				if at < 0 && useOtherSig.Peek() {
+					at = len(q.Options)
+				}
+			}
+			switch {
+			case at >= 0:
+				at = (at + by + rows) % rows
+			case by < 0:
+				at = rows - 1
+			default:
+				at = 0
+			}
+			if q.MultiSelect {
+				pointed.Set(at)
+			} else {
+				choose(at)
+			}
+		}
+
 		canConfirmFn := func() bool {
-			return ts.clarifyAnswered(req.Key(), q)
+			return clarifyAnswered(q, picked)
 		}
 
 		actionFocus := ui.NewSignal("")
@@ -588,9 +576,10 @@ func renderClarifyTakeover(
 			answers := make(map[string][]string, len(questions))
 			for _, qq := range questions {
 				qID := qq.ID
-				vals := slices.Clone(ts.clarifySelected(req.Key(), qID).Peek())
-				otherTxt := strings.TrimSpace(ts.clarifyOther(req.Key(), qID).Peek())
-				if otherTxt != "" && (ts.clarifyUseOther(req.Key(), qID).Peek() || len(vals) == 0) {
+				a := draft.Answer(qID)
+				vals := slices.Clone(a.Selected.Peek())
+				otherTxt := strings.TrimSpace(a.Other.Peek())
+				if otherTxt != "" && (a.UseOther.Peek() || len(vals) == 0) {
 					vals = append(vals, otherTxt)
 				}
 				answers[qID] = vals
@@ -661,7 +650,8 @@ func renderClarifyTakeover(
 		}
 		relTime := state.FormatRelativeAgo(now, req.CreatedAt)
 
-		optionRow := func(key, label, letter string, chosenFn func() bool, onClick func(), detail func()) {
+		optionRow := func(key, label string, i int, chosenFn func() bool, onClick func(), detail func()) {
+			letter := string(rune('A' + i%26))
 			row := ui.ButtonBase().Key(key).
 				Style(
 					s.Width(s.Fill),
@@ -677,10 +667,23 @@ func renderClarifyTakeover(
 						}
 						return s.Hover(s.Background(pl.Hover))
 					}),
+					s.Dynamic(func() s.Attr {
+						if pointed.Get() == i {
+							return s.BorderColor(theme.PaletteFromContext(c).FocusRing)
+						}
+						return s.BorderColor(s.Transparent)
+					}),
+					s.BorderWidth(1.5),
 					theme.HoverFade,
 				).
 				Label(label)
-			row.OnClick(onClick)
+			row.OnClick(func() {
+				c.Blur() // Enter confirms, instead of clicking the row again.
+				if q.MultiSelect {
+					pointed.Set(i)
+				}
+				onClick()
+			})
 			row.Children(func() {
 				kc := ui.Row().
 					Style(
@@ -750,6 +753,9 @@ func renderClarifyTakeover(
 						ui.Shortcut(0, clarifyDigitKeys[otherIdx], selectOther)
 					}
 				}
+				ui.Show(func() bool { return pointed.Get() >= 0 }, func() {
+					ui.Shortcut(0, ui.KeySpace, func() { choose(pointed.Peek()) })
+				})
 				ui.Show(canConfirmFn, func() {
 					guard.Shortcut(0, ui.KeyEnter, confirmStep)
 				})
@@ -758,6 +764,12 @@ func renderClarifyTakeover(
 			if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
 				ui.Show(canConfirmFn, func() { guard.Shortcut(mods, key, confirmStep) })
 			}
+
+			// They lead out of the custom answer too.
+			ui.Show(func() bool { return !composerFocused() }, func() {
+				ui.Shortcut(0, ui.KeyDown, func() { moveBy(1) })
+				ui.Shortcut(0, ui.KeyUp, func() { moveBy(-1) })
+			})
 
 			// 1. Header: "Needs you" and the 1/N counter, then the cyclers,
 			// minimize and dismiss.
@@ -818,7 +830,7 @@ func renderClarifyTakeover(
 						if optID == "" {
 							optID = o.Label
 						}
-						optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.Key(), q.ID, i), o.Label, string(rune('A'+i%26)),
+						optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.Key(), q.ID, i), o.Label, i,
 							func() bool { return slices.Contains(selSig.Get(), optID) },
 							func() { toggleOption(optID) },
 							func() {
@@ -835,7 +847,7 @@ func renderClarifyTakeover(
 					}
 
 					if allowOther {
-						optionRow("clarify-other-opt-"+req.Key()+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
+						optionRow("clarify-other-opt-"+req.Key()+"-"+q.ID, "Other", len(q.Options), useOtherFn, selectOther, func() {
 							theme.Label(theme.BodyStrong, "Other", theme.Roles.Text)
 						})
 
@@ -1101,7 +1113,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						inpEl := inp.Key("env-in-" + req.Key() + "-" + f.Key).
+						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
 							Style(s.Grow(1), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted }))
 
 						theme.Mono.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
