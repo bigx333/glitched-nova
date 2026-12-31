@@ -9,8 +9,8 @@
 package thread
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -335,7 +335,7 @@ type composerOptions struct {
 	SubmitLabel       string
 	Placeholder       string
 	PlaceholderFn     func() string
-	Room              func() float32 // the height of the view it is in, if it isn't to outgrow that
+	Room              func() float32 // how much taller it can get, if it isn't to outgrow its view
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
@@ -1807,12 +1807,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					ed.Style(style.Width(style.Fill))
 					// As tall as its text, from two lines to ten, past which it
 					// scrolls.
+					laid := ed.Size()
 					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(func() style.Length {
 						if opts.Room == nil {
 							return style.Px(composerEditorMaxHeight)
 						}
-						// What is below it stays in view in a low pane.
-						return style.Px(max(composerEditorMinHeight, min(opts.Room()-composerEditorBeside, composerEditorMaxHeight)))
+						// What is around it stays in view in a low pane.
+						return style.Px(max(composerEditorMinHeight, min(laid.Get().Height+opts.Room(), composerEditorMaxHeight)))
 					}))
 					if opts.IsHome {
 						ed.Style(style.Grow(1))

@@ -1,10 +1,14 @@
 package thread_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,8 +140,13 @@ func (a *draftApp) pickProject(from, to string) {
 
 func (a *draftApp) attach(name string) {
 	a.t.Helper()
+	a.attachData(name, []byte("notes"))
+}
+
+func (a *draftApp) attachData(name string, data []byte) {
+	a.t.Helper()
 	path := filepath.Join(a.t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("notes"), 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		a.t.Fatal(err)
 	}
 	thread.OnPickAttachmentFiles = func(done func([]string)) { done([]string{path}) }
@@ -233,6 +242,40 @@ func TestADraftKeepsItsFiles(t *testing.T) {
 	}
 	if sent := a.backend.sentMessages; len(sent) != 1 || len(sent[0].AttachmentIDs) != 1 || sent[0].AttachmentIDs[0] != "att-uploaded-42" {
 		t.Errorf("sent %+v", sent)
+	}
+}
+
+// A kept draft comes back in a pane that may be lower than the one it was
+// written in: all of it scrolls in its editor, above buttons that show.
+func TestALongDraftKeepsItsButtonsInView(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.write(strings.Repeat("a long draft line that wraps ", 60))
+	var shot bytes.Buffer
+	if err := png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 40, 30))); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name string
+		w, h float32
+	}{{"wide", 1100, 420}, {"narrow", 420, 420}} {
+		a.Resize(step.w, step.h)
+		for range 4 {
+			a.Frame()
+		}
+		if send, ok := a.Find("Send"); !ok || send.Y+send.H > step.h {
+			t.Errorf("%s: Send is at %+v (found %v) in a view %v high", step.name, send, ok, step.h)
+		}
+	}
+	a.attachData("shot.png", shot.Bytes())
+	for range 4 {
+		a.Frame()
+	}
+	if _, ok := a.Find("Remove shot.png"); !ok {
+		t.Fatalf("the image isn't attached; texts %q", a.Texts())
+	}
+	if send, ok := a.Find("Send"); !ok || send.Y+send.H > 420 {
+		t.Errorf("with an image: Send is at %+v (found %v) in a view 420 high", send, ok)
 	}
 }
 
