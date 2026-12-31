@@ -62,17 +62,19 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 		return none, err
 	}
 	if strings.TrimSpace(p.CheckpointID) == "" {
-		// A named older checkpoint is still usable after a failed capture.
-		// Never offer it as the latest one.
-		status, err := e.store.EventSink().LatestEffectStatus(ctx, thread.ID, EffectCheckpointCapture)
-		if err != nil {
-			return none, err
-		}
-		if status == store.OutboxStatusFailed {
-			return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint could not be saved", false)
-		}
-		if status == store.OutboxStatusPending || status == store.OutboxStatusClaimed || e.turnEnding(thread.ID) || e.retryingEnd(thread.ID) {
-			return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint isn't saved yet", true)
+		if p.BeforeMessageID == "" {
+			// Looking up an older turn by message doesn't need the latest
+			// capture. Never offer that older turn as the latest one.
+			status, err := e.store.EventSink().LatestEffectStatus(ctx, thread.ID, EffectCheckpointCapture)
+			if err != nil {
+				return none, err
+			}
+			if status == store.OutboxStatusFailed {
+				return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint could not be saved", false)
+			}
+			if status == store.OutboxStatusPending || status == store.OutboxStatusClaimed || e.turnEnding(thread.ID) || e.retryingEnd(thread.ID) {
+				return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint isn't saved yet", true)
+			}
 		}
 		cps, err := e.store.ListCheckpoints(ctx, thread.ID)
 		if err == nil && p.BeforeMessageID != "" {

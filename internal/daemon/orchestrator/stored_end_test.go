@@ -431,9 +431,18 @@ func TestLatestCheckpointFailed(t *testing.T) {
 	if got, err := preview(); !errors.As(err, &rpcErr) || rpcErr.Retryable || got.CheckpointID != "" || !strings.Contains(err.Error(), "checkpoint") {
 		t.Errorf("latest preview after failure: %q, %v", got.CheckpointID, err)
 	}
+	// A preview for an earlier point in the conversation is explicit.
+	msgs, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 10})
+	if err != nil || len(msgs.Messages) == 0 {
+		t.Fatalf("no message for an earlier preview: %v", err)
+	}
+	older := protocol.ThreadRollbackParams{ThreadID: r.th.ID, BeforeMessageID: msgs.Messages[0].ID}
+	if got, err := r.eng.PreviewRollback(ctx, older); err != nil || got.CheckpointID != previous.ID {
+		t.Errorf("preview before the message: %q, %v", got.CheckpointID, err)
+	}
 	free()
 	// A newer successful capture supersedes the failure.
-	_, err := r.eng.commitAndPublish(ctx, store.CommitRequest{ThreadID: r.th.ID, Effects: []store.EffectInput{{Kind: failed.Kind, Payload: failed.Payload, ReplaySafe: true}}}, nil)
+	_, err = r.eng.commitAndPublish(ctx, store.CommitRequest{ThreadID: r.th.ID, Effects: []store.EffectInput{{Kind: failed.Kind, Payload: failed.Payload, ReplaySafe: true}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
