@@ -31,6 +31,7 @@ const (
 	FindArgument = "argument"
 	FindOutput   = "output"
 	FindError    = "error"
+	FindNote     = "note" // of the user to a plan
 )
 
 // FindPart is a text of a chat's row, shown or inside something collapsed.
@@ -404,7 +405,7 @@ func (f *Find) excerpt(of, in string) (line string, n, end int) {
 
 func (f *Find) find(query string) *findMatches {
 	f.st.TrackThreadMessages(f.Thread)
-	f.st.Track(state.DomainData)
+	f.st.Track(state.DomainThreads, state.DomainData)
 	m := &findMatches{query: query}
 	low := strings.Map(unicode.ToLower, query)
 	msgs := f.st.MessagesFor(f.Thread)
@@ -453,6 +454,11 @@ func (f *Find) find(query string) *findMatches {
 				card := state.ParseNotificationTurnItem(e.Items[0])
 				add(e, e.Items[0].ID, FindTitle, card.Title, nil)
 				add(e, e.Items[0].ID, FindText, card.FullBody, state.MarkdownText)
+			}
+		case timeline.KindPlan:
+			if card, ok := f.st.PlanCard(f.Thread, e.Items[0].ID); ok {
+				add(e, e.Items[0].ID, FindText, card.Plan, state.MarkdownText)
+				add(e, e.Items[0].ID, FindNote, card.Note, nil)
 			}
 		case timeline.KindActivityCluster:
 			for _, it := range e.Items {

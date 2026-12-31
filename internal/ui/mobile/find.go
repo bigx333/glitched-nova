@@ -73,7 +73,7 @@ func foundRow(p chat.FindPart) string {
 	switch p.Entry.Kind {
 	case timeline.KindActivityCluster:
 		return "call-" + p.Of
-	case timeline.KindNotificationCard:
+	case timeline.KindNotificationCard, timeline.KindPlan:
 		return p.Entry.Key
 	}
 	return messageRowKey(p.Of)

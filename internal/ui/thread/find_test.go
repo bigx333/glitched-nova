@@ -2,6 +2,7 @@ package thread_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -298,5 +299,24 @@ func TestFindShowsWhatACallCutsOff(t *testing.T) {
 	p.says("1 of 1")
 	if !p.shows("…rd word word needle") && !slices.ContainsFunc(p.tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "…") && strings.HasSuffix(s, "needle") }) {
 		t.Errorf("the end of the argument doesn't show; texts=%q", p.tt.Texts())
+	}
+}
+
+func TestFindInAPlanAndTheAnswerToIt(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		plan := planItem("t", "deny", "Scroll the needle", protocol.TurnPhaseDone)
+		plan.Meta, _ = json.Marshal(protocol.PlanCall{Plan: "## A **nee**dle\n\n" + strings.Repeat("A line.\n\n", 60) + "The last needle", Decision: "deny", Note: "Scroll the needle"})
+		plan.CreatedAt = b.msgs[10].CreatedAt.Add(time.Millisecond)
+		b.items = append(b.items, plan)
+	})
+	p.find("needle")
+	p.says("3 of 3")
+	for _, want := range []struct{ status, text string }{{"3 of 3", "Scroll the needle"}, {"2 of 3", "The last needle"}, {"1 of 3", "A needle"}} {
+		p.says(want.status)
+		if !p.shows(want.text) {
+			t.Fatalf("%s: %q isn't in view", want.status, want.text)
+		}
+		p.tt.Key(0, ui.KeyUp)
+		p.settle()
 	}
 }

@@ -1,11 +1,14 @@
 package mobile
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
 )
 
 func findOnPhone(t *testing.T, tt *ui.Tester, query string) {
@@ -72,5 +75,21 @@ func TestPhoneFindLoadsEarlierMessages(t *testing.T) {
 	inChat(t, tt, "closed", longText(39))
 	if place := st.ChatPlaceOf(toolsThread); place != nil {
 		t.Errorf("the search left a place: %+v", place)
+	}
+}
+
+func TestPhoneFindsInAPlanAndTheAnswerToIt(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 40, false)
+	changeChat(st, tt, func() {
+		it := &st.ActiveTurnItems[toolsThread][8*6+4]
+		it.ToolName = protocol.ToolExitPlan
+		it.Meta, _ = json.Marshal(protocol.PlanCall{Plan: "A needle\n\n" + strings.Repeat("A line.\n\n", 60) + "The last needle", Decision: "deny", Note: "Scroll the needle"})
+	})
+	findOnPhone(t, tt, "needle")
+	for _, want := range []struct{ status, text string }{{"3 of 3", "Scroll the needle"}, {"2 of 3", "The last needle"}, {"1 of 3", "A needle"}} {
+		inChat(t, tt, "status", want.status)
+		inChat(t, tt, "match", want.text)
+		tapByLabel(t, tt, "Previous match")
+		advanceFrames(tt, 600*time.Millisecond)
 	}
 }
