@@ -54,4 +54,8 @@ func TestOpeningAChatTakesItsMarkAway(t *testing.T) {
 	check("answered while the phone was away", 1, 1)
 	st.SetAway(false)
 	check("back in the app", 0, 2)
+	// LIST-01. A new answer while the chat is in front leaves no mark.
+	latest := later.Add(time.Minute)
+	st.UpdateThreadCopies("t1", func(th *protocol.Thread) { th.UnreadCount, th.AnsweredAt = 1, &latest })
+	check("answered in front of the user", 0, 3)
 }

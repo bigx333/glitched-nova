@@ -150,3 +150,40 @@ func TestCaptainsChatTellsRequestsWithTheSameIDApart(t *testing.T) {
 		t.Fatalf("answers = %+v", mb.resolvedRequests)
 	}
 }
+
+func TestParentChatAnswersNestedSubagentPermission(t *testing.T) {
+	mb, st, tt := cardGuardChat(t)
+	st.UpdateThreadCopies("th", func(th *protocol.Thread) { th.PermissionMode = protocol.PermissionFullAccess })
+	st.Hosts = []protocol.Host{{ID: "box", Name: "workshop", Status: protocol.HostStatusOnline}}
+	st.UpsertThread(protocol.Thread{ID: "child", Kind: protocol.ThreadKindSubagent, ParentThreadID: "th"})
+	st.UpsertThread(protocol.Thread{ID: "leaf", Kind: protocol.ThreadKindSubagent, ParentThreadID: "child", Title: "Reviewer", HostID: "box", PermissionMode: protocol.PermissionSupervised})
+	req := permissionRequest("Allow Bash")
+	req.ID, req.ThreadID, req.Status = "r", "leaf", protocol.RequestStatusPending
+	st.ReconcileRuntimeRequests("leaf", []protocol.RuntimeRequest{req}, false)
+	tt.Frame()
+	for _, want := range []string{"Subagent", "Reviewer", "runs on workshop", "$ make"} {
+		if !tt.HasText(want) {
+			t.Fatalf("the card doesn't say %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessNamed("Open thread Reviewer"); !ok {
+		t.Fatal("missing link to the subagent")
+	}
+	readCard(tt)
+	if err := tt.Click("Always allow"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(mb.resolvedRequests) != 1 {
+		t.Fatalf("answers = %+v", mb.resolvedRequests)
+	}
+	got := mb.resolvedRequests[0]
+	if got.ThreadID != "leaf" || got.HostID != "box" || got.ID != "r" || got.Resolution.Decision != "always" || got.Resolution.RulePattern != "Bash" {
+		t.Errorf("answer = %+v", got)
+	}
+	for _, id := range []string{"th", "child", "leaf"} {
+		if reqs := st.RequestsShownIn(id); len(reqs) != 0 {
+			t.Errorf("%s still shows %+v", id, reqs)
+		}
+	}
+}

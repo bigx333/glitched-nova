@@ -69,8 +69,7 @@ func takeoverCard(st *state.AppState, s *Shell, key string, p theme.Palette, thr
 	})
 }
 
-// renderRequestOrigin names the crew thread that asks, as a link to it, and its
-// machine.
+// renderRequestOrigin links to the thread that asks and names its machine.
 func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req protocol.RuntimeRequest) {
 	if req.ThreadID == threadID {
 		return
@@ -80,7 +79,7 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 		title, place, _ := st.RequestOrigin(threadID, req)
 		ui.Column().Key("m-req-origin-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 			ButtonFrame("m-req-origin-open-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
-				Label(Meta, "Crew thread", theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(Meta, st.RequestOriginLabel(threadID), theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				Label(MetaStrong, title, theme.Roles.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Fill)).OnClick(func() { s.openThread(st, req.ThreadID) })
 			Label(Meta, "Runs on "+place.NamedLabel(), theme.Roles.TextSecondary)

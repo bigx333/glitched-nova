@@ -2491,7 +2491,12 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	if err := tt.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click access picker failed: %v", err)
 	}
-	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
+	// PERM-13. Reading the access picker should explain each choice.
+	for _, want := range []string{
+		"Supervised", "Ask before file edits and most commands",
+		"Auto-accept edits", "Edit files without asking; other actions may still ask",
+		"Full access", "Run commands and edit files without asking",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access mode %q in popover; texts=%q", want, tt.Texts())
 		}

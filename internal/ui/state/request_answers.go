@@ -102,6 +102,12 @@ func (s *AppState) ResolveRequest(req protocol.RuntimeRequest, res protocol.Runt
 	if s == nil || req.ID == "" {
 		return
 	}
+	// An answer from another chat or device can arrive before this press.
+	if !slices.ContainsFunc(s.ActiveRequests[req.ThreadID], func(r protocol.RuntimeRequest) bool {
+		return r.ID == req.ID && r.Status == protocol.RequestStatusPending
+	}) {
+		return
+	}
 	status := protocol.RequestStatusResolved
 	if res.Decision == "later" || res.Decision == "dismiss" {
 		status = protocol.RequestStatusDismissed
@@ -154,12 +160,11 @@ func (s *AppState) AnswerSecrets(req protocol.RuntimeRequest, scope protocol.Env
 	s.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: vals, EnvScope: scope})
 }
 
-// CrewSecretNote says on a crew thread's card in its Captain's chat where a
-// secret goes.
-const CrewSecretNote = "The value goes to this crew thread only."
+// CrewSecretNote says where a secret goes when answering in another chat.
+const CrewSecretNote = "The value goes to the requesting thread only."
 
 // SecretNote says where the values that req asks for go, besides the thread or
-// the project that its button names. crew is set in the chat of its Captain.
+// the project that its button names. crew is set in another thread's chat.
 func SecretNote(req protocol.RuntimeRequest, crew bool) string {
 	switch {
 	case req.EnvFile != "":
