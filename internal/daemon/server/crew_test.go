@@ -765,17 +765,32 @@ func TestDeletingACrewVMKeepsItsLastReports(t *testing.T) {
 // A VM stays while other crew are on it, also crew that the hub hasn't heard of
 // yet. Deleting the VM itself says what happens to each of them.
 func TestDeletingCrewBesideCrewTheHubDoesNotKnow(t *testing.T) {
-	f := newCrewFixture(t, 1)
+	t.Run("the archived one has ended", func(t *testing.T) {
+		deleteCrewBesideUnknownCrew(t, provider.MockTurnScript{}, protocol.RunStatusCompleted, "1 chat is still working and will be stopped")
+	})
+	// Archiving a chat doesn't stop its agent.
+	t.Run("the archived one still works", func(t *testing.T) {
+		deleteCrewBesideUnknownCrew(t, provider.MockTurnScript{WaitUntilStopped: true}, protocol.RunStatusRunning, "2 chats are still working and will be stopped")
+	})
+}
+
+func deleteCrewBesideUnknownCrew(t *testing.T, turn provider.MockTurnScript, archivedAt protocol.RunStatus, working string) {
+	t.Helper()
+	f := newCrewFixture(t, 1, provider.NewMockAdapter(turn))
 	close(f.adapter.gate)
 	ctx := t.Context()
+	vm := f.vms[0].Store()
 	painter := f.spawn(t, crewParams("Painter"))
 	p := crewParams("Archived")
 	p.ShareWith = painter.ID
 	archived := f.spawn(t, p)
+	eventually(t, 10*time.Second, func() bool {
+		th, err := vm.GetThread(ctx, archived.ID)
+		return err == nil && th.LastRunStatus == archivedAt && th.AtWork() == (archivedAt == protocol.RunStatusRunning)
+	}, "its run isn't "+string(archivedAt))
 	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: archived.ID, Value: true}); err != nil {
 		t.Fatal(err)
 	}
-	vm := f.vms[0].Store()
 	// The hub hears of nothing new while this is held.
 	unlock := f.hub.LockCrewOn(painter.HostID)
 	defer func() { unlock() }()
@@ -817,7 +832,7 @@ func TestDeletingCrewBesideCrewTheHubDoesNotKnow(t *testing.T) {
 
 	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}
 	_, err = f.app.SandboxDelete(ctx, box)
-	wantRefusal(t, "deleting the VM", err, protocol.ErrCodeConflict, "1 chat is still working and will be stopped", "2 chats stay in Nova for reading")
+	wantRefusal(t, "deleting the VM", err, protocol.ErrCodeConflict, working, "2 chats stay in Nova for reading")
 	box.Confirm = true
 	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
 		t.Fatal(err)
