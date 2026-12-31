@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,66 @@ func TestAgentsOwnCompactionLeavesALineWhereItHappened(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Claude Code may answer a message that came late in a turn of its own, and compact
+// before its first word there.
+func TestCompactionBeforeTheFirstWordOfAFollowUp(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	eng.followUpWindow = time.Minute
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting})
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Before: 90_000, After: 9_000}})
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Late reply."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	got, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(got.Messages)
+	if n < 2 || got.Messages[n-2].Text != "Context compacted · 90K → 9K tokens" || got.Messages[n-2].RunID != runID || got.Messages[n-1].Text != "Late reply." {
+		t.Fatalf("the chat lacks the line above the reply:%s", describeMessages(got.Messages))
+	}
+}
+
+// A session that ends while it compacts leaves no "Compacting…" to the one that
+// runs the turn again.
+func TestTurnRunAgainDoesNotCompactStill(t *testing.T) {
+	ctx, eng, as, th, _ := startUnackedSteerThread(t)
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting})
+	count := func() (n int) {
+		got, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range got.Messages {
+			if protocol.IsCompactionNote(m) {
+				n++
+			}
+		}
+		return n
+	}
+	if count() != 1 {
+		t.Fatal("the chat doesn't say that it compacts")
+	}
+	as.mu.Lock()
+	as.assistantText.Reset()
+	as.openItems, as.itemOrdinal = nil, 0
+	as.resumedFrom, as.resumeConfirmed = "earlier", false
+	as.resumeRetry = &resumeRetryState{}
+	as.mu.Unlock()
+	if !eng.tryResumeFallback(as, nil, "gone") {
+		t.Fatal("the turn isn't run again")
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("%d notes are left", n)
+	}
+}
+
+func TestSecretsStayOutOfWhyACompactionFailed(t *testing.T) {
+	ev := redactAgentEvent(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Error: "refused hunter2-hunter2"}}, map[string]string{"PASS": "hunter2-hunter2"})
+	if strings.Contains(ev.Compacted.Error, "hunter2") {
+		t.Errorf("it says %q", ev.Compacted.Error)
 	}
 }

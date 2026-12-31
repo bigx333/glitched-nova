@@ -3406,12 +3406,14 @@ func (e *Engine) dispatchTurnToSession(
 				as.mu.Unlock()
 				return // tryResumeFallback was told first, and has the run.
 			}
+			compaction := as.takeCompactionLocked()
 			as.activeRunID = ""
 			as.activeMessageID = ""
 			as.activeTurnID = ""
 			as.resumeRetry = nil
 			as.resumeRetried = true
 			as.mu.Unlock()
+			e.dropCompactionNote(ctx, as.threadID, compaction)
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
@@ -3549,6 +3551,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 		return false
 	}
 	retry := *as.resumeRetry
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -3559,6 +3562,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	}
 	as.mu.Unlock()
 
+	e.dropCompactionNote(context.Background(), as.threadID, compaction)
 	next := e.nextAttempt(as, said)
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
@@ -4328,6 +4332,11 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		cp := *ev.TurnCompleted
 		cp.Error = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals))
 		ev.TurnCompleted = &cp
+	}
+	if ev.Compacted != nil {
+		cp := *ev.Compacted
+		cp.Error = secrets.RedactCut(cp.Error, vals)
+		ev.Compacted = &cp
 	}
 	if ev.PromptSuggestion != nil {
 		cp := *ev.PromptSuggestion
@@ -5175,8 +5184,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		openReqs = append(openReqs, rq)
 	}
 
-	compaction := as.compaction
-	as.compaction = compactionNote{}
+	compaction := as.takeCompactionLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""

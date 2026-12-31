@@ -14,9 +14,18 @@ import (
 // compactionNote is the message about a compaction that runs within a turn.
 type compactionNote struct{ messageID, runID string }
 
+// takeCompactionLocked is for whoever ends the turn of as or the compaction in it.
+// The turn's end has to drop the note.
+func (as *activeSession) takeCompactionLocked() compactionNote {
+	note := as.compaction
+	as.compaction = compactionNote{}
+	return note
+}
+
 // noteTurnCompacts puts a message into the chat where the agent has begun to
 // compact its conversation by itself. What it writes afterwards goes below.
 func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at time.Time) {
+	e.openFollowUpTurn(ctx, as) // The agent may compact before it answers.
 	as.mu.Lock()
 	runID, open := as.activeRunID, as.compaction
 	as.mu.Unlock()
@@ -24,9 +33,16 @@ func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at tim
 		return
 	}
 	if msg, ok := e.insertCompactionNote(ctx, as, runID, "streaming", "", at); ok {
+		note := compactionNote{messageID: msg.ID, runID: runID}
 		as.mu.Lock()
-		as.compaction = compactionNote{messageID: msg.ID, runID: runID}
+		ended := as.activeRunID != runID
+		if !ended {
+			as.compaction = note
+		}
 		as.mu.Unlock()
+		if ended { // Somebody has stopped the turn meanwhile.
+			e.dropCompactionNote(ctx, as.threadID, note)
+		}
 	}
 }
 
@@ -35,9 +51,9 @@ func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *
 	if how == nil {
 		return
 	}
+	e.openFollowUpTurn(ctx, as)
 	as.mu.Lock()
-	runID, open := as.activeRunID, as.compaction
-	as.compaction = compactionNote{}
+	runID, open := as.activeRunID, as.takeCompactionLocked()
 	as.mu.Unlock()
 	if runID == "" {
 		return
