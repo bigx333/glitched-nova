@@ -44,6 +44,7 @@ func TestCaptainsChatAnswersACrewPermission(t *testing.T) {
 		}
 	}
 	saveNeedsYouProof(t, "captain-crew-permission.png", tt.Image())
+	readCard(tt)
 	if err := tt.Click("Always allow"); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +65,7 @@ func TestPermissionCardForOnceOnly(t *testing.T) {
 		t.Fatalf("texts=%q", tt.Texts())
 	}
 	saveNeedsYouProof(t, "permission-reason.png", tt.Image())
+	readCard(tt)
 	if err := tt.Click("Allow"); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +96,7 @@ func TestCaptainsChatSendsASecretToTheCrewThread(t *testing.T) {
 	}
 	tt.Type("placeholder-value")
 	tt.Frame()
+	readCard(tt)
 	if err := tt.Click("Save to Thread"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +134,7 @@ func TestCaptainsChatTellsRequestsWithTheSameIDApart(t *testing.T) {
 	if !tt.HasText("Second asks") || !tt.HasText("Builder") {
 		t.Fatalf("Next doesn't reach the second card; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	_ = tt.Click("Confirm") // disabled: nothing is chosen here
 	if len(mb.resolvedRequests) != 0 {
 		t.Fatalf("the draft of the first card answered the second: %+v", mb.resolvedRequests)
@@ -138,6 +142,7 @@ func TestCaptainsChatTellsRequestsWithTheSameIDApart(t *testing.T) {
 	if err := tt.Click("No"); err != nil {
 		t.Fatal(err)
 	}
+	readCard(tt)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatal(err)
 	}

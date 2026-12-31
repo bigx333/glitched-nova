@@ -31,6 +31,7 @@ func (s *AppState) AnswerRequest(threadID, reqID string, status protocol.Runtime
 	var before protocol.RuntimeRequest
 	if req := find(); req != nil {
 		before = *req
+		res = before.Shown(res)
 		req.Status, req.Resolution, req.ResolvedAt = status, &res, mine
 	}
 	s.NoteRequestsChanged(threadID)

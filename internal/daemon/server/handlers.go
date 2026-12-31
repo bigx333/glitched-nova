@@ -56,6 +56,9 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, errMachineAsleep) { // It ran when the request came, or else that would have woken it.
 		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine stopped before this could be sent. Try again.", true)
 	}
+	if _, taken := errors.AsType[*portTakenError](err); taken {
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, whyHostFailed(err), true)
+	}
 	if errors.Is(err, sandbox.ErrOtherLogin) {
 		return protocol.NewRPCError(protocol.ErrCodePrecondition, err.Error(), false)
 	}
@@ -263,9 +266,11 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodThreadChildren,
 		protocol.MethodThreadStop,
 		protocol.MethodThreadCompact,
+		protocol.MethodThreadAtLimitReset,
 		protocol.MethodThreadRegenerateTitle,
 		protocol.MethodThreadRollback,
 		protocol.MethodThreadReadToolOutput,
+		protocol.MethodThreadReadToolInput,
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodThreadNotify,

@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 41 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (41, nil)", ver, err)
+	if err != nil || ver != 44 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (44, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -1218,6 +1218,44 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	aborted, err := s.AbortActiveRuns(ctx, "crash")
 	if err != nil || aborted != 1 {
 		t.Fatalf("AbortActiveRuns = (%d, %v), want 1", aborted, err)
+	}
+}
+
+// A report that a subagent has yet to give goes with the run that a crash cut off,
+// but stays if that run had ended at a usage limit.
+func TestAbortActiveRunsKeepsTheReportOfALimitedRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		limited, stopped, keeps bool
+	}{"cut off": {}, "limit": {limited: true, keeps: true}, "limit, then stopped": {limited: true, stopped: true}} {
+		t.Run(name, func(t *testing.T) {
+			s, ctx := openTestStore(t), context.Background()
+			th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Child"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := s.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Status: protocol.RunStatusRunning})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.limited {
+				if noted, err := s.NoteRunLimit(ctx, run.ID, "login", nil, false); err != nil || !noted {
+					t.Fatal(noted, err)
+				}
+			}
+			stmts := []sqlite.Statement{{SQL: `INSERT INTO subagent_states (thread_id, parent_thread_id, path, report_at, updated_at) VALUES (?, 'parent', '1', 5, 5)`, Args: []any{th.ID}}}
+			if c.stopped {
+				stmts = append(stmts, StopRuns(th.ID)...)
+			}
+			if _, err := s.WriteTx(ctx, stmts); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := s.AbortActiveRuns(ctx, "crash"); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if st, err := s.GetSubagentState(ctx, th.ID); err != nil || (st.ReportAt != nil) != c.keeps {
+				t.Errorf("report at %v, %v, want it kept: %v", st.ReportAt, err, c.keeps)
+			}
+		})
 	}
 }
 
@@ -2342,7 +2380,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`}, {SQL: `DROP TABLE thread_reads`}, {SQL: `ALTER TABLE threads DROP COLUMN answered_at`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`}, {SQL: `ALTER TABLE runs DROP COLUMN answer`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`}, {SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`}, {SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE turn_items DROP COLUMN input_json`}, {SQL: `DROP INDEX idx_runs_limit`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_login`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_resets_at`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_choice`}, {SQL: `ALTER TABLE runs DROP COLUMN instructions_told`}, {SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`}, {SQL: `DROP TABLE thread_reads`}, {SQL: `ALTER TABLE threads DROP COLUMN answered_at`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`}, {SQL: `ALTER TABLE runs DROP COLUMN answer`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`}, {SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`}, {SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(ctx); err != nil {

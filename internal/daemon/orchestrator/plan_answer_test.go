@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -323,5 +324,136 @@ func TestPlanOfAReadOnlySubagentGivesNoAccess(t *testing.T) {
 	}
 	if th, _ := st.GetThread(ctx, child); th.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the subagent has %s", th.PermissionMode)
+	}
+}
+
+// planCallAgain is what the agent tells of its call once more, with the
+// arguments.
+func planCallAgain(eng *Engine, threadID, itemID string, phase protocol.TurnItemPhase) {
+	eng.handleProviderEvent(context.Background(), eng.session(threadID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+		ItemID: itemID, ToolCallID: itemID, Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan,
+		InputJSON: `{"plan":"An older plan"}`, InputSummary: "An older plan",
+	}})
+}
+
+// The arguments of a call and its plan are kept apart: neither replaces the
+// other, for the apps that are open and for one that loads the chat later.
+func TestPlanStaysAfterLaterUpdatesOfItsCall(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+	shown := func(when string, want protocol.PlanCall) {
+		t.Helper()
+		if got := planOf(t, st, th.ID); got != want {
+			t.Errorf("%s the chat has %+v", when, got)
+		}
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case ev := <-sub.Events():
+				if ev.Delta == nil || ev.Delta.ToolActivity == nil || ev.Delta.ToolActivity.ItemID != "call-plan" {
+					continue
+				}
+				live := ev.Delta.ToolActivity
+				if got, _ := (protocol.TurnItem{ToolName: live.ToolName, Meta: live.Meta}).PlanCall(); got != want {
+					t.Errorf("%s an open app gets %+v", when, got)
+				}
+				return
+			case <-deadline:
+				t.Fatalf("%s no update came", when)
+			}
+		}
+	}
+	planCallAgain(eng, th.ID, "call-plan", protocol.TurnPhaseRunning)
+	shown("before the answer", protocol.PlanCall{Plan: planText})
+	eng.planAnswered(ctx, eng.session(th.ID), req, protocol.RuntimeRequestResolution{Decision: "deny", Note: "Skip 1"})
+	shown("with the answer", protocol.PlanCall{Plan: planText, Decision: "deny", Note: "Skip 1"})
+	planCallAgain(eng, th.ID, "call-plan", protocol.TurnPhaseDone)
+	shown("after the call", protocol.PlanCall{Plan: planText, Decision: "deny", Note: "Skip 1"})
+	if input, err := st.ToolInput(ctx, th.ID, "call-plan"); err != nil || input != "" {
+		t.Errorf("the plan is kept twice: %q, %v", input, err)
+	}
+}
+
+// Nobody was asked about the plan of a subagent that only reads, so its call
+// shows no answer.
+func TestPlanNobodyWasAskedAboutHasNoAnswer(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	planCallAgain(eng, th.ID, "unasked", protocol.TurnPhaseRunning)
+	req.ToolCallID = "unasked"
+	eng.planAnswered(ctx, eng.session(th.ID), req, protocol.RuntimeRequestResolution{Decision: "allow"})
+	planCallAgain(eng, th.ID, "unasked", protocol.TurnPhaseDone)
+	item, err := st.GetTurnItem(ctx, "unasked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan, ok := item.PlanCall(); ok || len(item.Meta) > 0 {
+		t.Errorf("the call shows %+v, meta %s", plan, item.Meta)
+	}
+}
+
+// Claude Code has to know as it starts that it may get full access. One that
+// doesn't, as access was raised while it planned, starts again for the next turn.
+func TestFullAccessAfterAPlanGoesOnOnlyIfTheAgentKnewOfIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		before string // the default access as the agent starts
+		starts int
+	}{"full before": {"full_access", 1}, "raised while it planned": {"supervised", 2}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, st, _ := newMockEngine(t)
+			threadID := ""
+			var starts []provider.SessionRequest // The turns are one after the other.
+			agent := &startAdapter{MockAdapter: provider.NewMockAdapter(planTurn(), provider.MockTurnScript{TextChunks: []string{"next"}})}
+			agent.starting = func(req provider.SessionRequest) { starts = append(starts, req) }
+			eng.registry.Register(agent)
+			access := func(mode string) {
+				t.Helper()
+				if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+mode+`"}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ended := func(want int) bool {
+				runs, _ := st.ListRuns(ctx, threadID)
+				return len(slices.DeleteFunc(runs, func(r protocol.Run) bool { return r.Status != protocol.RunStatusCompleted })) == want
+			}
+			access(c.before)
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			threadID = th.ID
+			plan := protocol.PermissionPlan
+			if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &plan}); err != nil {
+				t.Fatal(err)
+			}
+			req := openPlan(t, eng, st, th.ID)
+			access("full_access")
+			agent.SetScripts(provider.MockTurnScript{TextChunks: []string{"next"}}) // of a session that starts now
+			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return ended(1) }, "the planned work doesn't end")
+			if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return ended(2) }, "the next turn doesn't end")
+			if len(starts) != c.starts || !starts[len(starts)-1].MayHaveFull() || starts[0].FullAfterPlan != (c.starts == 1) {
+				for _, req := range starts {
+					t.Errorf("the agent started with %s, full after its plan: %v", req.PermissionMode, req.FullAfterPlan)
+				}
+			}
+		})
 	}
 }

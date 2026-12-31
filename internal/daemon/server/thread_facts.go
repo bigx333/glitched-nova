@@ -210,7 +210,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 // takeRunState gives th what a newer copy says of its runs, and leaves where it
 // is and whose crew, which the hub knows better.
 func takeRunState(th *protocol.Thread, c protocol.Thread) {
-	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.LastRunStartedAt, c.LastError
+	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.ContinuesSoon, c.LastRunLimit, c.LastRunStartedAt, c.LastError
 	th.NeedsAttention, th.AttentionReason, th.AnsweredAt = c.NeedsAttention, c.AttentionReason, c.AnsweredAt
 	th.WaitingMessage, th.Todos = c.WaitingMessage, c.Todos
 	th.LastTurnEndedAt, th.LastMessageAt, th.UpdatedAt = c.LastTurnEndedAt, c.LastMessageAt, c.UpdatedAt
@@ -227,9 +227,14 @@ func stopRunState(th *protocol.Thread) {
 	if th.Status == protocol.ThreadStatusWorking || th.Status == protocol.ThreadStatusBackground {
 		th.Status = protocol.ThreadStatusIdle
 	}
-	th.ActiveRunID, th.LivePermissionMode = "", ""
+	th.ActiveRunID, th.LivePermissionMode, th.ContinuesSoon = "", "", false
 	if th.WaitingMessage == protocol.MessageComing {
 		th.WaitingMessage = protocol.MessageHeld
+	}
+	if th.LastRunLimit != nil && th.LastRunLimit.Then == protocol.LimitContinues {
+		limit := *th.LastRunLimit
+		limit.Then = protocol.LimitAsleep
+		th.LastRunLimit = &limit
 	}
 	if th.Subagent != nil && (th.Subagent.Status == protocol.SubagentStatusWorking || th.Subagent.Status == protocol.SubagentStatusWaiting) {
 		sub := *th.Subagent

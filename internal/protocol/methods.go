@@ -64,9 +64,11 @@ const (
 	MethodThreadChildren        = "thread.children"
 	MethodThreadStop            = "thread.stop"
 	MethodThreadCompact         = "thread.compact"
+	MethodThreadAtLimitReset    = "thread.atLimitReset"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
 	MethodThreadRollback        = "thread.rollback"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
+	MethodThreadReadToolInput   = "thread.readToolInput"
 	MethodThreadContextPreview   = "thread.contextPreview"
 	MethodThreadMoveHost         = "thread.moveHost"
 	MethodThreadNotify           = "thread.notify"
@@ -873,6 +875,14 @@ type ThreadStopParams struct {
 	Teardown bool   `json:"teardown,omitempty"` // false = TurnControl.StopTurn, true = full runtime kill
 }
 
+// ThreadAtLimitResetParams choose whether a run that ended at a usage limit goes on
+// by itself when that resets. See Thread.LastRunLimit.
+type ThreadAtLimitResetParams struct {
+	ThreadID string `json:"threadId"`
+	RunID    string `json:"runId"`
+	Continue bool   `json:"continue"`
+}
+
 type ThreadCompactParams struct {
 	ThreadID     string `json:"threadId"`
 	Instructions string `json:"instructions,omitempty"`
@@ -894,6 +904,17 @@ type ThreadReadToolOutputResult struct {
 	Content    string `json:"content"`
 	NextOffset int64  `json:"nextOffset"`
 	EOF        bool   `json:"eof"`
+}
+
+type ThreadReadToolInputParams struct {
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+}
+
+// ThreadReadToolInputResult has the arguments of a tool call as a JSON object,
+// with long texts in it cut, or "" if none are kept.
+type ThreadReadToolInputResult struct {
+	Input string `json:"input"`
 }
 
 type ThreadContextPreviewResult struct {
@@ -1024,6 +1045,8 @@ type MessageSendParams struct {
 	FromQueue string `json:"-"`
 	// Continues is for a run that goes on by itself with one that was cut off.
 	Continues string `json:"-"`
+	// AfterRun has the message refused if another run than this one is the thread's last.
+	AfterRun string `json:"afterRun,omitempty"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`

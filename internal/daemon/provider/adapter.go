@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -158,6 +159,12 @@ type SessionRequest struct {
 	Speed             protocol.ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
+	// Instructions is SystemPrompt in sections, and InstructionsTold what the
+	// conversation ProviderSessionID last got of them. A provider that keeps
+	// instructions in the conversation tells it of the changes, and sends an
+	// EventInstructionsTold once the conversation has them.
+	Instructions     []InstructionSection `json:"instructions,omitempty"`
+	InstructionsTold InstructionsTold     `json:"instructionsTold,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
 	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
 	Skills            SessionSkills            `json:"skills,omitempty"`
@@ -167,6 +174,8 @@ type SessionRequest struct {
 	// CompactAsked says that the user asked for the compaction a ResumeOnly
 	// session is for: it runs whatever the prompt cache is worth.
 	CompactAsked bool `json:"compactAsked,omitempty"`
+	// FullAfterPlan is set in plan mode if the thread has full access after it.
+	FullAfterPlan bool `json:"fullAfterPlan,omitempty"`
 	// Rights are what the user allowed for the session that this one resumes.
 	Rights SessionRights `json:"rights,omitzero"`
 	// Hub is what the user chose on the hub, on a sandbox of it.
@@ -180,6 +189,12 @@ type SessionRequest struct {
 	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
+}
+
+// MayHaveFull reports whether the session can have full access, now or once its
+// plan is allowed. Claude Code has to know that as it starts.
+func (r SessionRequest) MayHaveFull() bool {
+	return r.PermissionMode == protocol.PermissionFullAccess || r.PermissionMode == protocol.PermissionPlan && r.FullAfterPlan
 }
 
 // TurnAttachment references a local file or inline attachment included in a turn.
@@ -247,9 +262,21 @@ const (
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacting         AgentEventKind = "compacting" // It begins to; an EventCompacted follows.
 	EventCompacted          AgentEventKind = "compacted"
+	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
+	EventNotice             AgentEventKind = "notice"
+	// The conversation has the session's Instructions.
+	EventInstructionsTold AgentEventKind = "instructions_told"
 )
+
+// HubRulesUnknown is the notice that an agent on a sandbox started without all of
+// the hub's rules for Claude Code.
+const HubRulesUnknown = "The hub's rules aren't fully known yet\n\nThis sandbox hasn't heard from the hub everything that Claude Code may not do, or has to ask for first. Until it does, some of those rules may not hold here."
+
+// FullAccessOff is the notice that Claude Code doesn't give full access. Its first
+// line has to fit on a phone.
+const FullAccessOff = "Full access is turned off\n\nThe Claude Code settings don't allow it, so Claude asks before it changes something."
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
 type AgentEvent struct {
@@ -261,6 +288,9 @@ type AgentEvent struct {
 	// MidBlock tells that this output came while another block of the agent's
 	// text streams, which goes on after it, such as a background subagent's.
 	MidBlock bool `json:"midBlock,omitempty"`
+
+	// Notice is for the user, who is told once in a thread.
+	Notice string `json:"notice,omitempty"`
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
@@ -281,6 +311,7 @@ type AgentEvent struct {
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
+	UsageLimits        *RateLimitUpdate         `json:"-"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has
@@ -1204,7 +1235,7 @@ func extractTouchedPaths(input map[string]any) []string {
 // summarizeToolInput extracts a short human-readable summary from tool args.
 func summarizeToolInput(toolName string, input map[string]any, rawJSON string) string {
 	if len(input) > 0 {
-		for _, key := range []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"} {
+		for _, key := range toolinput.MainKeys {
 			if raw, ok := input[key]; ok {
 				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
 					return truncatePreview(s, 200)

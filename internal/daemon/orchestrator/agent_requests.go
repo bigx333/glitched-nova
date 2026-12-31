@@ -77,34 +77,35 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	e.publishRequest(ctx, req, protocol.HintInsert, now)
 }
 
+const questionNotStored = "Nova couldn't store this question, so it was answered with no."
+
 // refuseAgentRequest tells the agent no when its question can't be shown to
 // anybody: it would wait for good.
 func (e *Engine) refuseAgentRequest(ctx context.Context, as *activeSession, req protocol.RuntimeRequest, cause error) {
 	log.Printf("orchestrator: store request of thread %s: %v", as.threadID, cause)
-	const why = "Nova couldn't store this question, so it was answered with no."
-	e.deliverRequestResolution(ctx, as.threadID, req.ID, protocol.RuntimeRequestResolution{Decision: "deny", Note: why})
+	e.deliverRequestResolution(ctx, as.threadID, req.ID, protocol.RuntimeRequestResolution{Decision: "deny", Note: questionNotStored})
 	e.handleProviderEvent(ctx, as, provider.AgentEvent{
 		Kind: provider.EventToolCallUpdate,
 		ToolCallUpdate: &provider.ToolCallUpdateEvent{
 			ItemID: "request_" + req.ID, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseFailed,
-			ToolName: req.ToolName, Title: req.Title, Error: why + " (" + cause.Error() + ")",
+			ToolName: req.ToolName, Title: req.Title, Error: questionNotStored + " (" + cause.Error() + ")",
 		},
 	})
 }
 
 // closeUnanswered closes a question whose turn has ended or takes no answer. If
 // that is because the daemon ends, the user can still answer it.
-func (e *Engine) closeUnanswered(ctx context.Context, id string) error {
-	if e.closed.Load() {
-		return e.store.DismissRuntimeRequestAs(ctx, id, store.AnswerLost)
+func (e *Engine) closeUnanswered(ctx context.Context, req protocol.RuntimeRequest) error {
+	if e.closed.Load() && !req.AsksSecret() {
+		return e.store.DismissRuntimeRequestAs(ctx, req.ID, store.AnswerLost)
 	}
-	return e.store.DismissRuntimeRequest(ctx, id)
+	return e.store.DismissRuntimeRequest(ctx, req.ID)
 }
 
 // outlives reports whether an open question stays open although its agent ends:
 // the daemon ends, and the answer starts the thread again once it is back.
 func (e *Engine) outlives(req protocol.RuntimeRequest) bool {
-	return e.closed.Load() && req.Kind == protocol.RequestKindClarify
+	return e.closed.Load() && req.Kind == protocol.RequestKindClarify && !req.AsksSecret()
 }
 
 // closeAgentRequest closes a question that the agent no longer waits for, and
@@ -131,7 +132,7 @@ func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name 
 	if e.outlives(current) {
 		return
 	}
-	_ = e.closeUnanswered(ctx, req.ID)
+	_ = e.closeUnanswered(ctx, current)
 	open, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if err == nil && len(open) == 0 && runID != "" {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, protocol.ThreadStatusWorking, runID, false)

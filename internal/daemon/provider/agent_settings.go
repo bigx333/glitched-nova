@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -26,8 +27,10 @@ import (
 //
 // They are a closed list of numbers, switches and fixed words. Nothing that can
 // hold a secret, a path or a command may be added: no environment, hooks,
-// permissions, MCP servers, providers or free text of a settings file. The only
-// free text is that of NovaChoices, which the hub checks for secrets first.
+// permissions, MCP servers, providers or free text of a settings file. There
+// are two exceptions. One is the text of NovaChoices, which the hub checks for
+// secrets first. The other is Rules: what the user forbids has to hold on a sandbox
+// too, and only the text of a rule says what that is.
 //
 // A part that is nil could not be read, or is from a hub that doesn't know it.
 // The sandbox then keeps what it has.
@@ -35,6 +38,10 @@ type AgentSettings struct {
 	Claude *ClaudeChoices `json:"claude,omitempty"`
 	Codex  *CodexChoices  `json:"codex,omitempty"`
 	Nova   *NovaChoices   `json:"nova,omitempty"`
+	Rules  *ClaudeRules   `json:"claudeRules,omitempty"`
+	// RulesUnknown says that Rules are not all that the user has: the hub couldn't
+	// read a file, or this sandbox hasn't heard from it.
+	RulesUnknown bool `json:"claudeRulesUnknown,omitempty"`
 	// ReadAt is when the hub read them, by its own clock in nanoseconds. No two of
 	// its answers have the same.
 	ReadAt int64 `json:"readAt,omitempty"`
@@ -52,6 +59,8 @@ type NovaChoices struct {
 	GlobalInstructions *string `json:"globalInstructions,omitempty"`
 	CaptainPrompt      *string `json:"captainPrompt,omitempty"`
 	CrewPrompt         *string `json:"crewPrompt,omitempty"`
+	// Old is set on a sandbox while its hub is away: the user may have changed these.
+	Old bool `json:"-"`
 }
 
 // Over returns own with the hub's choices in place of its own.
@@ -81,6 +90,39 @@ type ClaudeChoices struct {
 	PrecomputeCompactionEnabled *bool    `json:"precomputeCompactionEnabled,omitempty"`
 	AlwaysThinkingEnabled       *bool    `json:"alwaysThinkingEnabled,omitempty"`
 	OutputStyle                 string   `json:"outputStyle,omitempty"`
+}
+
+// ClaudeRules are what the user's settings for Claude Code forbid, or have it ask
+// for first. Rules that allow something stay on the hub.
+type ClaudeRules struct {
+	Deny         []string `json:"deny,omitempty"`
+	Ask          []string `json:"ask,omitempty"`
+	NoFullAccess bool     `json:"noFullAccess,omitempty"` // disableBypassPermissionsMode
+}
+
+// ruleException matches a rule that takes a path out of the ones before it. Only
+// those about files know that: "Bash(! x)" is a command.
+var ruleException = regexp.MustCompile(`^(Read|Edit|MultiEdit|Write|NotebookEdit|NotebookRead|Glob|Grep)\(\s*!`)
+
+// and returns what r and more forbid together. An exception, as in "Read(!a.env)",
+// would also lift the rules of the other one, so neither keeps its own.
+func (r *ClaudeRules) and(more *ClaudeRules) *ClaudeRules {
+	if r == nil || more == nil {
+		return cmp.Or(r, more)
+	}
+	both := func(a, b []string) []string {
+		if len(a) == 0 || len(b) == 0 {
+			return append(slices.Clone(a), b...)
+		}
+		var out []string
+		for _, rule := range slices.Concat(a, b) {
+			if !ruleException.MatchString(rule) && !slices.Contains(out, rule) {
+				out = append(out, rule)
+			}
+		}
+		return out
+	}
+	return &ClaudeRules{Deny: both(r.Deny, more.Deny), Ask: both(r.Ask, more.Ask), NoFullAccess: r.NoFullAccess || more.NoFullAccess}
 }
 
 // CodexChoices are settings of Codex, by their names there. See codexChoiceOK.
@@ -256,6 +298,15 @@ func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSetting
 		}
 		a.Nova = n
 	}
+	switch {
+	case news.RulesUnknown: // Nobody knows whether those from before still hold.
+		a.RulesUnknown = a.RulesUnknown || a.Rules == nil
+		a.Rules = a.Rules.and(news.Rules)
+	case news.Rules != nil:
+		a.Rules, a.RulesUnknown = news.Rules, false
+	case a.Rules == nil: // An older hub, which has none to send.
+		a.RulesUnknown = false
+	}
 	a.ReadAt = news.ReadAt
 	return a
 }
@@ -264,8 +315,8 @@ func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSetting
 func (a AgentSettings) Signature(driverID string) string {
 	var part any
 	switch {
-	case driverID == ClaudeDriverID && a.Claude != nil:
-		part = claudeHubSettings(a.Claude, "")
+	case driverID == ClaudeDriverID && (a.Claude != nil || a.Rules != nil):
+		part = a.claudeSettings("")
 	case driverID == CodexDriverID && a.Codex != nil:
 		part = a.Codex
 	default:
@@ -278,7 +329,50 @@ func (a AgentSettings) Signature(driverID string) string {
 // ReadAgentSettings reads the user's choices for Claude Code and Codex on this
 // machine. A settings file that can't be read makes its part nil.
 func ReadAgentSettings(getenv func(string) string) AgentSettings {
-	return AgentSettings{Claude: readClaudeChoices(getenv), Codex: readCodexChoices(getenv)}.checked()
+	a := AgentSettings{Claude: readClaudeChoices(getenv), Codex: readCodexChoices(getenv)}
+	a.Rules, a.RulesUnknown = readClaudeRules(getenv)
+	return a.checked()
+}
+
+// claudeManagedDir has the settings that whoever manages a computer sets there.
+var claudeManagedDir = map[string]string{"linux": "/etc/claude-code", "darwin": "/Library/Application Support/ClaudeCode"}[runtime.GOOS]
+
+// readClaudeRules reads the user's rules and those of whoever manages this machine.
+// unread says that there may be more.
+func readClaudeRules(getenv func(string) string) (rules *ClaudeRules, unread bool) {
+	rules = &ClaudeRules{}
+	_, dir := claudeConfigPaths(getenv)
+	files := []string{filepath.Join(dir, "settings.json"), filepath.Join(dir, "settings.local.json")}
+	if claudeManagedDir != "" {
+		files = append(files, filepath.Join(claudeManagedDir, "managed-settings.json"))
+		more := filepath.Join(claudeManagedDir, "managed-settings.d")
+		entries, err := os.ReadDir(more)
+		unread = err != nil && !errors.Is(err, fs.ErrNotExist)
+		for _, f := range entries {
+			if name := f.Name(); strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, ".") {
+				files = append(files, filepath.Join(more, name))
+			}
+		}
+	}
+	for _, path := range files {
+		set, err := readJSONObject(path)
+		if err != nil {
+			unread = unread || !errors.Is(err, fs.ErrNotExist)
+			continue
+		}
+		permissions, _ := set["permissions"].(map[string]any)
+		list := func(key string) (out []string) {
+			all, _ := permissions[key].([]any)
+			for _, v := range all {
+				if rule, ok := v.(string); ok && rule != "" {
+					out = append(out, rule)
+				}
+			}
+			return out
+		}
+		rules = rules.and(&ClaudeRules{Deny: list("deny"), Ask: list("ask"), NoFullAccess: permissions["disableBypassPermissionsMode"] == "disable"})
+	}
+	return rules, unread
 }
 
 func readClaudeChoices(getenv func(string) string) *ClaudeChoices {
@@ -422,6 +516,28 @@ func mainCheckout(dir string) string {
 			return ""
 		}
 	}
+}
+
+// claudeSettings are the --settings that make a hold in workspace. Claude Code adds
+// the rules to those in its files, where nothing lifts them.
+func (a AgentSettings) claudeSettings(workspace string) map[string]any {
+	out := claudeHubSettings(a.Claude, workspace)
+	rules := make(map[string]any)
+	if r := a.Rules; r != nil {
+		if len(r.Deny) > 0 {
+			rules["deny"] = r.Deny
+		}
+		if len(r.Ask) > 0 {
+			rules["ask"] = r.Ask
+		}
+		if r.NoFullAccess {
+			rules["disableBypassPermissionsMode"] = "disable"
+		}
+	}
+	if len(rules) > 0 {
+		out["permissions"] = rules
+	}
+	return out
 }
 
 // claudeHubSettings are the --settings that make c hold in workspace. Those beat

@@ -1,0 +1,231 @@
+package toolview
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/protocol"
+)
+
+var names = Names{
+	Thread: func(id string) string {
+		return map[string]string{"thr_1": "Fix the build", "thr_2": "Glitched"}[id]
+	},
+	Path: func(file string) string { return strings.TrimPrefix(file, "/repo/") },
+}
+
+func TestTitles(t *testing.T) {
+	for _, tc := range []struct{ tool, input, want string }{
+		{"Read", "/repo/ui/timeline.go", "Read ui/timeline.go"},
+		{"Read", "/a/b/timeline.go", "Read timeline.go"},
+		{"Bash", "cd /home/user/repo && CGO_ENABLED=0 go test ./...", "Ran go test ./..."},
+		{"Bash", `{"command":"go test ./...","description":"Test"}`, "Ran go test ./..."},
+		{"commandExecution", "/bin/zsh -lc 'git status'", "Ran git status"},
+		{"Grep", "PendingSteer", `Searched for "PendingSteer"`},
+		{"WebFetch", "https://www.example.com/docs/", "Read example.com/docs"},
+		{"mcp__nova__message_agent", `{"to":"thr_2","message":"Hi"}`, "Sent a message to Glitched"},
+		{"mcp__nova__message_agent", `{"message":"Hi"}`, "Sent a message"},
+		{"mcp__nova__message_agent", `{"to":"thr_unknown"}`, "Sent a message to another thread"},
+		{"mcp__nova__issue_create", `{"title":"Timer","description":"It goes on and o...`, "Created issue: Timer"},
+		{"mcp__nova__tool_call", `{"name":"thread_archive","arguments":{"thread_id":"thr_1","arch...`, "Archived Fix the build"},
+		{"mcp__nova__tool_call", `{"name":"issue_create","arguments_json":"{\"title\":\"Timer\"}"}`, "Created issue: Timer"},
+		{"mcp__linear__list_team_members", `{}`, "List team members · linear"},
+		{"mcp__figma__getFileURL", ``, "Get file URL · figma"},
+		{"TodoWrite", `{"todos":[]}`, "Updated to-dos"},
+	} {
+		got := Of(protocol.TurnItem{ToolName: tc.tool, Title: tc.tool, InputSummary: tc.input, Phase: protocol.TurnPhaseDone}, "", names)
+		if got.Title != tc.want {
+			t.Errorf("%s %s:\ngot  %s\nwant %s", tc.tool, tc.input, got.Title, tc.want)
+		}
+	}
+	if got := Of(protocol.TurnItem{ToolName: "Read", InputSummary: "a.go", Phase: protocol.TurnPhaseRunning}, "", names).Title; got != "Read a.go" {
+		t.Errorf("while it runs: %s", got)
+	}
+}
+
+func TestFieldsHaveNoSyntax(t *testing.T) {
+	v := Of(protocol.TurnItem{ToolName: "mcp__linear__find", InputSummary: `{"teamId":"thr_1","deep":{"a":[{"b":1},{"c":true}]},"tags":["x","y"],"text":"cut of...`}, "", names)
+	var all []string
+	for _, f := range v.Fields {
+		all = append(all, f.Label+"="+f.Value)
+	}
+	if got, want := strings.Join(all, "|"), "Team=Fix the build|Deep=A: \n  • B: 1\n  • C: Yes|Tags=x, y|Text=cut of…"; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// What agents call their tools and calls differs.
+func TestTitlesThatAgentsGive(t *testing.T) {
+	const command = protocol.TurnItemCommand
+	for _, tc := range []struct {
+		it            protocol.TurnItem
+		want, command string
+	}{
+		{protocol.TurnItem{Kind: command, ToolName: "cd /a && rg x", Title: "cd /a && rg x", InputSummary: "cd /a && rg x"}, "Ran rg x", "cd /a && rg x"},
+		{protocol.TurnItem{Kind: command, ToolName: "bash", Title: "Run unit tests"}, "Run unit tests", ""},
+		{protocol.TurnItem{Kind: command, Title: "Build it", InputSummary: "make all"}, "Build it", "make all"},
+		{protocol.TurnItem{Kind: protocol.TurnItemFileRead, ToolName: "Read ui/a.go", Title: "Read ui/a.go"}, "Read ui/a.go", ""},
+	} {
+		if v := Of(tc.it, "", names); v.Title != tc.want || v.Command != tc.command {
+			t.Errorf("%+v:\ngot  %q, command %q\nwant %q, command %q", tc.it, v.Title, v.Command, tc.want, tc.command)
+		}
+	}
+}
+
+func TestLongPathKeepsTheFile(t *testing.T) {
+	v := Of(protocol.TurnItem{ToolName: "Edit", InputSummary: "/repo/internal/ui/a.go", TouchedPaths: []string{"/repo/internal/ui/a.go", "/repo/b.go"}}, "", names)
+	if v.Head != "Edited internal/ui" || v.Tail != "/a.go and 1 more" {
+		t.Errorf("parts %q and %q", v.Head, v.Tail)
+	}
+	if v = Of(protocol.TurnItem{ToolName: "Bash", InputSummary: "ls /repo/a"}, "", names); v.Tail != "" {
+		t.Errorf("a command is cut at its end: %q", v.Tail)
+	}
+}
+
+func TestResultsThatSayNothing(t *testing.T) {
+	edit := protocol.TurnItem{ToolName: "Edit", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone}
+	for output, want := range map[string]bool{
+		"The file /a/b.go has been updated successfully.":                     true,
+		"File created successfully at: /a/b.go":                               true,
+		`{"ok":true}`:                                                         true,
+		"The file /a/b.go has been updated, but the linter found 2 problems.": false,
+		`{"ok":true,"warning":"slow"}`:                                        false,
+	} {
+		if got := SaysNothing(edit, output); got != want {
+			t.Errorf("%s: %v", output, got)
+		}
+	}
+	failed, shell := edit, edit
+	failed.Phase, shell.Kind = protocol.TurnPhaseFailed, protocol.TurnItemCommand
+	if SaysNothing(failed, "Done") || SaysNothing(shell, "Done") {
+		t.Error("a failure and what a command printed always show")
+	}
+}
+
+func TestLimitOfACommand(t *testing.T) {
+	for ms, want := range map[string]string{"600000": "10 min", "90000": "1.5 min", "5000": "5 s", "7200000": "2 h"} {
+		if v := Of(protocol.TurnItem{ToolName: "Bash"}, `{"command":"ls","timeout":`+ms+`}`, names); texts(v.Fields) != "Timeout="+want {
+			t.Errorf("%s ms reads %s", ms, texts(v.Fields))
+		}
+	}
+}
+
+func texts(fields []Field) string {
+	var all []string
+	for _, f := range fields {
+		all = append(all, f.Label+"="+f.Value)
+	}
+	return strings.Join(all, "|")
+}
+
+func TestOpenedCallHasAllOfTheCommand(t *testing.T) {
+	const cmd = "cd /repo && go test ./..."
+	v := Of(protocol.TurnItem{ToolName: "Bash", InputSummary: "cd /repo && go..."}, `{"command":"`+cmd+`","description":"Test"}`, names)
+	if v.Command != cmd || texts(v.Fields) != "Description=Test" {
+		t.Errorf("command %q, fields %q", v.Command, texts(v.Fields))
+	}
+}
+
+func TestIDsBesideATitleAreLeftOut(t *testing.T) {
+	for _, tc := range []struct{ output, want string }{
+		{`{"id":"iss_1","code":"CAP-131","title":"Timer"}`, "Code=CAP-131|Title=Timer"},
+		{`{"issue":{"id":"5f3c1f7e-0000-4000-8000-000000000000","title":"Timer"}}`, "Issue=Title: Timer"},
+		{`{"id":"iss_1","count":2}`, "ID=iss_1|Count=2"},
+		{`{"id":"42","title":"Timer"}`, "ID=42|Title=Timer"},
+	} {
+		if fields, _ := Result(tc.output, names); texts(fields) != tc.want {
+			t.Errorf("%s:\ngot  %s\nwant %s", tc.output, texts(fields), tc.want)
+		}
+	}
+	if fields, text := Result(`{"ok":true}`, names); len(fields) > 0 || text != "Done" {
+		t.Errorf("ok reads %v %q", fields, text)
+	}
+}
+
+func TestTodos(t *testing.T) {
+	want := []Todo{{"One", TodoDone}, {"Two", TodoActive}, {"Three", TodoOpen}, {"Four", TodoCanceled}}
+	for tool, input := range map[string]string{
+		"TodoWrite":            `{"todos":[{"content":"One","status":"completed"},{"content":"Two","status":"in_progress"},{"content":"Three","status":"pending"},{"content":"Four","status":"canceled"}]}`,
+		"update_plan":          `{"plan":[{"step":"One","status":"completed"},{"step":"Two","status":"in_progress"},{"step":"Three","status":"pending"},{"step":"Four","status":"cancelled"}]}`,
+		"mcp__nova__todos_set": `{"todos":[{"title":"One","status":"completed"},{"title":"Two","status":"in_progress"},{"title":"Three"},{"title":"Four","status":"canceled"}]}`,
+	} {
+		v := Of(protocol.TurnItem{ToolName: tool, Title: tool}, input, names)
+		if v.Title != "Updated to-dos" || !slices.Equal(v.Todos, want) || len(v.Fields) > 0 {
+			t.Errorf("%s: %+v", tool, v)
+		}
+	}
+}
+
+func TestMergeTodos(t *testing.T) {
+	item := func(id, tool string, phase protocol.TurnItemPhase) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, ToolName: tool, Phase: phase}
+	}
+	const done, failed = protocol.TurnPhaseDone, protocol.TurnPhaseFailed
+	in := []protocol.TurnItem{
+		item("a", "TodoWrite", done), item("b", "mcp__nova__todos_set", done), item("c", "Bash", done),
+		item("d", "TodoWrite", done), item("e", "TodoWrite", failed), item("f", "TodoWrite", done),
+		{ID: "g", ToolName: "mcp__nova__tool_call", InputSummary: `{"name":"todos_set"}`, Phase: done},
+	}
+	var got string
+	for _, it := range MergeTodos(in) {
+		got += it.ID
+	}
+	if got != "bcdeg" || in[0].ID != "a" {
+		t.Errorf("rows %s", got)
+	}
+}
+
+func TestEditOfOnlySpaceShows(t *testing.T) {
+	v := Of(protocol.TurnItem{ToolName: "Edit"}, `{"file_path":"a.py","old_string":"    return x","new_string":"        return x"}`, names)
+	if d := Diff(v.Old, v.New); len(d) != 2 || d[0].Text != "-     return x" || d[1].Text != "+         return x" {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestResultInMoreThanOnePiece(t *testing.T) {
+	for _, tc := range []struct{ output, fields, text string }{
+		{"{\"code\":\"CAP-1\"}\n{\"ok\":true}", "Code=CAP-1", ""},
+		{"{\"ok\":true}\n{\"code\":\"CAP-1\"}", "Code=CAP-1", ""},
+		{"{\"code\":\"CAP-1\"}\nOK", "Code=CAP-1", ""},
+		{"{\"code\":\"CAP-1\"}\nMade the issue.", "Code=CAP-1", "Made the issue."},
+		{"{\"a\":1}\n{\"a\":2}\n{\"a\":3}", "", "{\"a\":1}\n{\"a\":2}\n{\"a\":3}"},
+		{"{not json", "", "{not json"},
+		{"[1,2]\nValidation failed", "", "[1,2]\nValidation failed"},
+		{"{\"code\":\"CAP-1\"}\n[1,2]\nMade it.", "Code=CAP-1", "[1,2]\nMade it."},
+	} {
+		fields, text := Result(tc.output, names)
+		if texts(fields) != tc.fields || text != tc.text {
+			t.Errorf("%s gives %q and %q", tc.output, texts(fields), text)
+		}
+		if SaysNothing(protocol.TurnItem{Phase: protocol.TurnPhaseDone}, tc.output) {
+			t.Errorf("%s is hidden", tc.output)
+		}
+	}
+}
+
+func TestDiff(t *testing.T) {
+	for _, tc := range []struct{ old, new, want string }{
+		{"a\nb\nc\nd\ne", "a\nb\nX\nd\ne", "  a\n  b\n- c\n+ X\n  d\n  e"},
+		{"", "new\n", "+ new"},
+		{"gone", "", "- gone"},
+		{"", "\n", "+ "},
+		{"\n", "", "- "},
+		{"a", "a\na", "  a\n+ a"},
+		{"a", "a\n", "  a\n+ "},
+		{"a", "b\n", "- a\n+ b\n+ "},
+		{"a\n", "b\n", "- a\n+ b"},
+	} {
+		var parts []string
+		for _, p := range Diff(tc.old, tc.new) {
+			parts = append(parts, p.Text)
+		}
+		if got := strings.Join(parts, "\n"); got != tc.want {
+			t.Errorf("%q to %q:\ngot\n%s\nwant\n%s", tc.old, tc.new, got, tc.want)
+		}
+	}
+	long := Diff("", strings.Repeat("x\n", 500))
+	if n := strings.Count(long[0].Text, "\n"); n != diffLines {
+		t.Errorf("a long text has %d lines", n)
+	}
+}

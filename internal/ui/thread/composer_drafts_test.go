@@ -389,6 +389,11 @@ func TestAMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 				a.t.Error(err)
 			}
 		}},
+		"it can't be kept unseen": {during: func(a *draftApp) {
+			a.open("th-2")
+			a.st.LoadUnsent(nil, nil, errors.New("no list"))
+			a.st.SetConnection(state.ConnReconnecting)
+		}},
 		"the hub is another by then": {during: func(a *draftApp) { a.st.ActiveHub = state.HubProfileView{ID: "hub-2"} }},
 	} {
 		t.Run(name, func(t *testing.T) {

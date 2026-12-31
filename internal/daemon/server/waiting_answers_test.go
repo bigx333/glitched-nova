@@ -489,3 +489,56 @@ func noFileHas(t *testing.T, dir, secret string) {
 		t.Fatal(err)
 	}
 }
+
+// The answer to a secret question waits in the hub's memory, with those to the
+// other questions of its card. After a restart of the hub the card is open.
+func TestSecretAnswerWaitsInMemoryOnly(t *testing.T) {
+	t.Parallel()
+	const secret = "made_up_answer_6640"
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, provider.MockTurnScript{TextChunks: []string{"done"}, Requests: []provider.MockRequestScript{{
+		ID: "ask", Kind: protocol.RequestKindClarify, Title: "Sign in", ToolName: "requestUserInput",
+		Questions: []protocol.ClarifyQuestion{{ID: "who", Prompt: "Which user?", AllowOther: true}, {ID: "pass", Prompt: "Which password?", AllowOther: true, Secret: true}},
+	}}})
+	card := h.askAndSleep()
+	answer := protocol.RuntimeRequestResolution{Decision: "confirm", Note: secret, Answers: map[string][]string{"who": {"ada"}, "pass": {secret}, secret: {secret}}}
+	check := func(when string) {
+		t.Helper()
+		cards, err := h.cli.RequestList(t.Context(), protocol.RequestListParams{ThreadID: h.thread})
+		if raw, _ := json.Marshal([]any{cards, h.cached(0), h.waiting()}); err != nil || bytes.Contains(raw, []byte(secret)) {
+			t.Errorf("%s: the lists have the answer, or %v", when, err)
+		}
+		noFileHas(t, h.dir, secret)
+		noFileHas(t, h.peer.Store().DataDir(), secret)
+	}
+	if res := h.resolve(card.ID, answer); strings.Contains(fmt.Sprintf("%+v", *res.Resolution), secret) {
+		t.Error("the hub tells the answer")
+	}
+	h.awaitWake()
+	h.checkOpen(0)
+	if q := h.waiting(); len(q) != 1 || !strings.Contains(q[0].Text, protocol.AnswerHidden) {
+		t.Errorf("waiting: %+v", q)
+	}
+	check("asleep")
+
+	h.stopHub()
+	noFileHas(t, h.dir, secret)
+	h.start()
+	h.checkOpen(1)
+	if q := h.waiting(); len(q) != 0 {
+		t.Fatalf("waiting after a restart: %+v", q)
+	}
+
+	h.resolve(card.ID, answer)
+	h.awaitWake()
+	h.wake()
+	waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 })
+	if raw, _ := json.Marshal(h.resolutions()[0].Resolution["answers"]); !bytes.Contains(raw, []byte(`"pass":["`+secret+`"]`)) || !bytes.Contains(raw, []byte(`"who":["ada"]`)) {
+		t.Error("the agent didn't get the whole answer")
+	}
+	waitUntil(t, "the end of the wait", func() bool { return len(h.waiting()) == 0 })
+	h.awaitTurnEnd()
+	check("awake")
+
+	h.stopHub()
+	noFileHas(t, h.dir, secret)
+}

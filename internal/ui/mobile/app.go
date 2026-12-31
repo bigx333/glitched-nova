@@ -26,6 +26,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/threads"
@@ -118,6 +119,7 @@ type Shell struct {
 	ChatScroll              *ui.ScrollState // the open chat's
 	chatHold                func()          // see holdChat
 	chatView                *chatView       // of the chat on screen, once it has messages
+	find                    *chat.Find      // of the chat on screen
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -219,6 +221,8 @@ type Shell struct {
 	newCaptainTitleSig *ui.Signal[string]
 	clarifyOtherSigs   map[string]*ui.Signal[string]
 	envDraftSigs       map[string]*ui.Signal[string]
+	secretCards        map[string]protocol.RuntimeRequest // with a secret question, that the open chat has shown
+	secretChat         int                                // counts the chats that were drawn
 	swipeOffsetSigs    map[string]*ui.Signal[ui.Point]
 
 	modelSheetSig      *ui.Signal[bool]
@@ -347,6 +351,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.clarifyOtherSigs == nil {
 		s.clarifyOtherSigs = make(map[string]*ui.Signal[string])
+	}
+	if s.secretCards == nil {
+		s.secretCards = make(map[string]protocol.RuntimeRequest)
 	}
 	if s.envDraftSigs == nil {
 		s.envDraftSigs = make(map[string]*ui.Signal[string])
@@ -768,6 +775,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
+	st.AddToNewThread = func(d state.ComposerDraft) func() {
+		s.addToDraft(st, "", d)
+		return func() { s.startNewThread(st) }
+	}
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)
