@@ -79,14 +79,24 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 		staged := make(map[string]bool, len(others))
 		for _, c := range others {
 			staged[c.name] = !chosen[c.name]
+			// The index can't have a file and one below it, so the staged one would be lost.
+			if staged[c.name] && c.mode != "000000" && !merging {
+				for _, f := range files {
+					if strings.HasPrefix(c.name, f+"/") || strings.HasPrefix(f, c.name+"/") {
+						return fmt.Errorf("nothing was committed: %s is staged, which can't be beside %s. Unstage it first", c.name, f)
+					}
+				}
+			}
 		}
-		if err := r.runCommit(ctx, top, message, o, own); err != nil {
+		made, err := r.runCommit(ctx, top, message, o, own)
+		if err != nil {
 			return err
 		}
 		ctx = context.WithoutCancel(ctx) // It is made, so the index has to follow.
-		if sha = r.headCommit(ctx, top, "HEAD"); r.headCommit(ctx, top, "HEAD^") != head {
+		// A hook may have made another one after it.
+		if sha = r.headCommit(ctx, top, "HEAD"); r.headCommit(ctx, top, made+"^") != head {
 			// Something moved HEAD without the index, and this commit would undo that.
-			undo := []string{"update-ref", "-m", "commit: undone, as HEAD had moved", "HEAD", sha + "^", sha}
+			undo := []string{"update-ref", "-m", "commit: undone, as HEAD had moved", "HEAD", made + "^", made}
 			if _, _, err := r.Run(ctx, top, PriorityInteractive, nil, undo...); err != nil {
 				return err
 			}
@@ -184,7 +194,7 @@ type indexChange struct{ mode, object, name string }
 // changesOf reads the changes that a git command for them lists. None of them reads
 // the files.
 func (r *Runner) changesOf(ctx context.Context, top string, env map[string]string, command ...string) ([]indexChange, error) {
-	out, _, err := r.Run(ctx, top, PriorityInteractive, env, slices.Insert(command, 1, "-r", "-z", "--raw", "--no-renames", "--no-abbrev")...)
+	out, _, err := r.Run(ctx, top, PriorityInteractive, env, slices.Insert(command, 1, "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none")...)
 	if err != nil {
 		return nil, err
 	}

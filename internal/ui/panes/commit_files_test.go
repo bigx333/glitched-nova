@@ -204,3 +204,41 @@ func TestNoCommitWithoutTheFiles(t *testing.T) {
 		t.Errorf("the hub was asked for %+v", p)
 	}
 }
+
+// What appears while the form is open isn't in the commit, until the user chooses it
+// or opens the form again.
+func TestCommitLeavesOutLateFiles(t *testing.T) {
+	a, late := protocol.DiffFile{Path: "a.go", Status: "modified"}, protocol.DiffFile{Path: "late.go", Status: "added"}
+	link := []protocol.DiffFile{{Path: "link", Status: "deleted"}, {Path: "link", Status: "added"}} // as git shows a file that became one
+	bk := &diffReviewMockBackend{commitSHA: "a1b2c3d4e5f6", diffFiles: append(link, a)}
+	st := state.NewAppState(bk)
+	st.Projects = []protocol.Project{{ID: "p", HostID: "h", RootPath: "/srv/repo"}}
+	st.Threads = []protocol.Thread{{ID: "t", ProjectID: "p", HostID: "h", WorktreePath: "/srv/repo"}}
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(t.Context())) }
+	var ch *panes.Changes
+	tt := ui.NewTester(func() {
+		if ch == nil {
+			ch = panes.NewChanges()
+		}
+	}, 100, 100)
+	t.Cleanup(tt.Close)
+	commit := func(want ...string) {
+		t.Helper()
+		ch.CommitMsg.Set("some")
+		ch.Commit(st, run, "t", false, func() {})
+		if p := bk.snapshotCommits(); len(p) == 0 || !slices.Equal(p[len(p)-1].Paths, want) || p[len(p)-1].Deleted != nil {
+			t.Errorf("the hub was asked for %+v, want %q", p, want)
+		}
+	}
+	ch.Load(st, run, "t")
+	ch.LoadCommitFiles(st, run, "t")
+	bk.diffFiles = append(bk.diffFiles, late)
+	ch.Load(st, run, "t")
+	if got := ch.CommitCount(); got != "2 of 3 files" {
+		t.Errorf("the form says %q", got)
+	}
+	commit("link", "a.go")
+
+	ch.LoadCommitFiles(st, run, "t")
+	commit("link", "a.go", "late.go")
+}

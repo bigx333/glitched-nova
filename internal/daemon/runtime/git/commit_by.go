@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -148,7 +149,7 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
 		return "", err
 	}
-	if err := r.runCommit(ctx, dir, message, o, env); err != nil {
+	if _, err := r.runCommit(ctx, dir, message, o, env); err != nil {
 		if o.Sign {
 			err = fmt.Errorf("%w. The changes are staged", err)
 		}
@@ -157,26 +158,34 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
 }
 
-// runCommit commits what the index of env has.
-func (r *Runner) runCommit(ctx context.Context, dir, message string, o CommitOptions, env map[string]string) error {
+// madeCommit is where git says which commit it made: "[main 1a2b3c4] message".
+var madeCommit = regexp.MustCompile(`(?m)^\[.*? ([0-9a-f]{4,64})\]`)
+
+// runCommit commits what the index of env has, and returns the commit that it made.
+func (r *Runner) runCommit(ctx context.Context, dir, message string, o CommitOptions, env map[string]string) (string, error) {
 	args := r.identityArgs(ctx, dir, o.By)
 	commit := []string{"commit", "-m", message}
 	run := ctx
 	if o.Sign {
 		settings, flag, err := r.signingArgs(ctx, dir)
 		if err != nil {
-			return err
+			return "", err
 		}
 		args, commit = append(args, settings...), append(commit, flag)
 		var cancel context.CancelFunc
 		run, cancel = context.WithTimeout(ctx, signingPatience)
 		defer cancel()
 	}
-	if _, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...); err != nil {
+	out, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...)
+	if err != nil {
 		if o.Sign {
-			return fmt.Errorf("nothing was committed, as it couldn't be signed: %w", err)
+			return "", fmt.Errorf("nothing was committed, as it couldn't be signed: %w", err)
 		}
-		return err
+		return "", err
 	}
-	return nil
+	made := madeCommit.FindSubmatch(out)
+	if made == nil {
+		return "HEAD", nil
+	}
+	return r.headCommit(ctx, dir, string(made[1])), nil
 }

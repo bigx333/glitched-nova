@@ -320,7 +320,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
 		if req.Scope == protocol.DiffScopeUncommitted {
 			s.counted = diff.DiffStat
-			s.commit.show(diff.Files)
+			s.commit.show(diff.Files, false)
 		}
 		if s.OnFiles != nil {
 			s.OnFiles()
@@ -424,7 +424,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 		s.ActionErr.Set(cmp.Or(ui.Untrack(s.CommitState), "Choose at least one file."))
 		return
 	}
-	all := !slices.ContainsFunc(s.commit.files, func(f protocol.DiffFile) bool { return s.commit.left[f.Path] })
+	all := !slices.ContainsFunc(s.commit.files, func(f protocol.DiffFile) bool { return !s.commit.takes(f.Path) })
 	label := GitCommitting
 	if push {
 		label = GitCommitPushing

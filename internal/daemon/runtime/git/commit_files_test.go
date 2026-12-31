@@ -205,6 +205,8 @@ func TestCommitFilesWithHooks(t *testing.T) {
 		"pre-commit formats":                     {"pre-commit", "echo formatted > a.txt; git add a.txt", "M a.txt", "some"},
 		"pre-commit adds another":                {"pre-commit", "echo x > made.txt; git add made.txt", "M a.txt,A made.txt", "some"},
 		"pre-commit adds a staged":               {"pre-commit", "git add partly.txt", "M a.txt,M partly.txt", "some"},
+		"post-commit commits too":                {"post-commit", "[ -e .git/once ] && exit; touch .git/once; echo x > made.txt; git add made.txt; git commit -q -m more", "A made.txt", "more"},
+		"post-commit amends":                     {"post-commit", "[ -e .git/once ] && exit; touch .git/once; git commit -q --amend -m better", "M a.txt", "better"},
 		"pre-commit sees only chosen":            {"pre-commit", "test \"$(git diff --cached --name-only)\" = a.txt", "M a.txt", "some"},
 		"another commit can't be made meanwhile": {"pre-commit", "unset GIT_INDEX_FILE; ! git commit -q --no-verify -m other", "M a.txt", "some"},
 	} {
@@ -388,5 +390,32 @@ func TestChangesNameFilesToCommit(t *testing.T) {
 	}
 	if left := gitIn(t, dir, "status", "--porcelain"); left != "" {
 		t.Errorf("left %q", left)
+	}
+}
+
+// A repository can have git hide changes of a submodule. They count all the same.
+func TestCommitFilesSeesHiddenSubmodules(t *testing.T) {
+	r, dir := commitRepo(t, "a.txt")
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	writeIn(t, dir, ".gitmodules", "[submodule \"mod\"]\n\tpath = mod\n\turl = ./mod\n\tignore = all\n")
+	gitIn(t, dir, "add", ".gitmodules")
+	gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+head+",mod")
+	gitIn(t, dir, "commit", "-qm", "module")
+	writeIn(t, dir, "mod/child", "x")
+	if err := commitFiles(t, r, dir, []string{"mod/child"}, nil); err == nil || !strings.Contains(err.Error(), "mod would change too") {
+		t.Errorf("%v, committed %s", err, committed(t, dir))
+	}
+}
+
+// The index can't have a file and one below it: the one that is only staged isn't lost.
+func TestCommitFilesKeepsOneStagedBelow(t *testing.T) {
+	r, dir := commitRepo(t, "a.txt")
+	writeIn(t, dir, "new/child", "staged only")
+	gitIn(t, dir, "add", "new/child")
+	removeIn(t, dir, "new")
+	writeIn(t, dir, "new", "x")
+	index := gitIn(t, dir, "ls-files", "-s")
+	if err := commitFiles(t, r, dir, []string{"new"}, nil); err == nil || !strings.Contains(err.Error(), "new/child is staged") || gitIn(t, dir, "ls-files", "-s") != index {
+		t.Errorf("%v; the index is\n%s", err, gitIn(t, dir, "ls-files", "-s"))
 	}
 }
