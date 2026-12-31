@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -286,15 +287,39 @@ func realSSH(t *testing.T, keys, more string) []string {
 		}
 		return p
 	}
-	// Each connection has an sshd of its own, so there is no port to wait for.
-	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\nLogLevel DEBUG1\n", dir, keys))
+	log := filepath.Join(dir, "log")
 	t.Cleanup(func() {
-		if log, _ := os.ReadFile(filepath.Join(dir, "log")); t.Failed() {
-			t.Logf("sshd: %s", log)
+		if text, _ := os.ReadFile(log); t.Failed() {
+			t.Logf("sshd: %s", text)
 		}
 	})
-	return []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s -E %[4]s/log\n User %[3]s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
-		sshd, server, me.Username, dir))}
+	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\nLogLevel DEBUG1\n", dir, keys))
+	// Each connection has an sshd of its own. It isn't a ProxyCommand: macOS's sshd
+	// ends a login that comes from no address.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if f, err := conn.(*net.TCPConn).File(); err == nil {
+				cmd := exec.Command(sshd, "-i", "-f", server, "-E", log)
+				cmd.Stdin, cmd.Stdout = f, f
+				if cmd.Start() == nil {
+					go func() { _ = cmd.Wait() }()
+				}
+				_ = f.Close()
+			}
+			_ = conn.Close()
+		}
+	}()
+	return []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %[3]s/id\n UserKnownHostsFile %[3]s/known\n StrictHostKeyChecking accept-new\n",
+		ln.Addr().(*net.TCPAddr).Port, me.Username, dir))}
 }
 
 func realTunnels(t *testing.T, args []string) *hosts.SSHTunnelManager {
@@ -303,6 +328,16 @@ func realTunnels(t *testing.T, args []string) *hosts.SSHTunnelManager {
 	}))
 	t.Cleanup(func() { _ = m.Close() })
 	return m
+}
+
+// noLogin skips a test whose sshd takes no login, as some containers don't allow
+// it. On a Mac it always works.
+func noLogin(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if runtime.GOOS == "darwin" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
 }
 
 // The real ssh, with a config that shares connections and has a forward to a
@@ -316,7 +351,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	args := realSSH(t, "id.pub", fmt.Sprintf("Host box\n IdentitiesOnly yes\n ControlMaster auto\n ControlPath DIR/cm\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%d 127.0.0.1:1\n", taken.Addr().(*net.TCPAddr).Port))
 	ssh := func(more ...string) error { return exec.Command("ssh", append(slices.Clone(args), more...)...).Run() }
 	if err := ssh("-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes", "-fN", "box"); err != nil {
-		t.Skipf("ssh to this sshd: %v", err)
+		noLogin(t, "ssh to this sshd: %v", err)
 	}
 	endMaster := func() error { return ssh("-O", "exit", "box") }
 	t.Cleanup(func() { _ = endMaster() })
@@ -346,7 +381,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 func TestRealSSHIsRefused(t *testing.T) {
 	const config = "Host box\n IdentitiesOnly yes\n"
 	if out, err := exec.Command("ssh", append(realSSH(t, "id.pub", config), "-o", "BatchMode=yes", "box", "true")...).CombinedOutput(); err != nil {
-		t.Skipf("ssh to this sshd: %v %s", err, out)
+		noLogin(t, "ssh to this sshd: %v %s", err, out)
 	}
 	m, box := realTunnels(t, realSSH(t, "host.pub", config)), protocol.HostSSHConfig{Target: "box"}
 	_, err := m.Open(t.Context(), "box", box)

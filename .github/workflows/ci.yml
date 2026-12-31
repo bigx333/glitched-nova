@@ -30,16 +30,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: TEMPORARY the tests that failed on macOS
-        run: |
-          export CGO_ENABLED=0
-          bash --version | head -1; git --version; ssh -V; sw_vers
-          rc=0
-          go test -race -count=1 ./internal/daemon/lifecycle ./internal/daemon/sandbox ./internal/daemon/runtime/git ./internal/ui/state ./internal/ui/pages -run 'Claim|Lock|TestOldNovadLeft|TestRemoteOfARenamed|TestOneLineDoesTheSame|TestReviewBoxFits|TestPullChatGoes' || rc=1
-          go test -race -count=3 -v ./internal/daemon/hosts -run 'WhatFails|RealSSH' || rc=1
-          go test -race -count=2 -v ./cmd/nova -run 'TestUpdateScript|TestRemovedSkillLeaves' || rc=1
-          exit $rc
-
       - name: MyGo vet
         run: go tool mygo vet .
 
