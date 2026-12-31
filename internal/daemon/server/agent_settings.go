@@ -194,21 +194,23 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 		go s.switchLocked(prefs)() // An agent that hangs may not hold up this one.
 	}
 	if n := s.fromHub.last.Nova; n != nil && n.AutoResumeAfterLimit != nil {
-		s.keepContinueAfterLimit(ctx, *n.AutoResumeAfterLimit)
+		if err := s.keepContinueAfterLimit(ctx, *n.AutoResumeAfterLimit); err != nil {
+			log.Printf("server: keep the hub's setting for usage limits: %v", err)
+			old := *n
+			old.Old, settings.Nova = true, &old // Nothing goes on by the one from before.
+		}
 	}
 	return settings
 }
 
 // keepContinueAfterLimit makes the hub's setting this sandbox's own, by which the runs
 // here go that wait for a usage limit to reset.
-func (s *Server) keepContinueAfterLimit(ctx context.Context, on bool) {
+func (s *Server) keepContinueAfterLimit(ctx context.Context, on bool) error {
 	prefs, err := s.store.GetPreferences(ctx)
 	if err == nil && prefs.AutoResumeAfterLimitEnabled() != on {
 		_, err = s.store.UpdatePreferences(ctx, fmt.Appendf(nil, `{"autoResumeAfterLimit":%t}`, on))
 	}
-	if err != nil {
-		log.Printf("server: keep the hub's setting for usage limits: %v", err)
-	}
+	return err
 }
 
 // setSwitches goes by the hub on a sandbox, and else by prefs.

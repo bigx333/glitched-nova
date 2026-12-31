@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
@@ -406,5 +408,35 @@ func TestAnAliasHoldsUpAStartOnlyForTheHub(t *testing.T) {
 	b.connect(t)
 	if got, took := ask(box); got != `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}` || took < 500*time.Millisecond || took > 2500*time.Millisecond {
 		t.Errorf("a sandbox got %q after %s", got, took)
+	}
+}
+
+// The hub says that it is off now, but the sandbox can't store that.
+func TestNothingResumesByASettingThatIsOld(t *testing.T) {
+	reset := time.Now().Add(3 * time.Second)
+	usedUp := provider.RateLimitUpdate{ProviderID: provider.MockDriverID, Windows: []protocol.RateLimitWindow{{
+		ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: new(100.0), ResetsAt: &reset, Status: protocol.RateLimitStatusRejected,
+	}}}
+	mock := provider.NewMockAdapter(provider.MockTurnScript{Error: limitHitError, Limits: &usedUp}, provider.MockTurnScript{TextChunks: []string{"resumed"}})
+	b := newSettingsBoxOn(t, startTestSandbox(t, mock), nil)
+	b.connect(t)
+	b.box.Engine().SetLimitGrace(50 * time.Millisecond)
+	id := b.thread(t, provider.MockDriverID)
+	if err := b.here(t.Context(), protocol.MessageSendParams{ThreadID: id, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		th, err := b.box.Store().GetThread(t.Context(), id)
+		return err == nil && th.LastRunLimit != nil && th.LastRunLimit.Then == protocol.LimitContinues
+	}, "the run doesn't wait for the reset")
+	if _, err := b.box.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER full BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`}, {SQL: `CREATE TRIGGER full2 BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"autoResumeAfterLimit":false}`)}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(reset) + time.Second)
+	if runs, err := b.box.Store().ListRuns(t.Context(), id); err != nil || len(runs) != 1 {
+		t.Errorf("%d runs, want 1, %v", len(runs), err)
 	}
 }
