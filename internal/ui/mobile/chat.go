@@ -77,8 +77,10 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if threadID == "" || st.PendingLaunch(threadID) != nil {
 					return
 				}
-				if th, ok := chatThread(st, threadID); ok && th.Status == protocol.ThreadStatusError && chat.ErrorInChat(st, *th) == "" {
-					renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
+				if th, ok := chatThread(st, threadID); ok && th.Status == protocol.ThreadStatusError {
+					if _, inChat := chat.ErrorInChat(st, *th); !inChat {
+						renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
+					}
 				}
 			})
 

@@ -18,6 +18,7 @@ func TestAFailedTurnShowsItsErrorOnce(t *testing.T) {
 	tt := open()
 	shows := func(name string, texts map[string]int) {
 		t.Helper()
+		st.TouchThreadMessages("t")
 		st.Touch(state.DomainThreads, state.DomainData)
 		for range 20 {
 			tt.Frame()
@@ -35,6 +36,14 @@ func TestAFailedTurnShowsItsErrorOnce(t *testing.T) {
 	hint := state.ErrorRecoveryHint(why)
 	st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Status, th.LastError = protocol.ThreadStatusError, why })
 	shows("failed", map[string]int{why: 1, "Retry": 1, hint: 1, "Models & Providers": 1, "Thread error": 0})
+	msgs := st.ActiveMessages["t"]
+	answer := &msgs[len(msgs)-1]
+	answer.Text = "I begin with the door."
+	shows("after a part of the answer", map[string]int{answer.Text: 1, why: 1, hint: 1, "Retry": 1, "Models & Providers": 1, "Thread error": 0})
+	answer.Text = ""
+	shows("before its text", map[string]int{why: 1, "Thread error": 0})
+	answer.Text = why
+	shows("with its text", map[string]int{why: 1, hint: 1, "Retry": 1, "Thread error": 0})
 	st.ThreadErrors = map[string]string{"t": "the hub is gone"}
 	shows("another error", map[string]int{why: 1, "the hub is gone": 1, "Thread error": 1})
 	delete(st.ThreadErrors, "t")

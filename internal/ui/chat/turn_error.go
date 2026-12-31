@@ -8,28 +8,43 @@ import (
 	"glitched-nova/internal/ui/timeline"
 )
 
-// ErrorInChat returns the message whose row in the chat says why th rests with an error,
-// or "" if none does. The row then has all that the user can do about it, and the
-// chat has no banner.
-func ErrorInChat(st *state.AppState, th protocol.Thread) string {
+// TurnError is the error with which a thread rests, where its turn has a row for it.
+type TurnError struct {
+	MessageID string // whose row it is
+	Why       string
+	Unsaid    bool // The message is what the agent wrote before, and doesn't say why.
+}
+
+// ErrorInChat returns the error of th's last turn if a row in the chat stands for it. The
+// row then has all that the user can do about it, and the chat has no banner.
+func ErrorInChat(st *state.AppState, th protocol.Thread) (TurnError, bool) {
 	st.Track(state.DomainThreads, state.DomainData)
 	st.TrackThreadMessages(th.ID)
 	if th.Status != protocol.ThreadStatusError {
-		return ""
+		return TurnError{}, false
 	}
 	msgs := st.MessagesFor(th.ID)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
 		if timeline.IsError(m) {
-			// Another error, such as of a message that wasn't sent, has no row.
-			if why := st.ThreadErrorMessage(th); why != "" && !strings.Contains(timeline.ErrorDetail(m), why) {
-				return ""
-			}
-			return m.ID
+			why := st.ThreadErrorMessage(th)
+			said := strings.Contains(timeline.ErrorDetail(m), why)
+			// Another error, such as of a message that wasn't sent, isn't the turn's.
+			return TurnError{m.ID, why, !said}, said || strings.Contains(th.LastError, why)
 		}
 		if m.Role != protocol.RoleSystem {
 			break
 		}
 	}
-	return ""
+	return TurnError{}, false
+}
+
+// ErrorOfRow is ErrorInChat for the row of a message, or empty if that isn't the one.
+func ErrorOfRow(st *state.AppState, threadID, messageID string) TurnError {
+	if th, ok := st.KnownThread(threadID); ok && messageID != "" {
+		if e, ok := ErrorInChat(st, *th); ok && e.MessageID == messageID {
+			return e
+		}
+	}
+	return TurnError{}
 }

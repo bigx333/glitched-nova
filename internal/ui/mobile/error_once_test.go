@@ -17,6 +17,7 @@ func TestAFailedTurnShowsItsErrorOnceOnThePhone(t *testing.T) {
 		{ID: "a1", ThreadID: "th-1", RunID: "r", Role: protocol.RoleAssistant, Status: "error", Text: why, CreatedAt: time.Now()},
 	}
 	tt.Resize(390, 844)
+	hint := state.ErrorRecoveryHint(why)
 	shows := func(name string, texts map[string]int) {
 		t.Helper()
 		st.TouchThreadMessages("th-1")
@@ -34,6 +35,14 @@ func TestAFailedTurnShowsItsErrorOnceOnThePhone(t *testing.T) {
 	}
 	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.Status, th.LastError = protocol.ThreadStatusError, why })
 	shows("failed", map[string]int{why: 1, "Retry": 1, "Models & Providers": 1, "Thread error": 0})
+	msgs := st.ActiveMessages["th-1"]
+	answer := &msgs[len(msgs)-1]
+	answer.Text = "I begin with the door."
+	shows("after a part of the answer", map[string]int{answer.Text: 1, why: 1, hint: 1, "Retry": 1, "Models & Providers": 1, "Thread error": 0})
+	answer.Text = ""
+	shows("before its text", map[string]int{why: 1, "Thread error": 0})
+	answer.Text = why
+	shows("with its text", map[string]int{why: 1, hint: 1, "Retry": 1, "Thread error": 0})
 	st.ThreadErrors = map[string]string{"th-1": "the hub is gone"}
 	shows("another error", map[string]int{why: 1, "the hub is gone": 1, "Thread error": 1})
 	delete(st.ThreadErrors, "th-1")
