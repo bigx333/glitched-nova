@@ -152,6 +152,7 @@ func TestEnterInTheChangesOfAPlan(t *testing.T) {
 		"Enter is a new line, empty": {newLine: true, mods: ui.Shift},
 		"Shift+Enter sends":          {text: "Skip 1", newLine: true, mods: ui.Shift, note: "Skip 1"},
 		"Cmd+Enter allows no plan":   {mods: ui.Cmd},
+		"Cmd+Enter sends nothing":    {text: "Skip 2", mods: ui.Cmd},
 	} {
 		t.Run(name, func(t *testing.T) {
 			be, st, tt := planChat(t, func(st *state.AppState) { st.Preferences.EnterNewLine = c.newLine })
