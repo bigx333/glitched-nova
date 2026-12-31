@@ -122,13 +122,6 @@ func (s *AppState) WaitForAccessPick(threadID string, run RunCall) RunCall {
 	}
 }
 
-// An older machine leaves live access out of updates and lists. Remember
-// what this turn could do before the pick, even across a list refresh.
-type turnAccess struct {
-	run  string
-	mode protocol.PermissionMode
-}
-
 // AccessNotice explains when a lower access in the picker takes effect.
 func (s *AppState) AccessNotice(id string) string {
 	th, ok := s.KnownThread(id)
@@ -136,9 +129,6 @@ func (s *AppState) AccessNotice(id string) string {
 		return ""
 	}
 	live := th.LivePermissionMode
-	if prior := s.accessAtPick[id]; live == "" && prior.run == th.ActiveRunID {
-		live = prior.mode
-	}
 	// On reconnect we may never have seen the pick. An older hub or
 	// sandbox can tell us the saved mode without the running one.
 	if live == "" && th.ActiveRunID != "" {
@@ -196,15 +186,6 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 	for i, set := range threadSettings { // After both: one can already show what p picks.
 		if v, ok := set.picked(p); ok {
 			f.known[knownSetting{i, v}] = true
-		}
-	}
-	if th, ok := s.KnownThread(p.ID); ok && p.PermissionMode != nil && (th.AtWork() || th.Status == protocol.ThreadStatusWaiting) {
-		was := s.ThreadAccess(th)
-		if prior := s.accessAtPick[p.ID]; p.PermissionMode.AllowsLess(was) && (prior.run != th.ActiveRunID || prior.mode.AllowsLess(was)) {
-			if s.accessAtPick == nil {
-				s.accessAtPick = make(map[string]turnAccess)
-			}
-			s.accessAtPick[p.ID] = turnAccess{th.ActiveRunID, cmp.Or(th.LivePermissionMode, was)}
 		}
 	}
 	pick := settingPick{params: p, view: view}
@@ -275,9 +256,8 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		for _, a := range answered {
 			s.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
 				f.settle(a.params, t, &f.thread)
-				if err == nil && a.params.PermissionMode != nil && answer.LivePermissionMode != "" && answer.ActiveRunID == t.ActiveRunID {
+				if err == nil && a.params.PermissionMode != nil && answer.ActiveRunID == t.ActiveRunID {
 					t.LivePermissionMode = answer.LivePermissionMode
-					delete(s.accessAtPick, threadID)
 				}
 			})
 			a.view(func(t *protocol.Thread) { f.settle(a.params, t, &f.view) })

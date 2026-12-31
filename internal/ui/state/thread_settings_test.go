@@ -340,7 +340,7 @@ func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
 	st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask}, func(func(*protocol.Thread)) {})
 	th.PermissionMode = ask
 	st.ShowThreads([]protocol.Thread{th})
-	if got := st.AccessNotice("t"); got != "Lower access starts next turn." {
+	if got := st.AccessNotice("t"); got != "Live access unknown until next turn." {
 		t.Fatalf("after refresh: %q", got)
 	}
 	phone := state.NewAppState(&queuedHub{})
@@ -357,5 +357,29 @@ func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
 	st.ShowThreads([]protocol.Thread{th})
 	if got := st.AccessNotice("t"); got != "" {
 		t.Fatalf("next turn: %q", got)
+	}
+}
+
+// The saved mode on a second device tells us nothing about the old turn.
+// In particular, changing it twice cannot confirm it.
+func TestUnknownLiveAccessSurvivesMorePicks(t *testing.T) {
+	for _, host := range []string{"", "sandbox"} {
+		st := state.NewAppState(&queuedHub{})
+		st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+		th := protocol.Thread{ID: "t", HostID: host, ProviderID: "p", ActiveRunID: "full-run", PermissionMode: protocol.PermissionSupervised}
+		st.ShowThreads([]protocol.Thread{th})
+		for _, pick := range []protocol.PermissionMode{protocol.PermissionPlan, protocol.PermissionSupervised} {
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pick}, func(func(*protocol.Thread)) {})
+			th.PermissionMode = pick
+			st.ShowThreads([]protocol.Thread{th})
+			if got := st.AccessNotice(th.ID); got != "Live access unknown until next turn." || st.CanSteer(th.ID, "p", host) {
+				t.Errorf("%q after picking %s: notice %q, can steer %t", host, pick, got, st.CanSteer(th.ID, "p", host))
+			}
+		}
+		th.LivePermissionMode = protocol.PermissionSupervised
+		st.ShowThreads([]protocol.Thread{th})
+		if st.AccessNotice(th.ID) != "" || !st.CanSteer(th.ID, "p", host) {
+			t.Fatal("a real confirmation did not lift the warning")
+		}
 	}
 }
