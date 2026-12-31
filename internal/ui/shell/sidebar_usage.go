@@ -213,7 +213,7 @@ func renderSidebarUsageIcon(st *state.AppState, accKey string, openKey *ui.Signa
 			ui.Dynamic(func() {
 				st.Track(state.DomainTheme)
 				p := theme.Current()
-				ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				theme.SurfaceRow(theme.Roles.Popover).Style(s.Width(s.Fill), s.NoShrink(true), s.Justify(s.SpaceBetween)).Children(func() {
 					sidebarUsagePopButton(p, "sb-usage-settings-"+accKey, "gearshape", "Usage settings", "Usage settings", func() {
 						openKey.Set("")
 						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
