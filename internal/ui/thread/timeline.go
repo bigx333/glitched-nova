@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"path"
 	"path/filepath"
 	"slices"
@@ -2331,7 +2332,12 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					})
 				})
 
-				ts.find().Excerpt(item.ID, chat.FindTitle, toolLineShown, func(line func() string) ui.Element {
+				ts.find().Excerpt(item.ID, func(in string) int {
+					if in == chat.FindTitle {
+						return toolLineShown
+					}
+					return math.MaxInt // The opened call shows it.
+				}, func(line func() string) ui.Element {
 					return theme.Mono.Apply(ui.Text(line)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true), mygostyle.Padding(0, theme.Space8))
 				})
 				ui.Show(isOpen, func() {
@@ -2362,30 +2368,32 @@ func toolWell(pFn func() theme.Palette, content func()) {
 // toolLabelWidth is the column of the labels in an opened tool call.
 const toolLabelWidth float32 = 112
 
-func renderToolFields(fields []toolview.Field) {
+func renderToolFields(ts *chatViewState, itemID string, fields []toolview.Field, result bool) {
 	if len(fields) == 0 {
 		return
 	}
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
-		for _, f := range fields {
-			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space12), mygostyle.Align(mygostyle.Start)).Children(func() {
+		for i, f := range fields {
+			row := ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space12), mygostyle.Align(mygostyle.Start))
+			row.Children(func() {
 				theme.Label(theme.Small, f.Label, theme.Roles.TextMuted).Style(mygostyle.Width(toolLabelWidth), mygostyle.NoShrink(true))
 				theme.Label(theme.Small, f.Value, theme.Roles.Text).Selectable().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
+			ts.mark(row, itemID, chat.FindField(fields, i, result))
 		}
 	})
 }
 
-func renderToolTodos(todos []toolview.Todo) {
+func renderToolTodos(ts *chatViewState, itemID string, todos []toolview.Todo) {
 	if len(todos) == 0 {
 		return
 	}
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
-		for _, todo := range todos {
+		for i, todo := range todos {
 			sign, tint, ink := chat.TodoSign(todo.State)
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Label(chat.TodoLabel(todo)).Children(func() {
 				theme.Icon(sign, theme.IconControl, tint).Style(mygostyle.NoShrink(true))
-				theme.Label(theme.Small, todo.Text, ink).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				ts.mark(theme.Label(theme.Small, todo.Text, ink).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)), itemID, chat.FindTodo(i))
 			})
 		}
 	})
@@ -2403,29 +2411,23 @@ func renderToolAsked(st *state.AppState, ts *chatViewState, threadID string, ite
 				ts.mark(theme.Label(theme.Mono, view.Command, theme.Roles.Text).Selectable(), item.ID, chat.FindArgument)
 			})
 		}
-		if chat.ToolDetails(view) == "" {
-			return
-		}
-		details := ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space12))
-		details.Children(func() {
-			if view.Old != "" || view.New != "" {
-				toolWell(pFn, func() {
-					for _, line := range toolview.Diff(view.Old, view.New) {
-						ink := theme.Roles.TextSecondary
-						switch line.Mark {
-						case '-':
-							ink = theme.Roles.DangerInk
-						case '+':
-							ink = theme.ToneInk(theme.ToneSuccess)
-						}
-						theme.Label(theme.Mono, line.Text, ink).Selectable()
+		if view.Old != "" || view.New != "" {
+			toolWell(pFn, func() {
+				parts := toolview.Diff(view.Old, view.New)
+				for i, part := range parts {
+					ink := theme.Roles.TextSecondary
+					switch part.Mark {
+					case '-':
+						ink = theme.Roles.DangerInk
+					case '+':
+						ink = theme.ToneInk(theme.ToneSuccess)
 					}
-				})
-			}
-			renderToolTodos(view.Todos)
-			renderToolFields(view.Fields)
-		})
-		ts.mark(details, item.ID, chat.FindDetails)
+					ts.mark(theme.Label(theme.Mono, part.Text, ink).Selectable(), item.ID, chat.FindEdit(parts, i))
+				}
+			})
+		}
+		renderToolTodos(ts, item.ID, view.Todos)
+		renderToolFields(ts, item.ID, view.Fields, false)
 	})
 	if len(item.TouchedPaths) > 0 {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
@@ -2459,11 +2461,7 @@ func renderToolResult(st *state.AppState, ts *chatViewState, threadID string, it
 		fields, text := toolview.Result(chat.ToolOutput(st, threadID, item), names)
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6), mygostyle.Padding(theme.Space4, 0, 0, 0)).Children(func() {
 			theme.Label(theme.SmallStrong, "Result", theme.Roles.Text)
-			if len(fields) > 0 {
-				result := ui.Column().Style(mygostyle.Width(mygostyle.Fill))
-				result.Children(func() { renderToolFields(fields) })
-				ts.mark(result, item.ID, chat.FindResult)
-			}
+			renderToolFields(ts, item.ID, fields, true)
 			if text == "" && item.Error == "" && len(fields) > 0 {
 				return
 			}

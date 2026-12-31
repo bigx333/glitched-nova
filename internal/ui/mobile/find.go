@@ -139,20 +139,18 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 
 // renderFoundInCall shows the line of a call that the current match is in, if its
 // row cuts that off or doesn't have it. Only the call's sheet shows all of it.
-func renderFoundInCall(s *Shell, id, failed string, files int) {
-	excerpt := func(in string, shown int) { // characters that the row has, at least
-		s.find.Excerpt(id, in, shown, func(line func() string) ui.Element {
-			return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
-		})
-	}
-	excerpt(chat.FindTitle, 20)
-	for _, in := range []string{chat.FindArgument, chat.FindDetails, chat.FindResult, chat.FindOutput} {
-		excerpt(in, 0)
-	}
-	excerpt(chat.FindError, errorShown(failed))
-	for i := range files {
-		excerpt(chat.FindFile(i), 0)
-	}
+func renderFoundInCall(s *Shell, id, failed string) {
+	s.find.Excerpt(id, func(in string) int { // characters that the row has, at least
+		switch in {
+		case chat.FindTitle:
+			return 20
+		case chat.FindError:
+			return errorShown(failed)
+		}
+		return 0
+	}, func(line func() string) ui.Element {
+		return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
+	})
 }
 
 // errorShown returns how many characters of a call's error its row has, at least.

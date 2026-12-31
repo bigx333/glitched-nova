@@ -570,13 +570,12 @@ type toolCall struct {
 	long                   bool // took is worth telling in the row
 	phase                  protocol.TurnItemPhase
 	last                   bool // in its group
-	files                  int  // that it touched
 	more                   bool // a tap shows it
 }
 
 func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
 	v := toolview.Of(it, "", names)
-	call := toolCall{id: it.ID, title: v.Title, view: titleParts{v.Head, v.Tail}, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase, files: len(it.TouchedPaths)}
+	call := toolCall{id: it.ID, title: v.Title, view: titleParts{v.Head, v.Tail}, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
 	if timeline.Denied(it) {
 		call.phase = "" // It says so, and nothing failed.
 	}
@@ -640,7 +639,7 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 				if call.err != "" {
 					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(errorLines)), call.id, chat.FindError)
 				}
-				renderFoundInCall(s, call.id, call.err, call.files)
+				renderFoundInCall(s, call.id, call.err)
 			})
 		})
 	})

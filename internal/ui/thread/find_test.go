@@ -372,14 +372,21 @@ func TestFindInWhatACallShows(t *testing.T) {
 // The arguments load as the search opens a call, and may have more matches.
 func TestFindStaysAtItsMatchAsArgumentsLoad(t *testing.T) {
 	for name, c := range map[string]struct{ summary, input, text, status string }{
-		"more before it": {`{"first":"a needle...","second":"the last needle"}`, `{"first":"` + strings.Repeat("a needle ", 6) + `","second":"the last needle"}`, "the last needle", "7 of 7"},
-		"the same twice": {`{"first":"a needle","second":"a needle"}`, `{"first":"a needle","second":"a needle","third":"hay"}`, "a needle", "2 of 2"},
+		"more before it":   {`{"first":"a needle...","second":"the last needle"}`, `{"first":"` + strings.Repeat("a needle ", 6) + `","second":"the last needle"}`, "the last needle", "7 of 7"},
+		"a list before":    {`{"first":"needle","second":"needle"}`, `{"items":["needle","needle"],"first":"needle","second":"needle"}`, "needle", "4 of 4"},
+		"text comes after": {`{"first":"needle","second":"a needle..."}`, `{"first":"needle","second":"a needle and a needle"}`, "a needle and a needle", "2 of 3"},
+		"an edit":          {`{"old_string":"hay","new_string":"a needle"}`, `{"old_string":"hay\nneedle\nhay","new_string":"a needle"}`, "+ a needle", "2 of 2"},
+		"the same twice":   {`{"first":"a needle","second":"a needle"}`, `{"first":"a needle","second":"a needle","third":"hay"}`, "a needle", "2 of 2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, _ := findChat(t, func(b *findBackend) {
 				b.input = c.input
 				b.msgs[5].RunID = "r"
-				b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+				tool := "mcp__shop__order"
+				if name == "an edit" {
+					tool = "Edit"
+				}
+				b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: tool,
 					InputSummary: c.summary, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
 			})
 			p.find("needle")

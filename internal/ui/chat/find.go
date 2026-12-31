@@ -31,15 +31,42 @@ const (
 	FindThinking = "thinking"
 	FindTitle    = "title"
 	FindArgument = "argument" // the command
-	FindDetails  = "details"  // what ToolDetails returns
-	FindResult   = "result"   // the labelled lines of the output
 	FindOutput   = "output"
 	FindError    = "error"
 	FindNote     = "note" // of the user to a plan
 )
 
-// FindFile is the part with the path of file i that a tool call touched.
+// The parts of an opened call. Each has a name that stays as the rest of the
+// arguments load, so that a match stays the same one too.
+
+// FindFile is the path of file i that the call touched.
 func FindFile(i int) string { return "file" + strconv.Itoa(i) }
+
+// FindTodo is to-do i.
+func FindTodo(i int) string { return "todo" + strconv.Itoa(i) }
+
+// FindEdit is part i of an edit.
+func FindEdit(parts []toolview.DiffPart, i int) string {
+	name := "edit" + string(parts[i].Mark)
+	if parts[i].Mark == ' ' && i > 0 {
+		name += "after"
+	}
+	return name
+}
+
+// FindField is labelled line i of the arguments, or of the result.
+func FindField(fields []toolview.Field, i int, result bool) string {
+	name := "field "
+	if result {
+		name = "result "
+	}
+	for _, f := range fields[:i] {
+		if f.Label == fields[i].Label {
+			name += "+"
+		}
+	}
+	return name + fields[i].Label
+}
 
 // FindPart is a text of a chat's row, shown or inside something collapsed.
 type FindPart struct {
@@ -105,10 +132,11 @@ type Find struct {
 	at       *ui.Signal[findAt]
 	failed   *ui.Signal[string]
 	texts    map[findKey]findText
-	query    string   // that the current match is of
-	resolved bool     // it has gone to a match of query, or found none in all of the chat
-	current  findText // the part of the current match, as it was gone to
-	revealed int      // the last step whose match a text has shown
+	loads    map[findKey]bool // the arguments of calls, which load as they open
+	query    string           // that the current match is of
+	resolved bool             // it has gone to a match of query, or found none in all of the chat
+	current  string           // the text of the current match as it was gone to
+	revealed int              // the last step whose match a text has shown
 	opened   []func()
 }
 
@@ -116,7 +144,7 @@ type Find struct {
 func NewFind(st *state.AppState, threadID string) *Find {
 	return &Find{
 		Thread: threadID, Open: ui.NewSignal(false), Query: ui.NewSignal(""),
-		st: st, at: ui.NewSignal(findAt{}), failed: ui.NewSignal(""), texts: map[findKey]findText{},
+		st: st, at: ui.NewSignal(findAt{}), failed: ui.NewSignal(""), texts: map[findKey]findText{}, loads: map[findKey]bool{},
 	}
 }
 
@@ -298,7 +326,7 @@ func (f *Find) show(m *findMatches, i int) {
 			f.opened = append(f.opened, undo)
 		}
 		f.query, f.resolved = m.query, true
-		f.current = f.texts[findKey{p.Of, p.In}]
+		f.current = f.texts[findKey{p.Of, p.In}].src
 		f.at.Set(findAt{findKey{p.Of, p.In}, i, f.at.Peek().rev + 1})
 		if f.Place != nil {
 			f.Place.Show(f.Row(p))
@@ -307,37 +335,16 @@ func (f *Find) show(m *findMatches, i int) {
 	}
 }
 
-// again goes to the current match again if the rest of a call's arguments have
-// loaded since, which may have more matches before it.
+// again shows the current match again if the rest of its text has loaded, for
+// which its element was made anew.
 func (f *Find) again(m *findMatches) {
 	at := f.at.Peek()
-	was, is := f.current, f.texts[at.findKey]
-	if at.in != FindArgument && at.in != FindDetails || is.src == was.src || m.index(findAt{findKey: at.findKey}) < 0 {
+	src := f.texts[at.findKey].src
+	if src == f.current || !f.loads[at.findKey] || m.index(at) < 0 {
 		return
 	}
-	query := strings.Map(unicode.ToLower, m.query)
-	row, n := lineOfMatch(was.low, query, at.n)
-	lines := strings.Split(was.low, "\n")
-	line := strings.TrimRight(lines[row], ".…") // The hub had cut it.
-	same := 0                                  // lines before it that are like it
-	for _, l := range lines[:row] {
-		if strings.HasPrefix(l, line) {
-			same++
-		}
-	}
-	before := 0
-	for _, now := range strings.Split(is.low, "\n") {
-		k := strings.Count(now, query)
-		if n < k && strings.HasPrefix(now, line) {
-			at.n = before + n
-			if same--; same < 0 {
-				break
-			}
-		}
-		before += k
-	}
+	f.current = src
 	at.rev++
-	f.current = is
 	f.at.Set(at)
 }
 
@@ -369,7 +376,7 @@ func (f *Find) end() {
 	f.Query.Set("")
 	f.query = ""
 	f.at.Set(findAt{rev: f.at.Peek().rev})
-	f.texts = map[findKey]findText{}
+	f.texts, f.loads = map[findKey]findText{}, map[findKey]bool{}
 }
 
 // Mark marks the matches in el, which shows a part, and scrolls to the current
@@ -417,15 +424,15 @@ func (f *Find) terms() []string {
 }
 
 // Excerpt shows the line that the current match is in with label, while that is
-// in the part and may be cut off there: the row shows about the first shown
-// characters of the part, or none for 0.
-func (f *Find) Excerpt(of, in string, shown int, label func(line func() string) ui.Element) {
+// in of and may be cut off there: the row shows about the first shown characters
+// of the part in, or none for 0.
+func (f *Find) Excerpt(of string, shown func(in string) int, label func(line func() string) ui.Element) {
 	if f == nil {
 		return
 	}
 	line := func() string {
-		line, _, end := f.excerpt(of, in)
-		if end <= shown {
+		line, _, end := f.excerpt(of)
+		if end <= shown(f.at.Get().in) {
 			return ""
 		}
 		return line
@@ -435,7 +442,7 @@ func (f *Find) Excerpt(of, in string, shown int, label func(line func() string) 
 			if line() == "" {
 				return -1
 			}
-			_, n, _ := f.excerpt(of, in)
+			_, n, _ := f.excerpt(of)
 			return n
 		}})
 	})
@@ -446,12 +453,12 @@ const excerptBefore = 12
 
 // excerpt returns the line that the current match is in, which match of the line
 // it is, and how many characters of the part there are up to its end.
-func (f *Find) excerpt(of, in string) (line string, n, end int) {
+func (f *Find) excerpt(of string) (line string, n, end int) {
 	at, m := f.at.Get(), f.matches.Get()
-	if m == nil || at.of != of || at.in != in || f.query != m.query || m.index(at) < 0 {
+	if m == nil || at.of != of || f.query != m.query || m.index(at) < 0 {
 		return "", 0, 0
 	}
-	t := f.texts[findKey{of, in}]
+	t := f.texts[at.findKey]
 	query := strings.Map(unicode.ToLower, m.query)
 	row, n := lineOfMatch(t.low, query, at.n)
 	lines := strings.Split(t.low, "\n")
@@ -498,6 +505,10 @@ func (f *Find) find(query string) *findMatches {
 			m.parts, m.count, m.total = append(m.parts, FindPart{of, in, e}), append(m.count, n), m.total+n
 		}
 	}
+	asked := func(e timeline.Entry, of, in, src string) {
+		f.loads[findKey{of, in}] = true
+		add(e, of, in, src, nil)
+	}
 	user := func(src string) string { return state.MarkdownText(state.UserMessageMarkdown(src)) }
 	for _, e := range f.Entries() {
 		var msg protocol.Message
@@ -538,9 +549,20 @@ func (f *Find) find(query string) *findMatches {
 				title := toolview.Of(it, "", f.Names).Title
 				add(e, it.ID, FindTitle, title, nil)
 				if !strings.Contains(title, view.Command) {
-					add(e, it.ID, FindArgument, view.Command, nil)
+					asked(e, it.ID, FindArgument, view.Command)
 				}
-				add(e, it.ID, FindDetails, ToolDetails(view), nil)
+				if view.Old != "" || view.New != "" {
+					parts := toolview.Diff(view.Old, view.New)
+					for i, part := range parts {
+						asked(e, it.ID, FindEdit(parts, i), part.Text)
+					}
+				}
+				for i, todo := range view.Todos {
+					asked(e, it.ID, FindTodo(i), todo.Text)
+				}
+				for i, field := range view.Fields {
+					asked(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value)
+				}
 				for i, file := range it.TouchedPaths {
 					if f.Names.Path != nil {
 						file = f.Names.Path(file)
@@ -551,7 +573,9 @@ func (f *Find) find(query string) *findMatches {
 				}
 				if HasToolOutput(f.st, f.Thread, it) {
 					fields, text := toolview.Result(ToolOutput(f.st, f.Thread, it), f.Names)
-					add(e, it.ID, FindResult, fieldsText(fields), nil)
+					for i, field := range fields {
+						add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
+					}
 					add(e, it.ID, FindOutput, text, nil)
 				}
 				add(e, it.ID, FindError, it.Error, nil)
