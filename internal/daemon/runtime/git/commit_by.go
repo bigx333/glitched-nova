@@ -186,7 +186,7 @@ func (r *Runner) stageChanges(ctx context.Context, dir, top, rel string, paths [
 		}
 	} else if len(paths) == 0 {
 		// After git rm there may be nothing left for add -u to match.
-		if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append([]string{"diff-files", "--quiet"}, only...)...); err == nil {
+		if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append([]string{"diff-files", "--quiet", "--ignore-submodules=none"}, only...)...); err == nil {
 			return nil
 		}
 	}

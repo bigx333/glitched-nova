@@ -212,6 +212,25 @@ func TestCommitKeepsTheIndexOnStagingFailure(t *testing.T) {
 	}
 }
 
+func TestCommitIncludesMovedSubmodule(t *testing.T) {
+	_, sub := commitRepo(t, "file")
+	d := newDataDirRepo(t)
+	d.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "mod")
+	d.commit()
+	d.git("config", "submodule.mod.ignore", "all")
+	mod := filepath.Join(d.top, "mod")
+	gitIn(t, mod, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "next")
+	want := gitIn(t, mod, "rev-parse", "HEAD")
+	d.write("a.txt", "already staged\n")
+	d.git("add", "a.txt")
+	if _, err := d.run.Commit(t.Context(), d.top, "all", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.git("rev-parse", "HEAD:mod"); got != want {
+		t.Errorf("committed submodule = %s, want %s", got, want)
+	}
+}
+
 func TestCommitAfterRemovingAllTrackedFiles(t *testing.T) {
 	d := newDataDirRepo(t)
 	d.git("rm", "-q", "a.txt", "nova/readme.txt")
