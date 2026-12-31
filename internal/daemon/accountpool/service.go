@@ -62,6 +62,8 @@ type ServiceOptions struct {
 	// OnUsage runs when what UsageLimits returns may have changed, which can
 	// be many times a second.
 	OnUsage func()
+	// OnServed reports which pool answered a provider session successfully.
+	OnServed func(providerID, sessionID string, shared bool)
 }
 
 // Service is the account pool's public surface: HTTP hub, operations for
@@ -152,6 +154,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		s.hub.maxAffinity = opts.MaxAffinityBindings
 	}
 	s.hub.onChange = onChange
+	s.hub.onServed = opts.OnServed
 	if opts.OnUsage != nil {
 		s.hub.onUsage = opts.OnUsage
 	}
@@ -159,7 +162,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if s.parent = ReadParentPool(getenv); s.parent != nil {
 		s.parentAvail = NewParentAvailability(*s.parent, client, now)
 	}
-	s.hub.parentRoute = s.parentFor
+	s.hub.parentRoute = s.parentRoute
 	return s, nil
 }
 
@@ -269,13 +272,23 @@ func (s *Service) relayingParent(ctx context.Context, provider protocol.PoolProv
 	return &s.relay.pool
 }
 
-// parentFor returns the parent pool provider's requests go through, or nil to
-// serve them from this daemon's own accounts.
-func (s *Service) parentFor(ctx context.Context, provider protocol.PoolProvider) *ParentPool {
+// parentRoute keeps the configured parent even when it reports no accounts.
+// The hub needs its error if no local account can serve the requested model.
+func (s *Service) parentRoute(ctx context.Context, provider protocol.PoolProvider) (*ParentPool, bool) {
 	if parent := s.proxyingParent(ctx); parent != nil {
-		return parent
+		return parent, s.parentAvail.Get(ctx).Serves(provider)
 	}
-	return s.relayingParent(ctx, provider)
+	parent := s.relayingParent(ctx, provider)
+	return parent, parent != nil
+}
+
+// parentFor reports the pool in use at the provider level.
+func (s *Service) parentFor(ctx context.Context, provider protocol.PoolProvider) *ParentPool {
+	parent, available := s.parentRoute(ctx, provider)
+	if parent != nil && !available && s.hub.canServeLocally(ctx, provider, nil) {
+		return nil
+	}
+	return parent
 }
 
 // CanServe reports whether provider traffic should route through the pool.
@@ -287,18 +300,29 @@ func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) 
 	if s.proxyingParent(ctx) != nil {
 		return s.parentAvail.Get(ctx).Serves(provider)
 	}
-	if s.relayingParent(ctx, provider) != nil {
-		return true
-	}
-	accounts, err := s.store.ListPoolAccounts(ctx)
+	return s.relayingParent(ctx, provider) != nil || s.hub.canServeLocally(ctx, provider, nil)
+}
+
+// For a new session, a configured account is enough. For a fallback, at
+// least one of those accounts must be eligible for this request now.
+func (h *Hub) canServeLocally(ctx context.Context, provider protocol.PoolProvider, request *ParsedRequest) bool {
+	accounts, err := h.store.ListPoolAccounts(ctx)
 	if err != nil {
 		return false
 	}
 	for _, a := range accounts {
-		if a.Enabled && a.Provider == provider {
-			if _, err := s.secrets.ReadAccount(a.ID); err == nil {
-				return true
+		if !a.Enabled || a.Provider != provider {
+			continue
+		}
+		if request != nil {
+			q, err := h.store.GetPoolQuota(ctx, a.ID)
+			now := h.now()
+			if err != nil || q.Error != "" || IsQuotaExhausted(q, request.Family, now) || (q.HeldUntil != nil && *q.HeldUntil > now) {
+				continue
 			}
+		}
+		if _, err := h.secrets.ReadAccount(a.ID); err == nil {
+			return true
 		}
 	}
 	return false

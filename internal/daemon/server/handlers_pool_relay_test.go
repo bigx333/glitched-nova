@@ -35,7 +35,9 @@ func startPoolServer(t *testing.T, ctx context.Context, cfg server.Config) *serv
 	if cfg.Registry == nil {
 		cfg.Registry = provider.NewRegistry(provider.NewMockAdapter())
 	}
-	cfg.AccountPool.Getenv = func(string) string { return "" }
+	if cfg.AccountPool.Getenv == nil {
+		cfg.AccountPool.Getenv = func(string) string { return "" }
+	}
 	srv, err := server.New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -431,4 +433,118 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 		hub, ok := box.AccountPool().RelayHub()
 		return ok && hub.Version == "0.1.2" && problem() == ""
 	}, "the second hub didn't take over")
+}
+
+// A pooled turn keeps running when the parent setting changes. Only the
+// conversation that actually used both pools should hear about it.
+func TestPoolSwitchInChat(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := t.Context()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("X-Api-Key"))
+	}))
+	t.Cleanup(upstream.Close)
+	add := func(s *server.Server, key string) string {
+		t.Helper()
+		if _, err := s.AccountPool().UpdateConfig(ctx, protocol.PoolConfigUpdate{AnthropicUpstreamBaseURL: &upstream.URL}); err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.AccountPool().AddAccount(ctx, protocol.PoolAccountAddParams{
+			Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceAPIKey, APIKey: key, Label: key,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	parent := startPoolServer(t, ctx, server.Config{})
+	add(parent, "sk-parent")
+	env, _, _, _ := parent.AccountPool().SessionRouting(ctx, "claude", "outer", parent.HostID(), parent.URL())
+	agent := provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	agent.SetDriverID("claude")
+	child := startPoolServer(t, ctx, server.Config{
+		Registry:    provider.NewRegistry(agent),
+		AccountPool: accountpool.ServiceOptions{Getenv: func(k string) string { return env[k] }},
+	})
+	first := add(child, "sk-first")
+	add(child, "sk-next")
+
+	cli := newConnectedClient(t, child, child.Tokens().Full, protocol.ScopeFull)
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Chat", ProviderID: "claude", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "work"})
+	if err != nil || sent.Run == nil {
+		t.Fatalf("send = %+v, %v", sent, err)
+	}
+	waitFor(t, func() bool {
+		s := agent.Sessions()
+		return len(s) == 1 && len(s[0].SentTurns()) == 1
+	}, "the turn did not start")
+	session := agent.Sessions()[0]
+	route := session.Request().Env
+	send := func(id, want string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"metadata":{"user_id":%q}}`, `{"session_id":"`+id+`"}`)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, route["ANTHROPIC_BASE_URL"]+"/v1/messages", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+route["ANTHROPIC_AUTH_TOKEN"])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != 200 || string(raw) != want {
+			t.Fatalf("served by %q, status %d, %v", raw, resp.StatusCode, err)
+		}
+	}
+	mode := func(m protocol.PoolParentMode) {
+		t.Helper()
+		if _, err := child.AccountPool().UpdateConfig(ctx, protocol.PoolConfigUpdate{ParentMode: &m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := session.ProviderSessionID()
+	send(id, "sk-parent")
+	send("other", "sk-parent")
+	mode(protocol.PoolParentIsolate)
+	send("other", "sk-first")
+	send(id, "sk-first")
+	if _, err := child.AccountPool().DisableAccount(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	send(id, "sk-next")
+	for range 4 {
+		mode(protocol.PoolParentProxy)
+		send(id, "sk-parent")
+		mode(protocol.PoolParentIsolate)
+		send(id, "sk-next")
+	}
+	mode(protocol.PoolParentProxy)
+	send(id, "sk-parent")
+
+	page, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	for _, m := range page.Messages {
+		if protocol.IsNotice(m) {
+			if m.RunID != sent.Run.ID {
+				t.Errorf("notice on run %q, want %q", m.RunID, sent.Run.ID)
+			}
+			notices = append(notices, m.Text)
+		}
+	}
+	want := []string{
+		"Account sharing is off. This chat continues with this machine's own accounts.",
+		"Shared accounts are available. This chat now uses them.",
+	}
+	if !slices.Equal(notices, want) || !child.Engine().HasActiveRun(th.ID) {
+		t.Fatalf("expected a switch and return in the running chat, got %q", notices)
+	}
 }
