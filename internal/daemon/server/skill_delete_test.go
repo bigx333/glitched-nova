@@ -22,7 +22,16 @@ import (
 // in there is lost. The user's own, and a project's, stay (CAP-186).
 func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 	ctx := context.Background()
-	home, data, repos, project := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir()) // as the hub names a skill's folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, data, repos, project := filepath.Join(root, "home"), filepath.Join(root, "data"), filepath.Join(root, "repos"), filepath.Join(root, "project")
+	for _, dir := range []string{home, data, repos, project} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("HOME", home)
 	write := func(file, text string) {
 		t.Helper()
