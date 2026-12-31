@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -700,6 +701,17 @@ func TestGlanceSeesASave(t *testing.T) {
 	was = glanceAt(name)
 	if write(name); was.same() {
 		t.Error("the same text, saved in place")
+	}
+	was = glanceAt(name)
+	time.Sleep(20 * time.Millisecond) // A file system's clock can be that coarse.
+	if err := os.WriteFile(name, []byte("TEXT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(name, was.info.ModTime(), was.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && was.same() {
+		t.Error("another text in place, with the time set back")
 	}
 	was = glanceAt(name)
 	write(name + ".new")

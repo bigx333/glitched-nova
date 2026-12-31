@@ -1495,7 +1495,8 @@ func (g glance) same() bool {
 	if now == nil || g.info == nil {
 		return now == nil && g.info == nil
 	}
-	return os.SameFile(now, g.info) && now.Mode() == g.info.Mode() && now.Size() == g.info.Size() && now.ModTime().Equal(g.info.ModTime())
+	return os.SameFile(now, g.info) && now.Mode() == g.info.Mode() && now.Size() == g.info.Size() && now.ModTime().Equal(g.info.ModTime()) &&
+		changedAt(now) == changedAt(g.info)
 }
 
 // tidy deletes the folders that move left empty, and for the undo makes those
