@@ -287,6 +287,16 @@ func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id str
 // StartWithTTL implements TTLStarter, resuming or renewing the Boat VM with the
 // requested idle auto-stop TTL in seconds.
 func (a *BoatAdapter) StartWithTTL(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (protocol.SandboxInstance, bool, error) {
+	return a.resume(ctx, creds, id, ttlSeconds, false)
+}
+
+// StartFresh implements FreshStarter.
+func (a *BoatAdapter) StartFresh(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (protocol.SandboxInstance, error) {
+	inst, _, err := a.resume(ctx, creds, id, ttlSeconds, true)
+	return inst, err
+}
+
+func (a *BoatAdapter) resume(ctx context.Context, creds map[string]string, id string, ttlSeconds int, fresh bool) (protocol.SandboxInstance, bool, error) {
 	if err := a.requireKey(creds); err != nil {
 		return protocol.SandboxInstance{}, false, err
 	}
@@ -305,7 +315,10 @@ func (a *BoatAdapter) StartWithTTL(ctx context.Context, creds map[string]string,
 
 	// Wait out any in-progress archiving state first, and avoid issuing /resume
 	// on a VM that is already running or starting (matches autopr startBoatSandbox).
-	cur, err := a.waitUntilNotArchiving(ctx, creds, id)
+	// A fresh machine needs a stop that has finished, and Boat may not show yet that it began.
+	cur, err := a.waitWhile(ctx, creds, id, func(inst protocol.SandboxInstance) bool {
+		return isBoatArchiving(inst) || fresh && inst.State == StateRunning
+	})
 	if err != nil {
 		return protocol.SandboxInstance{}, false, err
 	}
@@ -321,8 +334,9 @@ func (a *BoatAdapter) StartWithTTL(ctx context.Context, creds map[string]string,
 
 	var resp boatSandboxActionResponse
 	_, _, err = doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), boatResumeRequest{
-		TTLSeconds: &ttl,
-		NoEnv:      true,
+		TTLSeconds:   &ttl,
+		NoEnv:        true,
+		FreshMachine: fresh,
 	}, &resp)
 	if err != nil {
 		return protocol.SandboxInstance{}, false, err
@@ -360,11 +374,15 @@ func (a *BoatAdapter) KeepAlive(ctx context.Context, creds map[string]string, id
 }
 
 func (a *BoatAdapter) waitUntilNotArchiving(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	return a.waitWhile(ctx, creds, id, isBoatArchiving)
+}
+
+func (a *BoatAdapter) waitWhile(ctx context.Context, creds map[string]string, id string, busy func(protocol.SandboxInstance) bool) (protocol.SandboxInstance, error) {
 	cur, err := a.Get(ctx, creds, id)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
-	if !isBoatArchiving(cur) {
+	if !busy(cur) {
 		return cur, nil
 	}
 	timeout := BoatArchivingWaitTimeout
@@ -377,7 +395,7 @@ func (a *BoatAdapter) waitUntilNotArchiving(ctx context.Context, creds map[strin
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for isBoatArchiving(cur) {
+	for busy(cur) {
 		select {
 		case <-waitCtx.Done():
 			return cur, fmt.Errorf("boat sandbox %s did not finish archiving in time: %w", id, waitCtx.Err())
@@ -1485,8 +1503,9 @@ type boatCreateSandboxRequest struct {
 }
 
 type boatResumeRequest struct {
-	TTLSeconds *int `json:"ttlSeconds,omitempty"`
-	NoEnv      bool `json:"noEnv,omitempty"`
+	TTLSeconds   *int `json:"ttlSeconds,omitempty"`
+	NoEnv        bool `json:"noEnv,omitempty"`
+	FreshMachine bool `json:"freshMachine,omitempty"`
 }
 
 type boatCreateSandboxResponse struct {

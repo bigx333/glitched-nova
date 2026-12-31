@@ -91,6 +91,12 @@ func TestWhoHasPort(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// It isn't started as "novad daemon", as an agent's "novad mcp" isn't.
+			if runs, err := NovadRuns(addr.Port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+				return (&localShellAdapter{home: t.TempDir()}).Exec(t.Context(), nil, "bx", p)
+			}); err != nil || runs {
+				t.Errorf("novad runs: %v, %v", runs, err)
+			}
 			if got, err := who(addr.Port); err != nil || got != tc.want {
 				t.Errorf("%+v, %v, want %+v", got, err, tc.want)
 			}
@@ -208,4 +214,114 @@ func TestNovadIDNeedsAWholeAnswer(t *testing.T) {
 			t.Errorf("%+v: %q, %v", tc.res, got, err)
 		}
 	}
+}
+
+// A novad that hangs before it listens runs all the same.
+func TestNovadRuns(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("sandboxes run Linux")
+	}
+	sleep, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	program, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "novad")
+	if err := os.WriteFile(exe, program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const port = 47921
+	home := t.TempDir()
+	runs := func() bool {
+		got, err := NovadRuns(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return (&localShellAdapter{home: home}).Exec(t.Context(), nil, "bx", p)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		name, dir string
+		want      bool
+	}{
+		{"the hub's", filepath.Join(home, DataDirName), true},
+		{"another one", filepath.Join(home, "test-data"), false},
+	} {
+		// The words after the script are its arguments, which it doesn't read.
+		cmd := exec.Command(exe, "-c", "read _", "novad", "daemon", "--data-dir", tc.dir, "--listen", fmt.Sprintf("0.0.0.0:%d", port), "--remote-token-file", "/x", "--take-over", "/y")
+		stdin, err := cmd.StdinPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := runs(); got != tc.want {
+			t.Errorf("%s runs: %v", tc.name, got)
+		}
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		if runs() {
+			t.Errorf("%s was found after its end", tc.name)
+		}
+	}
+}
+
+// Only a novad that was asked and gave no answer counts as one that doesn't answer.
+func TestOnlyAskedNovadGivesNoAnswer(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // It accepts, and says nothing, as a novad that hangs.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	ask := func(env map[string]string) (protocol.HealthStatus, error) {
+		return AskNovad(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", p.Command)
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			for k, v := range env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			out, _ := cmd.Output()
+			return protocol.SandboxExecResult{Stdout: string(out), ExitCode: cmd.ProcessState.ExitCode()}, nil
+		})
+	}
+	if _, err := ask(map[string]string{"PATH": "/nowhere"}); err == nil || errors.Is(err, ErrNoAnswer) {
+		t.Errorf("without a program to ask: %v", err)
+	}
+	if _, err := ask(nil); !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("one that hangs: %v", err)
+	}
+	go func() {
+		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ready":true,"pid":7}`)) }))
+	}()
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("connect-to = \"::127.0.0.1:1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []map[string]string{{"http_proxy": "http://127.0.0.1:1"}, {"HOME": home, "PATH": curlOnly(t)}} {
+		if health, err := ask(env); err != nil || !health.Ready {
+			t.Errorf("with %v: %+v, %v", env, health, err)
+		}
+	}
+}
+
+// curlOnly returns a PATH with curl and without wget.
+func curlOnly(t *testing.T) string {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(curl, filepath.Join(dir, "curl")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

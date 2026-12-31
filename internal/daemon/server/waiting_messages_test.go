@@ -397,6 +397,23 @@ func TestRetryMeetsTheAutomaticOne(t *testing.T) {
 	}
 }
 
+// What waits for the machine goes at once after the user's start, not after the pause.
+func TestTheUsersStartEndsThePause(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(time.Hour)
+	h.sleep()
+	h.send(protocol.MessageSendParams{Text: "hello"})
+	h.awaitWake()
+	h.box.finish <- wakeErr
+	h.checkAsleep() // It pauses.
+	h.box.finish <- nil
+	if _, err := h.cli.SandboxStart(t.Context(), protocol.SandboxActionParams{ProviderID: h.provider, SandboxID: h.boxID}); err != nil {
+		t.Fatal(err)
+	}
+	h.awaitArrived("hello")
+}
+
 // A Retry or a new message during the last try is not lost when that fails.
 func TestRetryDuringTheLastTry(t *testing.T) {
 	t.Parallel()
