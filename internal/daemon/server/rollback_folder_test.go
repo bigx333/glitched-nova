@@ -106,7 +106,11 @@ func TestRollbackStaysInItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.preview(th.ID, "")
-	f.refused(err, f.old, "isn't there any more")
+	f.refused(err, "These files were saved for "+f.old+", which isn't there any more. Newer turns can be rolled back.")
+	f.worked(th, other.RootPath)
+	f.write(other.RootPath, "two")
+	f.rollBack(th.ID)
+	f.has(other.RootPath, "one")
 }
 
 // A folder that was moved is still the one that its checkpoints are of.
@@ -179,5 +183,5 @@ func TestRollbackBehindALink(t *testing.T) {
 	point(other)
 	f.move("old", "new")
 	_, err = f.preview(th.ID, "")
-	f.refused(err, "These files belong to "+f.old+",", "isn't there any more")
+	f.refused(err, "These files were saved for "+f.old+", which isn't there any more.")
 }

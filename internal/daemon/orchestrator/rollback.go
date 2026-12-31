@@ -44,11 +44,9 @@ func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, che
 			return t, err
 		}
 		if made != "" && !e.git.SameCheckout(ctx, made, dir) {
-			msg := "These files belong to " + made + ", where this thread worked then. "
+			msg := "These files belong to " + made + ", where this thread worked then. Move the thread back there to roll them back."
 			if _, err := os.Stat(made); errors.Is(err, os.ErrNotExist) {
-				msg += "That folder isn't there any more, so they can't be rolled back."
-			} else {
-				msg += "Move the thread back there to roll them back."
+				msg = "These files were saved for " + made + ", which isn't there any more. Newer turns can be rolled back."
 			}
 			return t, protocol.NewRPCError(protocol.ErrCodePrecondition, msg, false)
 		}
