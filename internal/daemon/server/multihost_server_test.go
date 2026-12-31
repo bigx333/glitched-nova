@@ -319,6 +319,12 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 	if strings.Contains(params.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
 	}
+	if strings.Contains(params.Command, askPort) {
+		if target == nil {
+			return protocol.SandboxExecResult{Stdout: "nova-port:nobody\n"}, nil
+		}
+		return protocol.SandboxExecResult{Stdout: "nova-port:novad\n"}, nil
+	}
 	return protocol.SandboxExecResult{
 		ExitCode: 0,
 		Stdout:   "exec:" + params.Command,

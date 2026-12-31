@@ -158,6 +158,13 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		}
 		return answer == ""
 	})
+	if answer == "" && strings.Contains(params.Command, askPort) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if answer = "nova-port:nobody\n"; b.up {
+			answer = "nova-port:novad\n"
+		}
+	}
 	if answer != "" {
 		return protocol.SandboxExecResult{Stdout: answer}, nil
 	}

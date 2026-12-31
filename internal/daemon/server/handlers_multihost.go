@@ -1031,11 +1031,22 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		alreadyHealthy := false
 		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-			health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
-			probeCancel()
-			if herr == nil && s.mayStay(hostMeta, health) && !s.lockedOut(ctx, inst.HostID) {
-				alreadyHealthy = true
+			if providerID == protocol.SandboxProviderBoat && hostMeta != nil {
+				needed, err := s.needsNovad(ctx, protocol.Host{ID: inst.HostID, Sandbox: hostMeta}, s.execIn(ctx, hostMeta), true)
+				if err != nil {
+					return nil, err
+				}
+				alreadyHealthy = !needed
+				if now, ok := s.sandboxRecord(ctx, providerID, sandboxID, inst.HostID); ok {
+					existing = now // The look can have found another address.
+				}
+			} else {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+				health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
+				probeCancel()
+				alreadyHealthy = herr == nil && s.mayStay(hostMeta, health) && !s.lockedOut(ctx, inst.HostID)
+			}
+			if alreadyHealthy {
 				hasToken = true
 				// Preserve the saved novad proxy URLs instead of overwriting them
 				// with the provider's machine URL returned by Start/Get.
@@ -2149,12 +2160,16 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		host.Sandbox = now.Sandbox
 	}
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
-		// If the previous daemon survived a resume, do not restart it.
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
 		cancel()
-		if err == nil && health.Ready && s.mayStay(host.Sandbox, health) && !s.lockedOut(ctx, host.ID) {
-			return func(*protocol.Host) {}, s.changeSandboxMeta(ctx, host.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+		if err != nil && !isSandboxNotFound(err) { // The start below finds out that it is gone.
+			return nil, err
+		}
+		if err == nil && inst.State == sandbox.StateRunning {
+			if needed, err := s.needsNovad(ctx, host, s.execIn(ctx, host.Sandbox), true); err != nil || !needed {
+				return func(*protocol.Host) {}, err
+			}
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)

@@ -38,7 +38,7 @@ var errNotStarted = errors.New("novad could not be started")
 
 var (
 	errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
-	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later.", true)
+	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again.", true)
 )
 
 // repairReason is for whom repairNovad looks at a machine.
@@ -166,27 +166,16 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 	}
 	defer unlock()
 	err = s.whileBoatRuns(ctx, hostID, func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error {
-		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+		needed, err := s.needsNovad(ctx, h, exec, why == repairForUse && h.Sandbox.NeedsBootstrap)
+		if _, taken := errors.AsType[*portTakenError](err); taken {
+			disconnect()
+			s.hosts.NoteFailure(ctx, h, err)
+		}
 		if err != nil {
 			return err
-		}
-		if user.Program != "" {
-			disconnect()
-			err = &portTakenError{user.Program}
-			s.hosts.NoteFailure(ctx, h, err)
-			return err
-		}
-		if user.Novad {
-			replace := false
-			if why == repairForUse && h.Sandbox.NeedsBootstrap {
-				replace, err = s.mustReplaceNovad(ctx, h, exec)
-			}
-			if err != nil {
-				return err
-			} else if !replace {
-				result = repairNotNeeded
-				return nil
-			}
+		} else if !needed {
+			result = repairNotNeeded
+			return nil
 		}
 		disconnect()
 		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil {
@@ -216,8 +205,24 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 	return result, err
 }
 
+// needsNovad decides whether the hub sets novad up on a machine that already runs:
+// if nothing has its port, or, with look, if the novad there answers and can't stay.
+// An error says why everything stays as it is. The caller holds the lifecycle lock.
+func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
+	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+	switch {
+	case err != nil:
+		return false, err
+	case user.Program != "":
+		return false, &portTakenError{user.Program}
+	case user.Novad && look:
+		return s.mustReplaceNovad(ctx, h, exec)
+	}
+	return !user.Novad, nil
+}
+
 // mustReplaceNovad looks at the novad that runs on a machine that is marked for a
-// setup. It is only replaced if it answers, and so says that it doesn't work. If it
+// setup, or that the user connects to or starts. It is only replaced if it answers, and so says that it doesn't work. If it
 // can stay, the mark goes. An error says that it is slow or that nothing is clear,
 // and then it stays as it is.
 func (s *Server) mustReplaceNovad(ctx context.Context, h protocol.Host, exec sandboxExec) (bool, error) {
