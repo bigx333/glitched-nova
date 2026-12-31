@@ -1,0 +1,55 @@
+// The phone app in a desktop window, for checking it without a phone. It is
+// cmd/nova/main_mobile.go without notifications and links. phone/build.sh puts
+// it in the place of cmd/nova/main.go for one build; it is no part of the app.
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"strings"
+
+	"github.com/egoist/mygo"
+	mygoprotocol "github.com/egoist/mygo/protocol"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
+)
+
+func main() {
+	dataDir := os.Args[1]
+	mygo.App.SetName("Nova Phone")
+	mygo.App.WhenReady(func() {
+		backend := newClientBackend(nil)
+		st := state.NewAppState(backend)
+		st.AwaitHubPreferences()
+		st.ActiveHub = state.HubProfileView{}
+		st.Connection = state.ConnDisconnected
+		sh := mobile.NewShell()
+		sh.DataDir = dataDir
+		hubMgr := NewMobileHubManager(MobileHubManagerOptions{DataDir: dataDir, Backend: backend, State: st})
+		st.Hubs = hubMgr
+		hubMgr.LoadInitialProfiles()
+		visualRT := newVisualRuntime(st, backend, false, "", nil)
+		if err := mygoprotocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
+			log.Print(err)
+		}
+		st.VisualRuntime = visualRT
+		win := mygo.NewWindow(mygo.WindowOptions{Title: "Nova Phone", Width: 390, Height: 844, Content: ui.View(func() { mobile.RootView(st, sh) })})
+		st.AttachWindow(win)
+		visualRT.AttachWindow(win)
+		go func() {
+			if err := hubMgr.Start(context.Background()); err != nil {
+				log.Print(err)
+			}
+			if code := strings.TrimSpace(os.Getenv("NOVA_HUB_PAIR")); code != "" {
+				st.Dispatch(func() { sh.OfferHub(st, "Test hub", os.Getenv("NOVA_HUB_URL"), code) })
+			}
+		}()
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

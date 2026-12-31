@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""A scripted stand-in for the Claude Code CLI, for checking the app's chat.
+
+It speaks the stream-json protocol that novad uses. The words "sc:NAME" in a
+prompt choose what the turn does; see SCENARIOS at the end. No model is asked
+and no login is needed. STANDIN_LOG names a file that gets every line novad
+sends, so a check can compare what the app showed with what the agent got.
+"""
+import json, os, queue, re, sys, threading, time, uuid
+
+ARGS = sys.argv[1:]
+MODELS = [
+    {"value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default", "description": "Opus 5.6",
+     "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": True},
+    {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus", "description": "Opus 5.6",
+     "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": True},
+    {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet", "description": "Sonnet 5.6",
+     "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
+    {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku", "description": "Haiku 5.5"},
+]
+if "--version" in ARGS:
+    print("2.1.358 (Claude Code)")
+    sys.exit()
+if ARGS[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "standin@example.com", "subscriptionType": "max"}))
+    sys.exit()
+
+
+def arg(name, default=""):
+    return ARGS[ARGS.index(name) + 1] if name in ARGS else default
+
+
+SID = arg("--resume") or str(uuid.uuid4())
+MODEL = arg("--model", "claude-haiku-5-5")
+MODE = arg("--permission-mode", "default")
+LOCK = threading.Lock()
+
+
+def log(line):
+    if os.environ.get("STANDIN_LOG"):
+        with open(os.environ["STANDIN_LOG"], "a") as f:
+            f.write(line.rstrip() + "\n")
+
+
+def out(**frame):
+    frame.setdefault("session_id", SID)
+    frame.setdefault("uuid", str(uuid.uuid4()))
+    with LOCK:
+        sys.stdout.write(json.dumps(frame) + "\n")
+        sys.stdout.flush()
+
+
+class Stopped(Exception):
+    pass
+
+
+class Turn:
+    def __init__(self, prompt):
+        self.prompt, self.stop, self.answers = prompt, threading.Event(), queue.Queue()
+        self.steers, self.parent = queue.Queue(), None
+
+    def sleep(self, s):
+        if self.stop.wait(s):
+            raise Stopped
+
+    def ev(self, **e):
+        out(type="stream_event", event=e, parent_tool_use_id=self.parent)
+
+    def block(self, kind, chunks, pause):
+        mid = "msg_" + uuid.uuid4().hex[:20]
+        self.ev(type="message_start", message={"id": mid, "role": "assistant", "model": MODEL, "content": [], "usage": {"input_tokens": 900, "output_tokens": 1}})
+        self.ev(type="content_block_start", index=0, content_block={"type": kind, kind: ""})
+        done = ""
+        for ch in chunks:
+            self.sleep(pause)
+            done += ch
+            self.ev(type="content_block_delta", index=0, delta={"type": kind + "_delta", kind: ch})
+        self.ev(type="content_block_stop", index=0)
+        out(type="assistant", parent_tool_use_id=self.parent, message={"id": mid, "role": "assistant", "model": MODEL, "content": [{"type": kind, kind: done}]})
+        self.ev(type="message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 20})
+        self.ev(type="message_stop")
+
+    def text(self, s, pause=0.03):
+        self.block("text", re.findall(r"\S*\s*", s), pause)
+
+    def think(self, s, pause=0.06):
+        self.block("thinking", re.findall(r"\S*\s*", s), pause)
+
+    def start(self, name, inp):
+        tid, mid = "toolu_" + uuid.uuid4().hex[:20], "msg_" + uuid.uuid4().hex[:20]
+        self.ev(type="message_start", message={"id": mid, "role": "assistant", "model": MODEL, "content": []})
+        self.ev(type="content_block_start", index=0, content_block={"type": "tool_use", "id": tid, "name": name, "input": {}})
+        self.ev(type="content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": json.dumps(inp)})
+        self.ev(type="content_block_stop", index=0)
+        out(type="assistant", parent_tool_use_id=self.parent, message={"id": mid, "role": "assistant", "model": MODEL, "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]})
+        self.ev(type="message_stop")
+        return tid
+
+    def end(self, tid, result, error=False, extra=None):
+        out(type="user", parent_tool_use_id=self.parent, tool_use_result=extra or result,
+            message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": error}]})
+        while not self.steers.empty():
+            m = self.steers.get()
+            for state in ("started", "completed"):
+                out(type="command_lifecycle", command_uuid=m["uuid"], state=state)
+            self.text("Steered with: " + body(m) + "\n")
+
+    def tool(self, name, inp, result, secs=0.8, error=False):
+        tid = self.start(name, inp)
+        self.sleep(secs)
+        self.end(tid, result, error)
+
+    def ask(self, name, inp, tid, **more):
+        rid = str(uuid.uuid4())
+        PENDING[rid] = self.answers
+        out(type="control_request", request_id=rid, request=dict(subtype="can_use_tool", tool_name=name, tool_use_id=tid, input=inp, **more))
+        while True:
+            if self.stop.is_set():
+                out(type="control_cancel_request", request_id=rid)
+                raise Stopped
+            try:
+                return self.answers.get(timeout=0.1)
+            except queue.Empty:
+                pass
+
+    def permit(self, name, inp, result, **more):
+        tid = self.start(name, inp)
+        ans = self.ask(name, inp, tid, **more)
+        ok = ans.get("behavior") == "allow"
+        if ok:
+            self.sleep(0.8)
+        self.end(tid, result if ok else ans.get("message", "denied"), not ok)
+        return ok, ans
+
+
+PENDING = {}
+
+
+def body(m):
+    c = m["message"]["content"]
+    return c if isinstance(c, str) else " ".join(b.get("text", "[" + b["type"] + "]") for b in c)
+
+
+PARA = "This is paragraph {} of a long reply. It has a **bold** word, some `code` and enough text to fill more than one line in the chat, so that scrolling matters.\n\n"
+
+
+def slow(t):
+    n = int((re.search(r"n=(\d+)", t.prompt) or [0, "20"])[1])
+    t.text("# A long reply\n\n" + "".join(PARA.format(i + 1) for i in range(n)) + "End of the long reply.", 0.035)
+
+
+def order(t):
+    t.sleep(3)
+    t.think("I should look at the files first. " * 12)
+    t.text("FIRST text: I look at the files.\n\n")
+    t.tool("Bash", {"command": "ls -la src", "description": "List the source files"}, "total 8\n-rw-r--r-- 1 u u 120 app.js\n-rw-r--r-- 1 u u 80 cart.js", 2)
+    t.think("Now the cart file. " * 6)
+    t.text("SECOND text: now I read the cart.\n\n")
+    t.tool("Read", {"file_path": os.getcwd() + "/src/cart.js"}, "     1\texport function total(items) {\n     2\t  return items.length\n     3\t}", 2)
+    t.text("THIRD text: this is the final answer.", 0.25)
+
+
+def tools(t):
+    cwd = os.getcwd()
+    t.text("I look around first.\n\n")
+    t.tool("Bash", {"command": "npm test -- --reporter=dot", "description": "Run the tests"}, "12 passing (340ms)\n1 pending", 2)
+    t.tool("Read", {"file_path": cwd + "/README.md"}, "     1\t# webshop\n     2\t\n     3\tA small shop.", 1.5)
+    t.tool("Grep", {"pattern": "total", "path": cwd, "output_mode": "content"}, "src/cart.js:1:export function total(items) {\nsrc/app.js:4:total(cart)", 1.5)
+    t.tool("Glob", {"pattern": "**/*.js"}, cwd + "/src/app.js\n" + cwd + "/src/cart.js", 1.5)
+    t.tool("mcp__linear__list_issues", {"team": "SHOP", "limit": 2},
+           [{"type": "text", "text": json.dumps({"issues": [{"id": "SHOP-1", "title": "Cart total is wrong", "state": "Todo"}, {"id": "SHOP-2", "title": "Slow search", "state": "Done"}]})}], 1.5)
+    t.tool("WebFetch", {"url": "https://example.com/docs", "prompt": "What is this?"}, "Example Domain is for use in examples.", 1.5)
+    t.text("All tools are done.")
+
+
+def fail(t):
+    t.tool("Bash", {"command": "npm run build", "description": "Build the shop"}, "Exit code 3\nsrc/app.js:4 SyntaxError: Unexpected token", 1, True)
+    t.text("The build failed.")
+
+
+def edit(t, ask=False):
+    path = os.getcwd() + "/notes.txt"
+    old, new = "one\ntwo\nthree\n", "one\nTWO changed\nthree\nfour\n"
+    open(path, "w").write(old)
+    inp = {"file_path": path, "old_string": "two\nthree", "new_string": "TWO changed\nthree\nfour"}
+    tid = t.start("Edit", inp)
+    if ask and t.ask("Edit", inp, tid).get("behavior") != "allow":
+        t.end(tid, "denied", True)
+        return t.text("Not changed.")
+    t.sleep(1)
+    open(path, "w").write(new)
+    t.end(tid, "The file " + path + " has been updated.", extra={"filePath": path, "oldString": inp["old_string"], "newString": inp["new_string"],
+          "structuredPatch": [{"oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 4, "lines": [" one", "-two", "+TWO changed", " three", "+four"]}]})
+    t.text("I changed notes.txt.")
+
+
+TODO = ["Read the cart code", "Fix the total", "Add a test", "Run the tests", "Write the summary"]
+
+
+def todo(t, upto=5):
+    for i in range(upto + 1):
+        items = [{"content": c, "activeForm": c, "status": "completed" if j < i else "in_progress" if j == i else "pending"} for j, c in enumerate(TODO)]
+        t.tool("TodoWrite", {"todos": items}, "Todos have been modified successfully.", 0.3)
+        t.sleep(2.5)
+    if upto < 5:
+        t.sleep(60)
+    t.text("The list is done.")
+
+
+def tasks(t):
+    for i, c in enumerate(TODO):
+        t.tool("TaskCreate", {"subject": c, "description": c, "activeForm": c}, f"Task #{i + 1} created successfully: {c}", 0.3)
+    for i in range(5):
+        t.tool("TaskUpdate", {"taskId": str(i + 1), "status": "in_progress"}, f"Updated task #{i + 1} status", 0.2)
+        t.sleep(2.5)
+        t.tool("TaskUpdate", {"taskId": str(i + 1), "status": "completed"}, f"Updated task #{i + 1} status", 0.2)
+    t.text("The tasks are done.")
+
+
+def emptytodo(t):
+    t.tool("TodoWrite", {"todos": [{"content": "Only item", "activeForm": "Only item", "status": "in_progress"}]}, "ok", 3)
+    t.tool("TodoWrite", {"todos": []}, "ok", 0.3)
+    t.text("The list is empty again.")
+
+
+def compact(t):
+    t.text("Before the compaction.\n\n")
+    out(type="system", subtype="status", status="compacting")
+    t.sleep(7)
+    out(type="system", subtype="status", status=None, compact_result="success")
+    out(type="system", subtype="compact_boundary", compact_metadata={"trigger": "auto", "pre_tokens": 180000, "post_tokens": 21000})
+    t.text("After the compaction I go on.")
+
+
+def limit(t):
+    t.text("I start with the work.\n\n")
+    at = int(time.time()) + int((re.search(r"reset=(\d+)", t.prompt) or [0, "7200"])[1])
+    out(type="rate_limit_event", rate_limit_info={"status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": at, "overageStatus": "rejected"})
+    raise Failed("You've hit your session limit · resets " + time.strftime("%-I:%M%p", time.localtime(at)).lower(), 429)
+
+
+class Failed(Exception):
+    pass
+
+
+def retry(t):
+    for i in range(1, 6):
+        out(type="system", subtype="api_retry", attempt=i, max_retries=10, retry_delay_ms=2500, error_status=529, error="overloaded")
+        t.sleep(2.5)
+    t.text("The provider answered in the end.")
+
+
+def err(t):
+    t.tool("Bash", {"command": "ls", "description": "List files"}, "README.md", 0.5)
+    raise Failed("API Error: 500 Internal server error. Try again later.", 500)
+
+
+def code(t):
+    t.text("Look at src/cart.js:2 and at [the readme](README.md:3).\n\n```js\nexport function total(items) {\n  return items.reduce((s, i) => s + i.price, 0)\n}\n```\n\nThat is the fix in `src/app.js:150`.")
+
+
+LONGCMD = "for f in $(git ls-files '*.js'); do node --check \"$f\" || exit 1; done && npm run build -- --mode production --out-dir dist/release-2026-12-31 && tar czf release.tgz dist/release-2026-12-31 && echo LAST-WORD-OF-THE-COMMAND"
+
+
+def perm(t):
+    for i in range(2 if "two" in t.prompt else 1):
+        ok, ans = t.permit("Bash", {"command": LONGCMD if i == 0 else "npm publish", "description": "Build and pack the release"}, "built", decision_reason="This command requires approval",
+                           permission_suggestions=[{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm run build:*"}], "behavior": "allow", "destination": "session"}])
+        t.text(("Allowed" if ok else "Denied, and I was told: " + str(ans.get("message"))) + f" ({i + 1}).\n\n")
+
+
+def q(text, header, opts, multi=False):
+    return {"question": text, "header": header, "multiSelect": multi, "options": [{"label": o, "description": "Choose " + o} for o in opts]}
+
+
+def ask(t):
+    qs = [q("Which color should the button have?", "Color", ["Blue", "Green", "Red"])]
+    if "three" in t.prompt:
+        qs += [q("Which size should it have?", "Size", ["Small", "Large"]), q("Which pages get it?", "Pages", ["Home", "Cart", "Search"], True)]
+    inp = {"questions": qs}
+    tid = t.start("AskUserQuestion", inp)
+    ans = t.ask("AskUserQuestion", inp, tid)
+    ok = ans.get("behavior") == "allow"
+    got = json.dumps((ans.get("updatedInput") or {}).get("answers")) if ok else ans.get("message", "")
+    t.end(tid, "User has answered your questions: " + got, not ok)
+    t.text("You answered: `" + got + "`")
+
+
+PLAN = "# Plan: fix the cart total\n\n1. Change `total` in `src/cart.js`\n2. Add a test\n3. Run the tests\n\n**Risk:** low."
+
+
+def plan(t):
+    t.text("I looked at the code and made a plan.\n\n")
+    tid = t.start("ExitPlanMode", {"plan": PLAN})
+    ans = t.ask("ExitPlanMode", {"plan": PLAN}, tid)
+    ok = ans.get("behavior") == "allow"
+    t.end(tid, "User has approved your plan." if ok else ans.get("message", ""), not ok)
+    if ok:
+        t.tool("Bash", {"command": "npm test", "description": "Run the tests"}, "13 passing", 2)
+    t.text("The work of the plan is done." if ok else "I stay in plan mode. I was told: " + str(ans.get("message")))
+
+
+def sub(t):
+    tid = t.start("Agent", {"description": "Check the cart", "prompt": "Check the cart code", "subagent_type": "general-purpose"})
+    t.parent = tid
+    t.tool("Read", {"file_path": os.getcwd() + "/src/cart.js"}, "     1\texport function total(items) {", 1)
+    if "ask" in t.prompt:
+        inp = {"questions": [q("Which cart does the subagent check?", "Cart", ["Old", "New"])]}
+        s = t.start("AskUserQuestion", inp)
+        ans = t.ask("AskUserQuestion", inp, s, agent_id="sub1")
+        t.end(s, json.dumps(ans.get("updatedInput", {}).get("answers")))
+    else:
+        t.permit("Bash", {"command": "npm run subagent-check", "description": "Check of the subagent"}, "fine", agent_id="sub1")
+    t.parent = None
+    t.end(tid, [{"type": "text", "text": "The subagent found nothing."}])
+    t.text("The subagent is done.")
+
+
+def longtool(t):
+    t.text("I start a long command.\n\n")
+    t.tool("Bash", {"command": "sleep 60", "description": "Wait a minute"}, "done", 60)
+    t.text("Finished.")
+
+
+def echo(t):
+    t.text("You wrote: " + t.prompt[:200] + (f" … ({len(t.prompt)} characters in all)" if len(t.prompt) > 200 else ""))
+
+
+def fill(t):
+    """A finished reply at once, to build a long chat."""
+    t.text("".join(PARA.format(i + 1) for i in range(6)), 0)
+
+
+def gap(t):
+    """Text, then quiet, then text: is a status line left beside old text?"""
+    t.text("Old text that is finished.\n\n")
+    t.sleep(5)
+    t.text("New text. " * 40, 0.08)
+
+
+SCENARIOS = dict(slow=slow, order=order, tools=tools, fail=fail, edit=edit, editask=lambda t: edit(t, True), todo=todo, todostop=lambda t: todo(t, 1), tasks=tasks,
+                 emptytodo=emptytodo, compact=compact, limit=limit, retry=retry, err=err, code=code, perm=perm, ask=ask, plan=plan, sub=sub, longtool=longtool, fill=fill, gap=gap)
+
+NEXT, CURRENT = queue.Queue(), [None]
+
+
+def run():
+    while True:
+        m = NEXT.get()
+        if m is None:
+            return
+        if m.get("uuid") and m.get("steered"):
+            for state in ("started", "completed"):
+                out(type="command_lifecycle", command_uuid=m["uuid"], state=state)
+        t = CURRENT[0] = Turn(body(m))
+        out(type="system", subtype="init", model=MODEL, cwd=os.getcwd(), tools=["Bash", "Read", "Edit"], permissionMode=MODE)
+        m2 = re.search(r"sc:(\w+)", t.prompt)
+        res = dict(type="result", subtype="success", is_error=False, result="", num_turns=1, duration_ms=1000, total_cost_usd=0.01,
+                   usage={"input_tokens": 900, "output_tokens": 90, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})
+        try:
+            SCENARIOS.get(m2[1] if m2 else "", echo)(t)
+        except Stopped:
+            res.update(subtype="error_during_execution", is_error=True, result="")
+        except Failed as e:
+            out(type="assistant", error="rate_limit" if e.args[1] == 429 else "server_error", message={"id": "msg_" + uuid.uuid4().hex[:20], "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": e.args[0]}]})
+            res.update(is_error=True, result=e.args[0], api_error_status=e.args[1])
+        CURRENT[0] = None
+        while not t.steers.empty():
+            NEXT.put(dict(t.steers.get(), steered=True))
+        out(**res)
+
+
+threading.Thread(target=run, daemon=True).start()
+log(json.dumps({"start": ARGS, "cwd": os.getcwd()}))
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    log(line)
+    m = json.loads(line)
+    if m["type"] == "user":
+        t = CURRENT[0]
+        if t:
+            out(type="command_lifecycle", command_uuid=m.get("uuid"), state="queued")
+            t.steers.put(m)
+        else:
+            NEXT.put(m)
+    elif m["type"] == "control_response":
+        r = m["response"]
+        if r["request_id"] in PENDING:
+            PENDING.pop(r["request_id"]).put(r.get("response") or {"behavior": "deny", "message": r.get("error", "")})
+    elif m["type"] == "control_request":
+        sub_ = m["request"]["subtype"]
+        r = {}
+        if sub_ == "initialize":
+            r = {"models": MODELS, "commands": [{"name": "compact", "description": "Compact the conversation"}, {"name": "review", "description": "Review a pull request"}, {"name": "init", "description": "Write CLAUDE.md"}], "account": {"email": "standin@example.com", "subscriptionType": "max"}}
+        if sub_ == "set_permission_mode":
+            MODE = m["request"].get("mode", MODE)
+        out(type="control_response", response={"subtype": "success", "request_id": m["request_id"], "response": r})
+        if sub_ == "interrupt" and CURRENT[0]:
+            CURRENT[0].stop.set()
+NEXT.put(None)
+if CURRENT[0]:
+    CURRENT[0].stop.set()
+    time.sleep(0.3)

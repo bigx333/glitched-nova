@@ -1,0 +1,26 @@
+# Check of the standard behavior
+
+Tries rows of `docs/standard-behavior.md` in the running app, with real key presses and clicks, and prints `ok` or `NO` for each. A `NO` means that the app does something else than the row says.
+
+The groups share one screen, so run them one after the other.
+
+Needs Linux with an X display, `xdotool`, `wmctrl`, `xclip`, `sqlite3` and ImageMagick. Don't use the mouse or keyboard while it runs.
+
+```bash
+go build -tags e2e -o /tmp/nvb/nova ./cmd/nova
+go build -o /tmp/nvb/mygo-automation github.com/egoist/mygo/plugins/automation/cmd/mygo-automation
+scripts/standard-check/phone/build.sh /tmp/nvb/phone
+
+export RUN=~/stdcheck NOVA=/tmp/nvb/nova AUTOMATION=/tmp/nvb/mygo-automation
+scripts/standard-check/check.py chat scroll      # about 85 s
+scripts/standard-check/check.py composer queue   # about 60 s
+scripts/standard-check/check.py cards restart    # about 50 s
+python3 -c 'import sys; sys.path.insert(0, "scripts/standard-check"); import app; app.stop()'
+PHONE=1 scripts/standard-check/check.py          # about 45 s, after the group chat
+```
+
+- `RUN` holds all data: the app's folder, a small repository, `agent.log` with everything the agent got, and `shots/`. Use a new folder for a clean start.
+- `bin/claude` is a scripted stand-in for the Claude Code CLI. The words `sc:NAME` in a message choose what it does, for example `sc:limit` for a usage limit. The list is at its end. No model is asked.
+- With `REAL=1` and another `RUN`, `app.py` starts the app with the real `claude`, for trying things by hand.
+- `phone/` builds the phone's interface for a desktop window. It changes no file of the app.
+- Rows that no script can judge are named with their picture. The other rows of the table were checked by hand.
