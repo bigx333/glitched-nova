@@ -1,6 +1,10 @@
 package state
 
-import "glitched-nova/internal/protocol"
+import (
+	"slices"
+
+	"glitched-nova/internal/protocol"
+)
 
 // SavedTabs is what the window had open, for the next start of the app.
 type SavedTabs struct {
@@ -63,7 +67,8 @@ func (s *AppState) ReopenTabs(saved SavedTabs) {
 
 // ReopenedUnlisted returns the threads of reopened tabs that the hub's lists
 // don't have. That doesn't mean that they are gone, as lists leave out archived
-// threads and are cut: the hub has to be asked (ReopenedIs, or RemoveThread).
+// threads and are cut: the hub has to be asked (ReopenedIs,
+// ReopenedNoAnswer, or RemoveThread).
 func (s *AppState) ReopenedUnlisted() []string {
 	var ids []string
 	for _, id := range s.reopened {
@@ -73,6 +78,23 @@ func (s *AppState) ReopenedUnlisted() []string {
 	}
 	s.reopened = ids
 	return ids
+}
+
+// AwaitsReopened reports whether the thread is of a reopened tab and nothing is
+// known about it yet.
+func (s *AppState) AwaitsReopened(id string) bool {
+	if !slices.Contains(s.reopened, id) {
+		return false
+	}
+	_, known := s.KnownThread(id)
+	return !known
+}
+
+// ReopenedNoAnswer is for one of the ReopenedUnlisted that the hub couldn't tell
+// about, as its machine is away. Its chat says so itself.
+func (s *AppState) ReopenedNoAnswer(id string) {
+	s.reopened = slices.DeleteFunc(s.reopened, func(r string) bool { return r == id })
+	s.Touch(DomainThreads)
 }
 
 // ReopenedIs records what the hub said about one of the ReopenedUnlisted.

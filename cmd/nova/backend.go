@@ -3993,8 +3993,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 }
 
 // askReopened asks the hub about the threads of reopened tabs that its lists don't
-// have, and closes the tabs of those that are gone. The next Hydrate asks again
-// about the ones without an answer.
+// have, and closes the tabs of those that are gone.
 func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli *client.Client) {
 	ids := st.ReopenedUnlisted()
 	epoch := st.HubEpoch()
@@ -4011,6 +4010,8 @@ func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli
 					st.ReopenedIs(*th)
 				case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound:
 					st.RemoveThread(id)
+				default:
+					st.ReopenedNoAnswer(id)
 				}
 			})
 		}()

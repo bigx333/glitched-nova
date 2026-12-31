@@ -56,12 +56,15 @@ func TestTabsReopen(t *testing.T) {
 	if got, _ := tabNames(s); !slices.Equal(got, want) {
 		t.Fatalf("a list alone closed tabs: %v", got)
 	}
+	if s.AwaitsReopened("a") || !s.AwaitsReopened("b") || !s.AwaitsReopened("c") || s.AwaitsReopened("d") {
+		t.Fatal("wrong threads awaited")
+	}
 	s.ReopenedIs(protocol.Thread{ID: "c", Title: "C renamed", Archived: true})
 	s.RemoveThread("b")
 	if got, front := tabNames(s); !slices.Equal(got, []string{"C renamed", "A", "New thread", "Issues"}) || front != "New thread" {
 		t.Fatalf("tabs %v with %s in front", got, front)
 	}
-	if got := s.ReopenedUnlisted(); slices.Contains(got, "c") || slices.Contains(got, "a") {
+	if got := s.ReopenedUnlisted(); slices.Contains(got, "c") || slices.Contains(got, "a") || s.AwaitsReopened("c") {
 		t.Fatalf("asks again about %v", got)
 	}
 }
