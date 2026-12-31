@@ -118,7 +118,7 @@ func (e *Engine) dropCompactionNote(ctx context.Context, threadID string, note c
 func (e *Engine) noteIdleCompaction(thread protocol.Thread, out compactOutcome, failed error, calledOff bool) {
 	ctx := context.Background() // It has happened, whoever waits now.
 	before, after, problem := out.before, out.after, ""
-	ended := out.completed && out.problem == "" && failed == nil && !calledOff
+	ended := out.settled && out.problem == "" && failed == nil && !calledOff
 	if used := thread.ContextUsage; ended && !out.compacted && out.context != nil && used != nil && out.context.UsedTokens < used.UsedTokens {
 		// Antigravity doesn't say that it has compacted, but its context is smaller.
 		before, after, out.compacted = used.UsedTokens, out.context.UsedTokens, true

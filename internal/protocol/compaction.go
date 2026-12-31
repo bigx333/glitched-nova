@@ -62,6 +62,18 @@ func IsCompactionNote(m Message) bool {
 		(m.Status != "complete" || slices.ContainsFunc([]string{Compacted, NotCompacted, IdleCompacted, NotIdleCompacted}, func(start string) bool { return strings.HasPrefix(m.Text, start) }))
 }
 
+// LastMessageID is the ID of the last of msgs that is news. What Nova says about
+// an idle thread that it compacted isn't: that can come at any time.
+func LastMessageID(msgs []Message) string {
+	for _, m := range slices.Backward(msgs) {
+		idle := strings.HasPrefix(m.Text, IdleCompacted) || strings.HasPrefix(m.Text, NotIdleCompacted)
+		if !idle || !IsCompactionNote(m) {
+			return m.ID
+		}
+	}
+	return ""
+}
+
 // FormatTokens formats a token count as 516, 6.7K, 301.8K or 1.3M, dropping a
 // trailing ".0".
 func FormatTokens(n int64) string {

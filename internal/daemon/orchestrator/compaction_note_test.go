@@ -231,7 +231,9 @@ func TestIdleCompactionLineStandsWhereItHappened(t *testing.T) {
 	}
 	eng.noteIdleCompaction(th, compactOutcome{compacted: true, before: 90_000, after: 9_000, at: at}, context.Canceled, true)
 	th.ContextUsage = &protocol.ContextUsage{UsedTokens: 90_000}
-	eng.noteIdleCompaction(th, compactOutcome{context: &protocol.ContextUsage{UsedTokens: 9_000}}, context.Canceled, true) // called off
+	less := &protocol.ContextUsage{UsedTokens: 9_000}
+	eng.noteIdleCompaction(th, compactOutcome{context: less, settled: true}, context.Canceled, true) // called off
+	eng.noteIdleCompaction(th, compactOutcome{context: less, completed: true}, nil, false)           // interrupted
 	got, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +266,15 @@ func TestCompactionLineIsNoNewMessage(t *testing.T) {
 	if err := eng.ArchiveIfLast(ctx, th.ID, ids[0], false); err == nil {
 		t.Error("it is archived although a message is newer")
 	}
-	if err := eng.ArchiveIfLast(ctx, th.ID, ids[1], false); err != nil {
+	asked, err := st.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: protocol.RoleSystem, Text: protocol.CompactionText(0, 0, false, "keep the plan"), Parts: []protocol.ContentPart{{Type: protocol.PartCompact}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.ArchiveIfLast(ctx, th.ID, ids[1], false); err == nil {
+		t.Error("it is archived although the user has compacted it")
+	}
+	eng.noteIdleCompaction(th, compactOutcome{compacted: true}, nil, false)
+	if err := eng.ArchiveIfLast(ctx, th.ID, asked.ID, false); err != nil {
 		t.Error(err)
 	}
 }

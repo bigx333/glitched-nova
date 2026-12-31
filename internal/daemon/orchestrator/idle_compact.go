@@ -558,6 +558,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 type compactOutcome struct {
 	calledOff bool // before the agent was asked
 	completed bool // the turn ended
+	settled   bool // and nothing cut it short
 	compacted bool // the agent said that it has compacted
 	problem   string
 	context   *protocol.ContextUsage
@@ -648,6 +649,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 				}
 			case provider.EventTurnCompleted:
 				out.completed = true
+				out.settled = ev.TurnCompleted != nil && ev.TurnCompleted.Outcome == "settled"
 				if ev.TurnCompleted != nil && !out.compacted {
 					out.problem = cmp.Or(out.problem, ev.TurnCompleted.Error)
 				}

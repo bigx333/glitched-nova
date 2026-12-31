@@ -6620,8 +6620,7 @@ func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func()
 
 // ArchiveIfLast archives a thread, and its subagents if asked to. It returns a
 // conflict if the thread has a newer message than lastMessageID, one that waits,
-// or a turn that runs. No message gets in between. A line about a compaction isn't
-// news: Nova may compact an idle thread at any time.
+// or a turn that runs. No message gets in between.
 func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error {
 	unlock, err := e.LockThread(ctx, threadID)
 	if err != nil {
@@ -6636,12 +6635,7 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	if err != nil {
 		return err
 	}
-	last := ""
-	for _, m := range slices.Backward(page.Messages) {
-		if last = m.ID; last == lastMessageID || !protocol.IsCompactionNote(m) {
-			break
-		}
-	}
+	last := protocol.LastMessageID(page.Messages)
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}
