@@ -1269,9 +1269,9 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 			cb()
 		}
 		c.connMu.Lock()
-		if c.sendsLocked() { // Or else those who came since the dial wait for the next one.
-			waiting = append(waiting, c.redialed...)
-			c.redialed = nil
+		waiting, c.redialed = append(waiting, c.redialed...), nil
+		if !c.sendsLocked() { // It broke already, so they wait for the next one.
+			waiting, c.redialed = nil, waiting
 		}
 		c.connMu.Unlock()
 		for _, w := range waiting {

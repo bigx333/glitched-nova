@@ -782,41 +782,44 @@ func TestLostConnectionIsNotConnected(t *testing.T) {
 	}
 }
 
-// The new connection breaks before those who wait for one hear of it.
+// The new connection breaks before those who wait for one hear of it: one who came
+// before the dial, and one who came after.
 func TestRedialNowSkipsABrokenConnection(t *testing.T) {
 	srv := newMockDaemon(t, "token")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var c *Client
-	var broken *websocket.Conn
-	redialed := make(chan error, 1)
-	connections := 0
+	redialed := make(chan error, 2)
+	waiting := func() int {
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		return len(c.redialed)
+	}
+	wait := func() {
+		n := waiting()
+		go func() { redialed <- c.RedialNow(ctx) }()
+		for waiting() == n && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	connected, lost, still := 0, 0, 0
 	c, err := New(Options{
 		Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) { return srv.bootstrap(), nil },
 		OnStateChange: func(st State) {
-			if st != StateConnected {
-				return
-			}
-			if connections++; connections != 2 {
-				return
-			}
-			c.connMu.Lock()
-			broken = c.conn
-			c.outbox.cancel()
-			c.connMu.Unlock()
-			go func() {
-				err := c.RedialNow(ctx)
-				c.connMu.Lock()
-				defer c.connMu.Unlock()
-				if err == nil && c.conn == broken {
-					err = errors.New("it is the broken connection")
+			switch st {
+			case StateReconnecting:
+				if lost++; lost == 1 {
+					wait()
+				} else if lost == 2 {
+					still = waiting()
 				}
-				redialed <- err
-			}()
-			for waits := false; !waits && ctx.Err() == nil; time.Sleep(time.Millisecond) {
-				c.connMu.Lock()
-				waits = len(c.redialed) > 0
-				c.connMu.Unlock()
+			case StateConnected:
+				if connected++; connected == 2 {
+					c.connMu.Lock()
+					c.outbox.cancel()
+					c.connMu.Unlock()
+					wait()
+				}
 			}
 		},
 	})
@@ -831,11 +834,19 @@ func TestRedialNowSkipsABrokenConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.closeAllConns()
-	if err := <-redialed; err != nil {
-		t.Errorf("RedialNow: %v", err)
+	for range 2 {
+		if err := <-redialed; err != nil {
+			t.Errorf("RedialNow: %v", err)
+		}
 	}
 	if _, err := c.DaemonInfo(ctx); err != nil {
 		t.Errorf("the next call: %v", err)
+	}
+	if err := c.Close(); err != nil { // Nothing changes the numbers any more.
+		t.Error(err)
+	}
+	if still != 2 {
+		t.Errorf("after the broken connection %d still waited, want 2", still)
 	}
 }
 
