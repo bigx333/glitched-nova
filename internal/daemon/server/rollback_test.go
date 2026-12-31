@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 	"time"
 
@@ -142,13 +141,6 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 		var p protocol.ThreadRollbackPreview
 		for p.CheckpointID == "" || p.Running {
 			if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: id}, &p); err != nil {
-				th, _ := e.srv.Store().GetThread(t.Context(), id)
-				cps, _ := e.srv.Store().ListCheckpoints(t.Context(), id)
-				runs, _ := e.srv.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: id})
-				all, _ := e.srv.Store().ListThreads(t.Context(), protocol.ThreadListParams{})
-				t.Logf("DIAG preview %+v\nthread %+v\ncheckpoints %+v\nmessages %+v\nthreads %+v", p, th, cps, runs, all)
-				buf := make([]byte, 1<<20)
-				t.Logf("DIAG %s", buf[:runtime.Stack(buf, true)])
 				t.Fatal(err)
 			}
 			time.Sleep(20 * time.Millisecond)
