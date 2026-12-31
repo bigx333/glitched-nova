@@ -49,6 +49,7 @@ type tokenBox struct {
 	old          atomic.Bool            // novad is too old to prove that it knows its login.
 	answers      sync.Map               // Part of a command to what it prints.
 	agent        *provider.MockAdapter  // of every novad there
+	asked        atomic.Int32           // How often novad was asked how it is.
 	hubBuild     atomic.Int32           // The build that a launch brings.
 	build        atomic.Int32           // That of the novad that runs. One of another is replaced.
 	hangs        atomic.Bool            // novad runs, and doesn't answer.
@@ -74,6 +75,9 @@ func (b *tokenBox) serve(h http.Handler) { b.handler.Store(&h) }
 func newTokenBox(t *testing.T) *tokenBox {
 	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir(), agent: provider.NewMockAdapter()}
 	b.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			b.asked.Add(1)
+		}
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()

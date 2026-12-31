@@ -86,10 +86,17 @@ func TestAWakeKeepsAnOldNovadThatWorks(t *testing.T) {
 				}
 				return err
 			}
+			typed := func() {}
 			if name == "a terminal" {
 				term, err := h.cli.TerminalCreate(t.Context(), protocol.TerminalCreateParams{ThreadID: th.ID, Cols: 80, Rows: 24})
 				if err != nil {
 					t.Fatal(err)
+				}
+				typed = func() {
+					h.box.asked.Store(0)
+					if _, err := h.cli.TerminalWrite(t.Context(), protocol.TerminalWriteParams{TerminalID: term.ID, DataBase64: "eA=="}); err != nil || h.box.asked.Load() != 0 {
+						t.Errorf("a key: %v, novad was asked %d times how it is", err, h.box.asked.Load())
+					}
 				}
 				end = func() error { _, err := h.cli.TerminalClose(t.Context(), term.ID); return err }
 			}
@@ -109,6 +116,7 @@ func TestAWakeKeepsAnOldNovadThatWorks(t *testing.T) {
 				if meta := h.sandboxMeta(); meta.NeedsBootstrap || !meta.SetupFailed {
 					t.Errorf("use %d: %+v", i, meta)
 				}
+				typed()
 				text := []string{"first message", "second message"}[i]
 				threads = append(threads, h.thread(text))
 				waitUntil(t, "a message to reach it", func() bool { return h.arrived(text) })

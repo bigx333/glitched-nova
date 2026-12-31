@@ -390,6 +390,9 @@ func (s *Server) enterHost(ctx context.Context, hostID, method string) error {
 	if err := s.enterSandbox(ctx, hostID, method); err != nil || !hosts.MayWake(ctx, hostID) || s.cfg.SkipSandboxBootstrap {
 		return err
 	}
+	if strings.HasPrefix(method, "terminal.") && method != protocol.MethodTerminalCreate {
+		return nil // A terminal that is open is work itself, and each key comes here.
+	}
 	h, err := s.store.GetHost(ctx, strings.TrimSpace(hostID))
 	if err != nil || !h.Enabled || h.Sandbox == nil || !h.Sandbox.SetupFailed || h.Sandbox.SandboxState != sandbox.StateRunning ||
 		h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusStopped {
