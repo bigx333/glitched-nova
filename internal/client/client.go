@@ -503,6 +503,12 @@ func via(ctx context.Context, method string) []string {
 	return r.Passed
 }
 
+// ConnectionLost reports a broken link to a daemon. ErrNotSent distinguishes
+// a request still waiting to go out from one whose answer may have been lost.
+func ConnectionLost(err error) bool {
+	return errors.Is(err, ErrConnectionLost) || errors.Is(err, ErrClientClosed)
+}
+
 // ErrNotSent says that a request never went out, so it can't have done anything.
 // An error of the sending itself or of the answer leaves that open.
 var ErrNotSent = errors.New("nothing was sent")

@@ -1073,6 +1073,34 @@ func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
 	}
 }
 
+type lostCreateHub struct {
+	diffReviewMockBackend
+	lists []protocol.PRListParams
+}
+
+func (h *lostCreateHub) ListPulls(_ context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
+	h.lists = append(h.lists, p)
+	return protocol.PRListResult{Pulls: []protocol.PullRequest{{ID: "created"}}}, nil
+}
+
+func TestLostCreateOnAnotherMachine(t *testing.T) {
+	h := &lostCreateHub{}
+	h.prErr = protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, "worker disconnected", false)
+	st := state.NewAppState(h)
+	st.SetConnection(state.ConnConnected)
+	st.Threads = []protocol.Thread{{ID: "t", HostID: "worker", WorktreePath: "/repo"}}
+	ch := panes.NewChanges()
+	ch.PRTitle.Set("New")
+	ch.CreatePR(st, st.RunAsync, "t", func() { t.Error("claimed success without a reply") })
+	if got := ch.ActionErr.Peek(); got != "The connection was lost. The pull request may have gone through." {
+		t.Errorf("message %q", got)
+	}
+	want := protocol.PRListParams{ThreadID: "t", RepoPath: "/repo", Refresh: true}
+	if len(h.prCalls) != 1 || len(h.lists) != 1 || h.lists[0] != want || len(st.Pulls) != 1 || st.Pulls[0].ID != "created" {
+		t.Fatalf("creates %+v, lists %+v, pulls %+v", h.prCalls, h.lists, st.Pulls)
+	}
+}
+
 // What is suggested for one branch isn't sent for another.
 func TestPullTextIsOfTheBranchItWasSuggestedFor(t *testing.T) {
 	bk := &diffReviewMockBackend{prDraft: protocol.PullDraft{Branch: "a", Base: "main", Title: "Of a", Local: true, Known: true, Commits: 1}}

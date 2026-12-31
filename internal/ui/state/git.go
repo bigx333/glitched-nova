@@ -5,13 +5,17 @@ import (
 	"log"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/protocol"
 )
 
 // GitProblem tells the user what is known about a failed write. If the
 // answer was lost, read the result on this hub once it can answer again.
 // Only the read waits for the connection, never the write.
 func (s *AppState) GitProblem(err error, action, failed string, read func()) (ToastKind, string, string) {
-	if !errors.Is(err, client.ErrConnectionLost) && !errors.Is(err, client.ErrClientClosed) {
+	// The lost reply can be on either side of the hub. If it was the
+	// machine's reply, the app can still ask the hub to check the result.
+	rpc, remote := errors.AsType[*protocol.RPCError](err)
+	if !client.ConnectionLost(err) && (!remote || rpc.Code != protocol.ErrCodeOutcomeUnknown) {
 		return ToastError, failed, err.Error()
 	}
 	log.Printf("nova: %s: %v", action, err)
