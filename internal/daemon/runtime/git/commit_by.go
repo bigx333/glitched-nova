@@ -1,9 +1,11 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,7 +123,7 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 		}
 	}
 	if rel == "" {
-		return r.commitStaging(ctx, dir, message, o, withoutDataDir("", o.Paths...), nil)
+		return r.commitStaging(ctx, dir, message, o, top, rel, nil)
 	}
 	for _, p := range o.Paths {
 		if in, err := filepath.Rel(top, canonicalPathOfGone(resolveRelative(dir, p))); err == nil {
@@ -134,19 +136,15 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	err := r.withIndex(ctx, dir, func(index map[string]string) error {
 		err := r.refuseStagedDataDir(ctx, top, rel, index)
 		if err == nil {
-			sha, err = r.commitStaging(ctx, dir, message, o, withoutDataDir(rel, o.Paths...), index)
+			sha, err = r.commitStaging(ctx, dir, message, o, top, rel, index)
 		}
 		return err
 	})
 	return sha, err
 }
 
-func (r *Runner) commitStaging(ctx context.Context, dir, message string, o CommitOptions, paths []string, env map[string]string) (string, error) {
-	stage := []string{"add"}
-	if len(o.Paths) == 0 {
-		stage = append(stage, "-A")
-	}
-	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
+func (r *Runner) commitStaging(ctx context.Context, dir, message string, o CommitOptions, top, rel string, env map[string]string) (string, error) {
+	if err := r.stageChanges(ctx, dir, top, rel, o.Paths, env); err != nil {
 		return "", err
 	}
 	if _, err := r.runCommit(ctx, dir, message, o, env); err != nil {
@@ -156,6 +154,40 @@ func (r *Runner) commitStaging(ctx context.Context, dir, message string, o Commi
 		return "", err
 	}
 	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+}
+
+func (r *Runner) stageChanges(ctx context.Context, dir, top, rel string, paths []string, env map[string]string) error {
+	only := withoutDataDir(rel, paths...)
+	if rel == "" {
+		add := []string{"add"}
+		if len(paths) == 0 {
+			add = append(add, "-A")
+		}
+		_, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(add, only...)...)
+		return err
+	}
+
+	// When looking for new files, git add complains about an ignored folder
+	// even if the pathspec excludes it. Let ls-files find them instead.
+	list := []string{"ls-files", "--others", "--exclude-standard", "--full-name", "-z"}
+	files, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(list, only...)...)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		literal := maps.Clone(env)
+		literal["GIT_LITERAL_PATHSPECS"] = "1"
+		if _, _, err := r.RunWithStdin(ctx, top, PriorityInteractive, literal, bytes.NewReader(files), "add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return err
+		}
+	} else if len(paths) == 0 {
+		// After git rm there may be nothing left for add -u to match.
+		if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append([]string{"diff-files", "--quiet"}, only...)...); err == nil {
+			return nil
+		}
+	}
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, env, append([]string{"add", "-u"}, only...)...)
+	return err
 }
 
 // madeCommit is where git says which commit it made: "[main 1a2b3c4] message".

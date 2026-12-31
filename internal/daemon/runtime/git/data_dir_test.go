@@ -122,6 +122,74 @@ func TestDataDirIsNotInStatusOrDiff(t *testing.T) {
 	}
 }
 
+func TestCommitWithIgnoredDataDir(t *testing.T) {
+	for _, how := range []string{"git.commitFiles", "git.commit", "Nova"} {
+		t.Run(how, func(t *testing.T) {
+			d := newDataDirRepo(t)
+			d.write(".gitignore", "/nova/data/\n*.log\n")
+			d.write("other.log", "ignored\n")
+			d.write("a.txt", "two\n")
+			d.write("nova/[new].txt", "new\n")
+			ctx := t.Context()
+			var err error
+			switch how {
+			case "git.commitFiles":
+				err = commitFiles(t, d.run, d.top, []string{".gitignore", "a.txt", "nova/[new].txt"}, nil)
+			case "git.commit":
+				_, err = d.run.CommitWith(Asked(ctx), d.top, "all", CommitOptions{})
+			case "Nova":
+				_, err = d.run.Commit(ctx, filepath.Join(d.top, "nova"), "all", nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := committed(t, d.top); got != "A .gitignore,M a.txt,A nova/[new].txt" {
+				t.Errorf("committed %q", got)
+			}
+			if got := d.git("ls-files", "nova/data", "other.log"); got != "" {
+				t.Errorf("ignored files in the index: %q", got)
+			}
+		})
+	}
+}
+
+func TestCommitLeavesTrackedDataDirAlone(t *testing.T) {
+	for _, ignored := range []bool{false, true} {
+		d := newDataDirRepo(t)
+		d.git("add", "nova/data/nova.db")
+		if ignored {
+			d.write(".gitignore", "/nova/data/\n")
+			d.git("add", ".gitignore")
+		}
+		d.commit()
+		d.write("nova/data/nova.db", "changed\n")
+		removeIn(t, d.top, "nova/readme.txt")
+		if _, err := d.run.Commit(t.Context(), d.top, "folder", []string{"nova"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := committed(t, d.top); got != "D nova/readme.txt" {
+			t.Errorf("committed %q", got)
+		}
+		if got := d.git("show", ":nova/data/nova.db"); got != "live" {
+			t.Errorf("database in the index = %q", got)
+		}
+		if st, err := d.run.Status(t.Context(), d.top); err != nil || !st.Clean {
+			t.Errorf("status = %+v, %v", st, err)
+		}
+	}
+}
+
+func TestCommitAfterRemovingAllTrackedFiles(t *testing.T) {
+	d := newDataDirRepo(t)
+	d.git("rm", "-q", "a.txt", "nova/readme.txt")
+	if _, err := d.run.Commit(t.Context(), d.top, "remove both", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.git("ls-tree", "-r", "--name-only", "HEAD"); got != "" {
+		t.Errorf("committed files = %q", got)
+	}
+}
+
 func TestDataDirIsNotCommitted(t *testing.T) {
 	ctx := context.Background()
 	d := newDataDirRepo(t)
