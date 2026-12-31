@@ -159,7 +159,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 	if refused := s.refuseDisputed(ctx, req, false); refused != nil {
 		return nil, refused
 	}
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	return s.withThreadFacts(ctx, res), nil
 }
 
 func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
@@ -569,7 +572,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodLaunchList,
 		protocol.MethodLaunchRetry,
 		protocol.MethodLaunchDismiss:
-		return s.handleLaunchRPC(req)
+		return s.handleLaunchRPC(ctx, req)
 
 	// --- 29. visual.* ---
 	case protocol.MethodArtifactList, protocol.MethodArtifactGet, protocol.MethodArtifactScan,
@@ -942,7 +945,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.setIdleCompaction(prefs)
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)

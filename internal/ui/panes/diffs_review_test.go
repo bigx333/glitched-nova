@@ -702,7 +702,7 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 		t.Fatalf("expected 'Pushed' success toast, got %+v", st.Toasts)
 	}
 
-	// 2. Push failure surfaces inline error and ToastError
+	// 2. Push failure shows once: in the pane, not in a toast too
 	bk.mu.Lock()
 	bk.pushGate = nil
 	bk.pushStart = nil
@@ -715,15 +715,10 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 	waitUntil(t, tt, "push error surfaced", func() bool {
 		return tt.HasText("rejected: non-fast-forward")
 	})
-	foundErrToast := false
 	for _, toast := range st.Toasts {
-		if toast.Kind == state.ToastError && toast.Title == "Push failed" && strings.Contains(toast.Body, "non-fast-forward") {
-			foundErrToast = true
-			break
+		if toast.Kind == state.ToastError {
+			t.Errorf("the pane says it, and a toast too: %+v", toast)
 		}
-	}
-	if !foundErrToast {
-		t.Fatalf("expected 'Push failed' error toast, got %+v", st.Toasts)
 	}
 }
 
@@ -860,15 +855,10 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	if !tt.HasText("Create PR") {
 		t.Fatalf("expected PR strip to remain open on error so user can retry; texts=%q", tt.Texts())
 	}
-	foundPRErrToast := false
 	for _, toast := range st.Toasts {
-		if toast.Kind == state.ToastError && toast.Title == "Create PR failed" && strings.Contains(toast.Body, "authentication required") {
-			foundPRErrToast = true
-			break
+		if toast.Kind == state.ToastError {
+			t.Errorf("the pane says it, and a toast too: %+v", toast)
 		}
-	}
-	if !foundPRErrToast {
-		t.Fatalf("expected 'Create PR failed' error toast, got %+v", st.Toasts)
 	}
 }
 

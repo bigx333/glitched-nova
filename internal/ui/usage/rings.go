@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -237,11 +238,15 @@ func RingColors(p theme.Palette, st RingState, tint RingTint) (arc, track s.Colo
 
 // PaintProviderRingIcon paints rl's rings around the provider's mark in r:
 // each ring a full track and an arc of the quota left, clockwise from 12
-// o'clock. active brightens the mark, as on hover or while open.
+// o'clock. active brightens the mark, as on hover or while open. An account
+// whose usage isn't known has one empty ring.
 func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings []RingSpec, p theme.Palette, active bool) {
 	size := min(r.W, r.H)
 	if size <= 0 {
 		return
+	}
+	if len(rings) == 0 {
+		rings = []RingSpec{{State: RingUnknown}}
 	}
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	layout := ComputeRingLayout(size, len(rings))
@@ -275,11 +280,33 @@ func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings [
 	pt.Icon(theme.LabSVG(providerID), ui.Rect{X: cx - half, Y: cy - half, W: layout.IconSize, H: layout.IconSize}, iconCol)
 }
 
-// AccountName names a provider account and the machine it is on: "Codex", or
+// PaintBadge paints text, a number, in a small pill at the lower right of an
+// account's icon in r.
+func PaintBadge(pt *ui.Painter, r ui.Rect, text string, p theme.Palette) {
+	l := ui.ShapeText(text, s.Of(theme.SmallStrong.StyleAttr(), s.FontSize(9)), 0)
+	h := float32(12)
+	w := max(h, l.Width+6)
+	box := ui.Rect{X: r.X + r.W - w, Y: r.Y + r.H - h, W: w, H: h}
+	pt.Fill(box, p.Text, h/2)
+	pt.Text(l, box.X+(w-l.Width)/2, box.Y+(h-l.Height)/2, p.Panel)
+}
+
+// AccountName names a provider account: "Claude Code · dev@example.com" in an
+// account pool. The login of a CLI goes by the machine it is on: "Codex", or
 // "Codex · VPS" when that is not the machine the app runs on. The hub's own
 // account is on another machine when the app is connected to a remote hub.
 func AccountName(st *state.AppState, rl protocol.ProviderRateLimits) string {
+	if rl.PoolAccountID != "" {
+		return ProviderName(rl.ProviderID) + " · " + poolAccountName(rl)
+	}
 	return ProviderName(rl.ProviderID) + onMachine(st, rl.HostID)
+}
+
+func poolAccountName(rl protocol.ProviderRateLimits) string {
+	if rl.AccountName != "" {
+		return rl.AccountName
+	}
+	return fmt.Sprintf("account %d", rl.AccountNumber)
 }
 
 func onMachine(st *state.AppState, hostID string) string {
@@ -304,8 +331,12 @@ func ProviderAccessibleLabel(st *state.AppState, rl protocol.ProviderRateLimits)
 // left · 7d 46% left".
 func ProviderTooltip(st *state.AppState, rl protocol.ProviderRateLimits, now time.Time) string {
 	parts := []string{AccountName(st, rl)}
-	for _, ring := range ProviderRings(rl, now) {
+	rings := ProviderRings(rl, now)
+	for _, ring := range rings {
 		parts = append(parts, ring.summary())
+	}
+	if len(rings) == 0 {
+		parts = append(parts, "usage not known")
 	}
 	return strings.Join(parts, " · ")
 }

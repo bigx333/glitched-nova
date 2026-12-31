@@ -93,6 +93,7 @@ type Shell struct {
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
 	mentions                thread.MentionSearch
+	chips                   thread.MentionChips
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
@@ -899,7 +900,6 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
 	}, func(spare func() float32) {
-		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -1000,8 +1000,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 	}, func(func() float32) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
-			renderCaptainAccessButton(st, s)
-			renderMobileCLIUpdateIcon(st, s)
+				renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
 			ui.Show(func() bool { return !onPage() }, func() {
 				renderHubStatusPill(st, s)
@@ -1450,14 +1449,8 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 			return fmt.Sprintf("%d", attnCount)
 		}
 	case TabAgents:
-		activeAgents := 0
-		for _, th := range st.Threads {
-			if !th.Archived && th.AtWork() {
-				activeAgents++
-			}
-		}
-		if activeAgents > 0 {
-			return fmt.Sprintf("%d", activeAgents)
+		if n := st.AgentsAtWork(); n > 0 {
+			return fmt.Sprintf("%d", n)
 		}
 	case TabIssues:
 		if n := st.OpenIssuesCount(); n > 99 {
@@ -1470,27 +1463,10 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 }
 
 func tabItems(st *state.AppState) []tabItem {
-	attnCount := len(st.AttentionThreads())
-	inboxBadge := ""
-	if attnCount > 0 {
-		inboxBadge = fmt.Sprintf("%d", attnCount)
-	}
-
-	activeAgents := 0
-	for _, th := range st.Threads {
-		if !th.Archived && th.AtWork() {
-			activeAgents++
-		}
-	}
-	agentsBadge := ""
-	if activeAgents > 0 {
-		agentsBadge = fmt.Sprintf("%d", activeAgents)
-	}
-
 	return []tabItem{
 		{
 			label: "Inbox",
-			badge: inboxBadge,
+			badge: tabBadgeCount(st, TabInbox),
 			tone:  theme.ToneWarning,
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Inbox tray outline
@@ -1513,7 +1489,7 @@ func tabItems(st *state.AppState) []tabItem {
 		},
 		{
 			label: "Agents",
-			badge: agentsBadge,
+			badge: tabBadgeCount(st, TabAgents),
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Four-point spark / agent emblem
 				path.MoveTo(r.X+12, r.Y+3).

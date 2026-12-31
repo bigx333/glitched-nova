@@ -72,7 +72,7 @@ func TestCrewOfOneCaptain(t *testing.T) {
 			}
 			a.tap("Crew of Release Captain")
 			a.wantRows("working", "busy helper deep")
-			a.tap("Done crew, 2")
+			a.tap("Done crew, 1")
 			a.wantRows("done", "done gone helper deep")
 			if name := rowNamed(t, a.tt, "gone"); !a.tt.HasExactText("Archived") || !strings.HasSuffix(name, ", Archived") {
 				t.Errorf("the archived one doesn't say so: %q; texts=%q", name, a.tt.Texts())
@@ -179,7 +179,9 @@ func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
 		time.Sleep(4 * time.Millisecond)
 		a.settle()
 	}
-	a.wantRows("back", "helper deep")
+	a.wantRows("back", "unlisted helper deep") // Nobody works, so it opens on the idle one.
+	a.tap("Working crew, 0")
+	a.wantRows("working", "helper deep")
 	a.tap("Idle crew, 1")
 	a.wantRows("idle", "unlisted helper deep")
 	for _, method := range []string{protocol.MethodThreadChildren, protocol.MethodThreadList, protocol.MethodCaptainCrewList} {
@@ -187,7 +189,7 @@ func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
 			t.Errorf("%d calls of %s once back", n, method)
 		}
 	}
-	a.tap("Done crew, 1")
+	a.tap("Done crew, 0")
 	a.wantRows("archived", "gone helper deep")
 
 	// Its last crew leaves, and another subagent starts.
@@ -224,7 +226,7 @@ func TestArchivedCrewBroughtBack(t *testing.T) {
 	back, _ := a.st.KnownThread("gone")
 	now := *back
 	now.Archived = false
-	a.tap("Done crew, 2")
+	a.tap("Done crew, 1")
 	a.st.NoteArchived(now)
 	a.settle()
 	a.wantRows("brought back", "done helper deep")
@@ -238,7 +240,7 @@ func TestArchivedCrewBroughtBack(t *testing.T) {
 func TestArchivedCrewBroughtBackUnlisted(t *testing.T) {
 	a, be := openCrewPhone(t, 390)
 	a.tap("Crew of Release Captain")
-	a.tap("Done crew, 2")
+	a.tap("Done crew, 1")
 	be.mu.Lock()
 	for i := range be.archivedCrew {
 		be.archivedCrew[i].Archived = false

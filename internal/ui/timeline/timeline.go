@@ -325,6 +325,9 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				MessageIdx: i,
 			})
 		default:
+			if !showsAgentMessage(st, threadID, m) {
+				continue
+			}
 			entries = append(entries, Entry{
 				Key:        "agent-" + m.ID,
 				Kind:       KindAgentMessage,
@@ -411,6 +414,31 @@ func compareTime(a, b time.Time) int {
 	return a.Compare(b)
 }
 
+// HasAnswer reports whether a message of the agent has something to read or
+// open, and so gets the line that says which model wrote it and when. The hub
+// saves the message, with its model, before the agent has written any of it.
+// Reasoning alone, or tool calls, which have rows of their own, don't count.
+func HasAnswer(st *state.AppState, threadID string, m protocol.Message) bool {
+	return strings.TrimSpace(m.Text) != "" ||
+		slices.ContainsFunc(m.Parts, NamesFile) ||
+		len(st.ReplyActionsForMessage(threadID, m.ID)) > 0
+}
+
+// NamesFile reports whether a part of a message is a file, which shows as one
+// to open.
+func NamesFile(pt protocol.ContentPart) bool {
+	switch pt.Type {
+	case "drive_ref", "diff_ref", "mention":
+		return true
+	}
+	return pt.Path != ""
+}
+
+// showsAgentMessage reports whether a message of the agent has a row.
+func showsAgentMessage(st *state.AppState, threadID string, m protocol.Message) bool {
+	return m.Status == "aborted" || strings.TrimSpace(m.Reasoning) != "" || HasAnswer(st, threadID, m)
+}
+
 // MessageKind returns the kind of row that shows m.
 func MessageKind(m protocol.Message) Kind {
 	switch {
@@ -471,8 +499,8 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed int
-	Ms                     int64
+	Total, Running, Failed, Denied int
+	Ms                             int64
 }
 
 // Stats sums up items.
@@ -484,7 +512,11 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			s.Failed++
+			if Denied(it) {
+				s.Denied++
+			} else {
+				s.Failed++
+			}
 		}
 	}
 	return s
@@ -499,6 +531,9 @@ func (s ClusterStats) Label() string {
 	// Failures come first: a narrow line may be cut at its end.
 	if s.Failed > 0 {
 		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
+	if s.Denied > 0 {
+		label += fmt.Sprintf(" · %d denied", s.Denied)
 	}
 	if s.Running > 0 {
 		label += fmt.Sprintf(" · %d running", s.Running)
@@ -520,8 +555,17 @@ func ToolTitle(it protocol.TurnItem) string {
 	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
 }
 
+// Denied reports whether the user didn't let a tool call run. Nothing went wrong
+// then.
+func Denied(it protocol.TurnItem) bool {
+	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+}
+
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
+	if Denied(it) {
+		return ""
+	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {
 		return fmt.Sprintf("exit %d", *it.ExitCode)
 	}

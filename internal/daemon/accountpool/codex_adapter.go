@@ -91,7 +91,7 @@ func (a *codexAdapter) refreshSecret(ctx context.Context, secret AccountSecret, 
 	}, true, nil
 }
 
-func (a *codexAdapter) fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error) {
+func (a *codexAdapter) fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret, _ bool) (usageUpdate, error) {
 	var out usageUpdate
 	if account.CodexAccountID == "" {
 		return out, nil
@@ -100,7 +100,8 @@ func (a *codexAdapter) fetchUsage(ctx context.Context, account protocol.PoolAcco
 		"Authorization": {"Bearer " + secret.AccessToken}, "Chatgpt-Account-Id": {account.CodexAccountID},
 		"Originator": {"nova"}, "Accept": {"application/json"},
 	}
-	raw, _, err := getJSON(ctx, a.client, a.usageURL, h, codexUsageTimeout)
+	raw, status, err := getJSON(ctx, a.client, a.usageURL, h, codexUsageTimeout)
+	out.status = status
 	if err != nil || raw == nil {
 		return out, err
 	}

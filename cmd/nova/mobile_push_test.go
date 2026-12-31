@@ -65,8 +65,8 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 		st: p.st, sh: mobile.NewShell(),
 		allowed: p.allowed.Load,
 		ask:     func() bool { t.Error("the user is asked again"); return false },
-		show: func(id, title, subtitle, body string) error {
-			p.notes <- phoneNote{id, title, subtitle, body}
+		show: func(id, title, body string) error {
+			p.notes <- phoneNote{id, title, body}
 			return nil
 		},
 		remove:      func(id string) { p.notes <- phoneNote{id: id} },
@@ -213,7 +213,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 		t.Error("without a key the app doesn't stay for the agent")
 	}
 	oldest := ask()
-	if n := p.note(t, "without a key"); n.id != link || n.title != "Nova needs your input" || !strings.Contains(n.body, "Ship it?") {
+	if n := p.note(t, "without a key"); n.id != link || n.title != "Deploy" || !strings.Contains(n.body, "Ship it?") {
 		t.Fatalf("without a key: %+v", n)
 	}
 	if n := p.registered.Load(); n != 0 || len(phonesOf(t, hub)) != 0 {
@@ -249,7 +249,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	m := p.google(t, google, "in front")
 	p.quiet(t, "before the hub's comes")
 	p.n.arrived(m)
-	if n := p.note(t, "in front"); n != (phoneNote{id: question, title: "Nova needs your input", body: "Deploy"}) {
+	if n := p.note(t, "in front"); n != (phoneNote{id: question, title: "Deploy", body: "Needs your answer"}) {
 		t.Errorf("in front: %+v", n)
 	}
 	p.ui.run(func() {
@@ -270,7 +270,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	late := pushedMessage{Link: notice.PushLink(other.ID, id, true), Title: "Nova needs your input"}
+	late := pushedMessage{Link: notice.PushLink(other.ID, id, true), Title: "Needs your answer"}
 	p.n.arrived(late)
 	if n := p.note(t, "a late one"); n.id != late.Link || n.title != late.Title {
 		t.Errorf("a late one: %+v", n)
@@ -382,11 +382,11 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 		p.n.sh.ActiveThreadID = "t"
 		ui.NewTester(func() { p.st.ShowCards(func() string { return "t2/1" }) }, 100, 100)
 	})
-	p.n.arrived(pushedMessage{Link: notice.PushLink("t2", hostOf(b), true), Title: "Nova needs your input"})
-	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(b), false), Title: "Turn completed"})
-	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(a), false), Title: "Run failed"})
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t2", hostOf(b), true), Title: "Needs your answer"})
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(b), false), Title: "Finished"})
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(a), false), Title: "Failed"})
 	p.n.arrived(pushedMessage{Title: "Notifications from your hub work"})
-	if n := p.note(t, "the other hub"); n.title != "Run failed" {
+	if n := p.note(t, "the other hub"); n.title != "Failed" {
 		t.Errorf("the other hub: %+v", n)
 	}
 	if n := p.note(t, "the test"); n.id != phonePushTestLink {

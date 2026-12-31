@@ -633,13 +633,12 @@ func Chip(spec theme.ChipSpec) ui.Element {
 	if spec.Kind != theme.ChipDot {
 		attrs = append(attrs, mygostyle.Padding(0, 9), mygostyle.Background(func() mygostyle.Color { _, fill, _ := colors(theme.Current()); return fill }))
 	}
-	ink0, _, _ := colors(ui.Untrack(theme.Current))
 	row := ui.Row().Style(attrs...)
 	return row.Children(func() {
 		if spec.Kind == theme.ChipDot {
 			ui.Box().Style(mygostyle.Width(6), mygostyle.Height(6), mygostyle.Radius(3), mygostyle.Background(func() mygostyle.Color { _, _, solid := colors(theme.Current()); return solid }), mygostyle.NoShrink(true))
 		} else if spec.Icon != "" {
-			theme.Icon(spec.Icon, 13, ink0)
+			theme.Icon(spec.Icon, 13, theme.Role(func(p theme.Palette) mygostyle.Color { ink, _, _ := colors(p); return ink })).Style(mygostyle.NoShrink(true))
 		}
 		theme.Tabular(Label(MetaStrong, spec.Label, mygostyle.Color{})).Style(
 			mygostyle.TextColor(func() mygostyle.Color { ink, _, _ := colors(theme.Current()); return ink }),

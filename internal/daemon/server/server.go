@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -135,6 +136,11 @@ type Config struct {
 	CLIUpdateCheckInterval     time.Duration
 	CLIRunUpdate               func(ctx context.Context, command, env []string) (string, error)
 	CLIHomeDir                 string
+
+	// InstallAgy and FindAgy replace the installer and the lookup of
+	// Antigravity's CLI on a managed sandbox, for tests.
+	InstallAgy func(ctx context.Context) error
+	FindAgy    func() error
 
 	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
@@ -286,6 +292,10 @@ type Server struct {
 	scheduler *orchestrator.Scheduler
 	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
+	// The pool's usage as the apps were last told, see poolUsageChanged.
+	poolUsagePending atomic.Bool
+	poolUsageMu      sync.Mutex
+	poolUsageSeen    string
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
@@ -379,6 +389,8 @@ type Server struct {
 	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
+	fromHub           hubSettings
+	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender
 	waiting           waitingDelivery
@@ -764,6 +776,7 @@ func New(cfg Config) (*Server, error) {
 		if s.pool == nil {
 			return
 		}
+		s.poolUsageChanged()
 		poolAvailMu.Lock()
 		cur := protocol.PoolAvailability{
 			Claude: s.pool.CanServe(bg, protocol.PoolProviderClaude),
@@ -780,6 +793,7 @@ func New(cfg Config) (*Server, error) {
 	if testing.Testing() {
 		poolOpts.DisableUsagePolling = true
 	}
+	poolOpts.OnUsage = s.poolUsageChanged
 	s.pool, err = accountpool.NewService(poolOpts)
 	if err != nil {
 		if ownsStore {
@@ -1081,7 +1095,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.setIdleCompaction(prefs)
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
@@ -1140,6 +1154,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
+		s.serveWG.Go(func() { s.installMissingAgy(bgCtx) })
 	}
 
 	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)
@@ -2359,6 +2374,15 @@ type rpcScopeContextKey struct{}
 
 func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
 	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
+}
+
+// startedBy tells whose a message is: automatic if an agent calls, else what the
+// hub says that passes it on, if one does, else the user's.
+func startedBy(ctx context.Context, said protocol.RunStarter) protocol.RunStarter {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		return protocol.RunByItself
+	}
+	return cmp.Or(said, protocol.RunByUser)
 }
 
 func rpcScopeFromContext(ctx context.Context) protocol.Scope {

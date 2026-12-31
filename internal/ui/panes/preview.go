@@ -922,10 +922,9 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 				return
 			}
 			ps.ports.Set(ports) // also when the last server has stopped
-			if len(ports) > 0 {
-				if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
-					ps.selectPort(st, ports[0].Port, ports[0].URL)
-				}
+			// The thread's own servers come first. Those of others are only listed.
+			if len(ports) > 0 && ports[0].Workspace && ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
+				ps.selectPort(st, ports[0].Port, ports[0].URL)
 			}
 		})
 	}()

@@ -234,6 +234,7 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
+	chats []*shownChat   // See ShowChat.
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -311,10 +312,6 @@ type AppState struct {
 	issueEdits   map[issueOnHub]*issueEdits
 	issueSending InFlight // of relations, by hub and issue
 
-	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
-	// why the last one failed (see ChangeThreadTodo).
-	todoEdits  map[string]*todoEdits
-	todoErrors map[string]string
 
 	// asyncDispatch, set by tests, runs RenameThread's backend call on a
 	// goroutine and hands the result back through it.
@@ -506,6 +503,7 @@ type AppState struct {
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
 	rateLimitClock     func() time.Time
 	rateLimitsLoading  bool
+	rateLimitsAgain    bool // something changed while it was loading
 	threadUsage        map[string]protocol.UsageThreadResult
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
@@ -681,6 +679,12 @@ func (s *AppState) nextID(prefix string) string {
 // catalogs attached to each provider.
 func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	s.Providers = providers
+	// What was asked of one machine before is older.
+	for hostID := range s.HostProviders {
+		if fresh := providersOf(providers, hostID); len(fresh) > 0 {
+			s.HostProviders[hostID] = fresh
+		}
+	}
 	s.ProvidersLoaded = true
 	s.ProvidersLoading = false
 	models := make([]protocol.ModelInfo, 0, len(providers)*4)
@@ -992,6 +996,36 @@ func (s *AppState) IsSandboxHost(hostID string) bool {
 	return false
 }
 
+// AntigravitySignIn says what is missing before Antigravity can run on hostID,
+// and what to do. Its sign-in belongs to one machine: the hub's isn't shared.
+func (s *AppState) AntigravitySignIn(hostID string) (title, body string, missing bool) {
+	if s == nil {
+		return "", "", false
+	}
+	if id, ok := ParseCloudProviderHostID(hostID); ok {
+		if SandboxProviderIsLocal(id) {
+			return "", "", false // Docker's sandboxes share a sign-in, which only they know.
+		}
+		return "A new sandbox isn't signed in to Antigravity",
+			"The hub's sign-in isn't shared with sandboxes. Once the sandbox runs, run agy acp --login in its terminal.", true
+	}
+	for _, pr := range s.ProvidersForHost(hostID) {
+		if !strings.EqualFold(strings.TrimSpace(pr.ID), "antigravity") || !pr.Available || pr.Authenticated {
+			continue
+		}
+		if s.IsSandboxHost(hostID) {
+			return "Antigravity isn't signed in on this sandbox",
+				"The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.", true
+		}
+		where := "the hub"
+		if h, ok := s.HostByID(hostID); ok && s.IsRemoteHost(hostID) && h.Name != "" {
+			where = h.Name
+		}
+		return "Antigravity isn't signed in on " + where, "Run agy acp --login in a terminal there.", true
+	}
+	return "", "", false
+}
+
 // HasLocalAntigravityProvider reports whether the Antigravity (Gemini)
 // provider is present locally with models or availability.
 func (s *AppState) HasLocalAntigravityProvider() bool {
@@ -1164,8 +1198,12 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 			return slices.Clone(cached)
 		}
 	}
-	out := make([]protocol.ProviderInfo, 0, len(s.Providers))
-	for _, pr := range s.Providers {
+	return providersOf(s.Providers, hostID)
+}
+
+func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.ProviderInfo {
+	out := make([]protocol.ProviderInfo, 0, len(providers))
+	for _, pr := range providers {
 		if pr.HostID == hostID {
 			out = append(out, pr)
 		}
@@ -3845,6 +3883,14 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 	}
 }
 
+// deltaTime is when d happened.
+func deltaTime(d *protocol.DeltaEvent) time.Time {
+	if d.Timestamp.IsZero() {
+		return time.Now()
+	}
+	return d.Timestamp
+}
+
 func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
@@ -3861,6 +3907,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
+			started := deltaTime(d)
+			th.LastRunStatus, th.LastRunStartedAt = protocol.RunStatusRunning, &started
+			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -3918,6 +3967,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.ActiveRunID = ""
 			th.Status = nextStatus
+			if d.RunEnd != nil {
+				ended := deltaTime(d)
+				th.LastRunStatus, th.LastTurnEndedAt = d.RunEnd.Status, &ended
+			}
 			if nextStatus == protocol.ThreadStatusError {
 				if runErr != "" {
 					th.LastError = runErr
@@ -3927,7 +3980,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, *d.RunEnd) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 
@@ -4199,6 +4252,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				rl.HostID = h
 			}
 			s.UpsertRateLimits(*rl)
+			if s.rateLimitsLoading {
+				s.rateLimitsAgain = true // The answer may be from before or after this.
+			}
+		} else {
+			s.ReloadRateLimits(time.Now()) // Accounts of an account pool changed.
 		}
 
 	case protocol.DeltaPromptSuggestion:

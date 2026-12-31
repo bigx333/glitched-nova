@@ -1,8 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"log"
+	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +29,8 @@ func stampRateLimitsHostID(in []protocol.ProviderRateLimits, hostID string) []pr
 	return out
 }
 
+// handleProviderRateLimits answers with the names of pooled accounts, mostly email
+// addresses: only clients with full access may call it.
 func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Request) (any, error) {
 	var p protocol.ProviderRateLimitsParams
 	if len(req.Params) > 0 {
@@ -41,6 +48,7 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			return nil, err
 		}
 		remote.Providers = stampRateLimitsHostID(remote.Providers, hostID)
+		remote.Hosts = []string{hostID}
 		return remote, nil
 	}
 	providerID := strings.TrimSpace(p.ProviderID)
@@ -53,7 +61,9 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 
 	var (
 		localLimits  []protocol.ProviderRateLimits
+		pooledLimits []protocol.ProviderRateLimits
 		remoteSlices = make([][]protocol.ProviderRateLimits, len(remotes))
+		answered     = make([]bool, len(remotes))
 		wg           sync.WaitGroup
 	)
 	if s.registry != nil {
@@ -66,6 +76,19 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			localLimits = stampRateLimitsHostID(s.registry.RateLimitSnapshot(providerID), hosts.LocalHostIDAlias)
 		}()
 	}
+	if s.pool != nil {
+		wg.Go(func() {
+			if p.Refresh {
+				s.pool.RefreshLimits(fanCtx, providerID)
+			}
+			// What the hub knows already counts, however long the refresh took.
+			list, err := s.pool.UsageLimits(ctx, providerID)
+			if err != nil {
+				log.Printf("usage of the account pool: %v", err)
+			}
+			pooledLimits = stampRateLimitsHostID(list, hosts.LocalHostIDAlias)
+		})
+	}
 	for i, h := range remotes {
 		wg.Add(1)
 		go func(idx int, hostID string) {
@@ -73,18 +96,74 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			var remote protocol.ProviderRateLimitsResult
 			rp := protocol.ProviderRateLimitsParams{HostID: hosts.LocalHostIDAlias, ProviderID: providerID, Refresh: p.Refresh}
 			if err := s.proxyTypedRPC(fanCtx, hostID, protocol.MethodProviderRateLimits, rp, &remote); err == nil {
-				remoteSlices[idx] = stampRateLimitsHostID(remote.Providers, hostID)
+				remoteSlices[idx], answered[idx] = stampRateLimitsHostID(remote.Providers, hostID), true
 			}
 		}(i, h.ID)
 	}
 	wg.Wait()
 
-	all := make([]protocol.ProviderRateLimits, 0, len(localLimits))
-	all = append(all, localLimits...)
-	for _, rs := range remoteSlices {
-		all = append(all, rs...)
+	if s.pool != nil {
+		// What a session reported while the pool served it is about an account
+		// that may be off or gone by now, unless it is another pool's.
+		localLimits = slices.DeleteFunc(localLimits, func(rl protocol.ProviderRateLimits) bool {
+			return rl.Pooled && !s.pool.UsesParent(ctx, rl.ProviderID) &&
+				!slices.ContainsFunc(pooledLimits, func(p protocol.ProviderRateLimits) bool { return p.AccountKey != "" && p.AccountKey == rl.AccountKey })
+		})
 	}
-	return protocol.ProviderRateLimitsResult{Providers: all}, nil
+	// An app that keeps one entry per host and provider keeps the last.
+	all := make([]protocol.ProviderRateLimits, 0, len(localLimits)+len(pooledLimits))
+	all = append(all, localLimits...)
+	all = append(all, pooledLimits...)
+	complete := []string{hosts.LocalHostIDAlias}
+	for i, rs := range remoteSlices {
+		all = append(all, rs...)
+		if answered[i] {
+			complete = append(complete, remotes[i].ID)
+		}
+	}
+	return protocol.ProviderRateLimitsResult{Providers: all, Hosts: complete}, nil
+}
+
+// poolUsageDelay gathers changes of the pool's usage, which can come with
+// every request, into one look at it.
+const poolUsageDelay = 2 * time.Second
+
+// poolUsageChanged tells the apps to load the usage again if that of the pool's
+// accounts is another one than they were told of. The event itself has no
+// usage: it goes to every client, whatever that may see.
+func (s *Server) poolUsageChanged() {
+	if s.shutting.Load() || !s.poolUsagePending.CompareAndSwap(false, true) {
+		return
+	}
+	time.AfterFunc(poolUsageDelay, func() { s.goCleanup(s.tellPoolUsage) })
+}
+
+func (s *Server) tellPoolUsage() {
+	// One at a time, so that an older look doesn't replace a newer one. A change
+	// from here on gets a look of its own.
+	s.poolUsageMu.Lock()
+	defer s.poolUsageMu.Unlock()
+	s.poolUsagePending.Store(false)
+	list, err := s.pool.UsageLimits(context.Background(), "")
+	if err != nil {
+		return
+	}
+	for i := range list { // Only what somebody sees change counts.
+		list[i].UpdatedAt = nil
+		for j, w := range list[i].Windows {
+			if w.UsedPercent != nil {
+				used := math.Round(*w.UsedPercent)
+				list[i].Windows[j].UsedPercent = &used
+			}
+		}
+	}
+	slices.SortFunc(list, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(a.PoolAccountID, b.PoolAccountID) })
+	raw, _ := json.Marshal(list)
+	same := string(raw) == s.poolUsageSeen
+	s.poolUsageSeen = string(raw)
+	if hub := s.engine.Hub(); !same && hub != nil {
+		hub.PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, Timestamp: time.Now().UTC()})
+	}
 }
 
 // wireRateLimits restores persisted usage and pushes every change to
@@ -105,8 +184,10 @@ func (s *Server) wireRateLimits(dataDir string) {
 		}
 		rl.HostID = hosts.LocalHostIDAlias
 		if rl.PlanLabel == "" {
-			if snap := s.registry.RateLimitSnapshot(rl.ProviderID); len(snap) == 1 {
-				rl.PlanLabel = snap[0].PlanLabel
+			for _, known := range s.registry.RateLimitSnapshot(rl.ProviderID) {
+				if known.Pooled == rl.Pooled {
+					rl.PlanLabel = known.PlanLabel
+				}
 			}
 		}
 		hub.PublishDelta(protocol.DeltaEvent{
@@ -299,5 +380,5 @@ func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string
 	if s.shutting.Load() || ctx.Err() != nil {
 		return
 	}
-	_, _ = s.engine.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: threadID, Text: limitResumePrompt})
+	_, _ = s.engine.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: threadID, Text: limitResumePrompt, StartedBy: runs[len(runs)-1].StartedBy})
 }

@@ -27,6 +27,7 @@ type diffsPaneState struct {
 
 	layout      *ui.Signal[editor.DiffLayout]
 	layoutSeg   *ui.Signal[int] // the Split/Unified segment, mirrored from layout
+	layoutPicked bool // the user chose it, here or in Settings
 	wrap        *ui.Signal[bool]
 	collapsed   *ui.Signal[bool]
 	showSidebar *ui.Signal[bool]
@@ -91,7 +92,24 @@ const (
 	// narrowDiffPane is the width below which the list of files leaves a
 	// comment no room to be written.
 	narrowDiffPane = 720
+	// splitDiffWidth is the width that the two sides of a split diff need to show
+	// most lines whole.
+	splitDiffWidth = 1000
 )
+
+// fitLayout shows one column where two would cut most lines, until the user
+// picks a layout. w is the width of the pane, side that of its list of files.
+func (ds *diffsPaneState) fitLayout(w, side float32) {
+	if w <= 0 || ds.layoutPicked {
+		return
+	}
+	layout, seg := editor.DiffSplit, 0
+	if w-side < splitDiffWidth {
+		layout, seg = editor.DiffUnified, 1
+	}
+	ds.layout.Set(layout)
+	ds.layoutSeg.Set(seg)
+}
 
 func (ds *diffsPaneState) narrow() bool {
 	w := ds.bodyWidth.Get()
@@ -282,6 +300,7 @@ func (m *Manager) DiffLayout(threadID, tabID string) editor.DiffLayout {
 // SetDiffLayout switches a PaneDiffs tab between editor.DiffSplit and editor.DiffUnified.
 func (m *Manager) SetDiffLayout(threadID, tabID string, layout editor.DiffLayout) {
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
+	ds.layoutPicked = true
 	ds.layout.Set(layout)
 	if layout == editor.DiffUnified {
 		ds.layoutSeg.Set(1)
@@ -337,9 +356,11 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 	ds := m.diffsStateFor(key)
 
 	if !ds.Loaded.Peek() && !ds.Loading.Peek() && st.Preferences.DiffLayout == "unified" {
+		ds.layoutPicked = true
 		ds.layout.Set(editor.DiffUnified)
 		ds.layoutSeg.Set(1)
 	}
+	ui.OnCleanup(ds.ShowsErrors())
 	ui.Watch(func() *state.DiffRequest { return st.PendingDiff(threadID, tab.ID) }, func(req, _ *state.DiffRequest) {
 		if req == nil {
 			return
@@ -390,6 +411,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			layout = editor.DiffUnified
 		}
 		if ds.layout.Peek() != layout {
+			ds.layoutPicked = true
 			ds.layout.Set(layout)
 		}
 	})
@@ -399,6 +421,13 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 
 	size := root.Size()
 	ui.Watch(func() float32 { return size.Get().Width }, func(w, _ float32) { ds.bodyWidth.Set(w) })
+	ui.Watch(func() [2]float32 {
+		side := float32(0)
+		if ds.showSidebar.Get() {
+			side = ds.sidebarW.Get()
+		}
+		return [2]float32{ds.bodyWidth.Get(), side}
+	}, func(w, _ [2]float32) { ds.fitLayout(w[0], w[1]) })
 	root.Children(func() {
 		paneToolbar("diffs-bar-"+key, func() {
 			renderTurnPicker(c, m, st, ds, threadID, key)
@@ -782,7 +811,7 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 				menu.Separator()
 				for i, tr := range ds.Turns {
 					idx := i
-					lbl := fmt.Sprintf("Turn #%d (+%d -%d)", tr.TurnIndex, tr.Stats.Additions, tr.Stats.Deletions)
+					lbl := fmt.Sprintf("%s (+%d -%d)", TurnName(idx), tr.Stats.Additions, tr.Stats.Deletions)
 					menu.Item(lbl).
 						Checked(ds.Scope == protocol.DiffScopeTurn && ds.TurnIdx == idx).
 						OnClick(func() { show(protocol.DiffScopeTurn, idx) })
@@ -821,7 +850,9 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 						totalDel += f.Deletions
 					}
 					theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.Files)), Trailing: func() {
-						diffStat(totalAdd, totalDel)
+						if totalAdd != 0 || totalDel != 0 {
+							diffStat(totalAdd, totalDel)
+						}
 					}})
 				})
 			})

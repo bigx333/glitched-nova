@@ -313,7 +313,7 @@ func (e *Engine) sendAsked(a *askToSend) error {
 	if !e.runGoesOn(a) {
 		return errors.New("the turn that asked was stopped or is over")
 	}
-	_, err = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{ThreadID: a.targetID, Text: a.text, Delivery: a.delivery}, nil)
+	_, err = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{ThreadID: a.targetID, Text: a.text, Delivery: a.delivery, StartedBy: protocol.RunByItself}, nil)
 	return err
 }
 
