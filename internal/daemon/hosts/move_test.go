@@ -46,7 +46,7 @@ func newMoveEnv(t *testing.T) *moveEnv {
 	t.Helper()
 	ctx := t.Context()
 	agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"the last words"}, WaitUntilStopped: true, StopDelay: 300 * time.Millisecond})
-	hub, err := server.New(server.Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",
+	hub, err := server.New(server.Config{DataDir: hosts.DataDirForTest(t), ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",
 		Registry: provider.NewRegistry(agent)})
 	if err != nil {
 		t.Fatal(err)
@@ -313,12 +313,15 @@ func TestWhatFailsBeforeTheRequestIsNotSent(t *testing.T) {
 	down, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	_ = e.peer.Shutdown(down)
-	// Until the hub has noticed, a request can still go out and get no answer.
-	err = call(down, e.peer.HostID(), params)
-	for errors.Is(err, client.ErrConnectionLost) && !errors.Is(err, hosts.ErrNotSent) && down.Err() == nil {
-		err = call(down, e.peer.HostID(), params)
-	}
-	if !errors.Is(err, hosts.ErrNotSent) {
+	// Until the hub sees the close it can still try to write to the old
+	// connection. A failed write can't tell us whether the request was sent.
+	eventually(t, "the hub to notice the shutdown", func() bool {
+		if err := down.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return e.hub.Hosts().ConnectedPeerClient(e.peer.HostID()) == nil
+	})
+	if err := call(down, e.peer.HostID(), params); !errors.Is(err, hosts.ErrNotSent) {
 		t.Errorf("the machine is off: %v", err)
 	}
 }
