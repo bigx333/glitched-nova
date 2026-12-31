@@ -144,7 +144,16 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 		for _, it := range group {
 			if i, ok := byID[it.ID]; ok && it.ID != "" {
 				if CompareStepVersions(it, rows[i]) >= 0 {
-					rows[i] = it
+					rows[i], it = it, rows[i]
+				}
+				// A live update can lack the message link and a saved
+				// completion can lack the original sort position.
+				row := &rows[i]
+				if row.MessageID == "" && it.MessageID != "" {
+					row.MessageID, row.Place = it.MessageID, cmp.Or(row.Place, it.Place)
+				}
+				if row.CreatedAt.IsZero() && !it.CreatedAt.IsZero() {
+					row.CreatedAt, row.Ordinal = it.CreatedAt, it.Ordinal
 				}
 				continue
 			}

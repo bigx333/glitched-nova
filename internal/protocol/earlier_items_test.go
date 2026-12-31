@@ -25,6 +25,24 @@ func TestCompareStepVersions(t *testing.T) {
 	}
 }
 
+func TestMergeStepsKeepsPositionOnUndatedCompletion(t *testing.T) {
+	at := time.Unix(1, 0)
+	live := []TurnItem{
+		{ID: "z", Phase: TurnPhaseDone, CreatedAt: at, Title: "current"},
+		{ID: "a", Phase: TurnPhaseRunning, CreatedAt: at, Ordinal: 1},
+	}
+	page := MessageListResult{TurnItems: []TurnItem{
+		{ID: "z", Phase: TurnPhaseDone, MessageID: "m", Title: "old"},
+		{ID: "a", Phase: TurnPhaseDone, MessageID: "m"},
+	}}
+	page.MergeSteps(live, nil)
+	got := page.TurnItems
+	if len(got) != 2 || got[0].ID != "z" || got[0].Title != "current" || got[1].Phase != TurnPhaseDone ||
+		got[0].MessageID != "m" || got[1].MessageID != "m" {
+		t.Fatalf("expected the two completed calls in their original order on m: %+v", got)
+	}
+}
+
 func TestEarlierTodosCountByPlace(t *testing.T) {
 	var g EarlierItems
 	for _, pos := range []int{0, 2, 2, 0} {
