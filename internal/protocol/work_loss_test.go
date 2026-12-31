@@ -48,6 +48,63 @@ func TestAYesIsForOneSandbox(t *testing.T) {
 	}
 }
 
+func TestSandboxAgreementLimitsWorkAndHistorySeparately(t *testing.T) {
+	idle := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}
+	one, two, unknown, lost := idle, idle, idle, idle
+	one.WorkingThreads, two.WorkingThreads = 1, 2
+	unknown.WorkingUnknown, lost.Copy = true, SandboxCopyFailed
+	for _, c := range []struct {
+		agreed string
+		ask    SandboxDeletePreview
+		want   bool
+	}{
+		{idle.AgreeID(), one, false}, {one.AgreeID(), two, false},
+		{two.AgreeID(), one, true}, {two.AgreeID(), idle, true},
+		{two.AgreeID(), unknown, false}, {unknown.AgreeID(), unknown, true},
+		{unknown.AgreeID(), one, false}, {one.AgreeID(), lost, false},
+		{lost.AgreeID(), one, false}, {"sandbox-delete:a", idle, true},
+		{"sandbox-delete:a", one, false}, {"sandbox-delete-unsaved:a", unknown, false},
+		{"sandbox-delete-not-a-count:a", idle, false},
+	} {
+		p := ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: true, Agreed: []string{c.agreed}}
+		if yes, byID := p.AgreesTo(c.ask); yes != c.want || !byID {
+			t.Errorf("%s for %s: %v, %v", c.agreed, c.ask.AgreeID(), yes, byID)
+		}
+	}
+	if idle.AgreeID() == "sandbox-delete:a" || lost.AgreeID() == "sandbox-delete-unsaved:a" {
+		t.Fatal("an older hub would accept a confirmation limited to zero chats")
+	}
+}
+
+func TestSandboxAgreementOnlyCoversTheListedLosses(t *testing.T) {
+	p := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyFailed, WorkingThreads: 1, LossIDs: []string{"run1", "chat1-end"}}
+	id := p.AgreeID()
+	for _, ids := range [][]string{{"run2", "chat1-end"}, {"run1", "chat1-new-end"}, {"run1", "chat1-end", "chat2-end"}} {
+		p.LossIDs = ids
+		if p.CoveredBy(id) {
+			t.Errorf("the first answer covered %v", ids)
+		}
+	}
+	p.LossIDs = []string{"run1"}
+	if !p.CoveredBy(id) || p.CoveredBy("sandbox-delete-unsaved-1:a") {
+		t.Error("only an answer naming the run should still count after the copy catches up")
+	}
+}
+
+func TestSandboxAgreementKeepsKnownRunsWhenACallIsPending(t *testing.T) {
+	p := SandboxDeletePreview{SandboxID: "box", WorkingThreads: 1, WorkingUnknown: true, LossIDs: []string{"run", "pending"}}
+	yes := p.AgreeID()
+	p.WorkingUnknown = false
+	p.LossIDs = []string{"run"}
+	if !p.CoveredBy(yes) {
+		t.Error("the unfinished call ended, but the same approved run is still working")
+	}
+	p.LossIDs = []string{"another run"}
+	if p.CoveredBy(yes) {
+		t.Error("unknown activity authorized a different run")
+	}
+}
+
 // The last answer about a sandbox is the one that counts.
 func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
 	a, b := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}, SandboxDeletePreview{SandboxID: "b", Copy: SandboxCopyCurrent}

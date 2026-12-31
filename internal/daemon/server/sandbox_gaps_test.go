@@ -152,7 +152,13 @@ func TestContainerIsNotTakenForAnotherHost(t *testing.T) {
 	if err := h.hub.Store().DeleteHost(h.ctx, taken.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := call(protocol.MethodSandboxDelete, "web", taken.ID); err != nil || !slices.Equal(h.adapter.deletedIDs, []string{full}) {
+	p := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderDocker, SandboxID: "web", HostID: taken.ID}
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{ProviderID: p.ProviderID, SandboxID: p.SandboxID, HostID: p.HostID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Agreed = preview.AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil || !slices.Equal(h.adapter.deletedIDs, []string{full}) {
 		t.Errorf("deleted %v for its own host: %v", h.adapter.deletedIDs, err)
 	}
 }

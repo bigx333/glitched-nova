@@ -513,9 +513,11 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		// The VM makes it on its own, so no other call asks whether it may.
-		if err := s.enterSandbox(ctx, hostID, "hub.captain.create"); err != nil {
+		leave, err := s.enterSandbox(ctx, hostID, "hub.captain.create")
+		if err != nil {
 			return nil, err
 		}
+		defer leave()
 		return s.expectCaptain(ctx, hostID, p)
 	case protocol.MethodCaptainCrewStart:
 		p, err := decodeParams[protocol.CrewStartParams](call.Params)
