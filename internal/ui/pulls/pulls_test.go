@@ -129,7 +129,7 @@ func TestMergeQuestion(t *testing.T) {
 		"in review":       {protocol.PullRequest{ReviewDecision: "CHANGES_REQUESTED", Draft: true, Mergeable: "UNKNOWN"}, "A review asks for changes. It is still a draft. GitHub doesn't know yet whether it has conflicts.", ""},
 	} {
 		pr := c.pr
-		pr.ID, pr.Number, pr.Title, pr.HeadBranch, pr.BaseBranch, pr.HeadSHA, pr.State = "a/b#1", 1, "X", "feat/x", "main", "seen", protocol.PullStateOpen
+		pr.ID, pr.Number, pr.Title, pr.HeadBranch, pr.BaseBranch, pr.HeadSHA, pr.State, pr.URL = "a/b#1", 1, "X", "feat/x", "main", "seen", protocol.PullStateOpen, "https://github.com/a/b/pull/1"
 		hub := &askedHub{}
 		st := state.NewAppState(hub)
 		st.Pulls = []protocol.PullRequest{pr}
@@ -139,7 +139,7 @@ func TestMergeQuestion(t *testing.T) {
 		}
 		st.Pulls[0].HeadSHA, st.Pulls[0].BaseBranch = "pushed since", "release"
 		st.Modal.OnConfirm()
-		if len(hub.merged) != 1 || hub.merged[0].HeadSHA != "seen" || hub.merged[0].BaseBranch != "main" {
+		if len(hub.merged) != 1 || hub.merged[0].HeadSHA != "seen" || hub.merged[0].BaseBranch != "main" || hub.merged[0].URL != pr.URL {
 			t.Errorf("%s: merged %+v", name, hub.merged)
 		}
 	}
@@ -193,6 +193,13 @@ func TestNewPullIsSuggestedFromItsCommits(t *testing.T) {
 	m.suggestNew(st)
 	if m.NewTitle.Peek() != "Mine" || m.NewBody.Peek() != "Else" {
 		t.Fatalf("%q, %q", m.NewTitle.Peek(), m.NewBody.Peek())
+	}
+	// Of another branch, it is gone before the hub has answered.
+	hub.draft.Body = ""
+	m.NewHead.Set("y")
+	m.suggestNew(st)
+	if m.NewTitle.Peek() != "Mine" || m.NewBody.Peek() != "" {
+		t.Fatalf("on y: %q, %q", m.NewTitle.Peek(), m.NewBody.Peek())
 	}
 	// What is typed stays the user's, also if a suggestion says the same.
 	hub.draft.Title = "Mine"

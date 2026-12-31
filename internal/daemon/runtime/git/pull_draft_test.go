@@ -88,25 +88,25 @@ func TestMergeRefusesWhatTheUserDidNotSee(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		seen, now, mergeable string
-		repo, base           string // that the user saw
+		url, base            string // that the user saw
 		why                  string // "" if it is merged
 	}{
-		"as seen":            {"abc", "abc", "MERGEABLE", "Org/repo", "main", ""},
+		"as seen":            {"abc", "abc", "MERGEABLE", "https://github.com/Org/repo/pull/7", "main", ""},
 		"not known yet":      {"abc", "abc", "UNKNOWN", "", "", ""},
 		"pushed since":       {"abc", "def", "MERGEABLE", "", "", "other commits"},
 		"conflicts":          {"abc", "abc", "CONFLICTING", "", "", "conflicts with main"},
 		"an app that is old": {"", "abc", "MERGEABLE", "", "", "Update it"},
-		"another base":       {"abc", "abc", "MERGEABLE", "org/repo", "release", "goes into main now, not release"},
-		"another repository": {"abc", "abc", "MERGEABLE", "org/other", "main", "you saw the one of org/other"},
+		"another base":       {"abc", "abc", "MERGEABLE", "https://github.com/org/repo/pull/7", "release", "goes into main now, not release"},
+		"another host":       {"abc", "abc", "MERGEABLE", "https://git.example.com/org/repo/pull/7", "main", "you saw https://git.example.com/org/repo/pull/7"},
 	} {
 		dir := t.TempDir()
 		gh, log := filepath.Join(dir, "gh"), filepath.Join(dir, "merged")
 		testscript.Write(t, gh, "#!/bin/sh\ncase \"$2\" in\n view) echo '{\"url\":\"https://github.com/org/repo/pull/7\",\"headRefOid\":\""+c.now+"\",\"mergeable\":\""+c.mergeable+"\",\"baseRefName\":\"main\"}';;\n merge) echo \"$*\" > '"+log+"';;\n *) exit 1;;\nesac\n")
-		err := NewPullsClient(NewRunner(), WithGHBinary(gh)).Merge(t.Context(), protocol.PRMergeParams{RepoPath: dir, Number: 7, Method: "squash", HeadSHA: c.seen, Repo: c.repo, BaseBranch: c.base})
+		err := NewPullsClient(NewRunner(), WithGHBinary(gh)).Merge(t.Context(), protocol.PRMergeParams{RepoPath: dir, Number: 7, Method: "squash", HeadSHA: c.seen, URL: c.url, BaseBranch: c.base})
 		merged, readErr := os.ReadFile(log)
 		if c.why == "" {
 			pr := "7"
-			if c.repo != "" {
+			if c.url != "" {
 				pr = "https://github.com/org/repo/pull/7"
 			}
 			if err != nil || strings.TrimSpace(string(merged)) != "pr merge "+pr+" --match-head-commit abc --squash" {
@@ -129,7 +129,7 @@ func TestWhereAPullRequestIsPushed(t *testing.T) {
 	gitIn(t, dir, "checkout", "-qb", "feature")
 	bin := t.TempDir()
 	gh := filepath.Join(bin, "gh")
-	testscript.Write(t, gh, "#!/bin/sh\n[ \"$1 $2\" = 'repo view' ] || exit 1\necho '{\"nameWithOwner\":\"org/repo\"}'\n")
+	testscript.Write(t, gh, "#!/bin/sh\n[ \"$1 $2\" = 'repo view' ] || exit 1\necho '{\"nameWithOwner\":\"org/repo\",\"url\":\"https://github.com/org/repo\"}'\n")
 	c := NewPullsClient(r, WithGHBinary(gh))
 	gitIn(t, dir, "remote", "set-url", "origin", "git@github.com:me/repo.git")
 	want := func(why, remote, repo, head string) {
@@ -139,16 +139,24 @@ func TestWhereAPullRequestIsPushed(t *testing.T) {
 			t.Fatalf("%s: %q, %q, %q, %v", why, gotRemote, gotRepo, gotHead, err)
 		}
 	}
-	want("one remote", "origin", "", "feature")
+	want("a fork as the only remote", "origin", "github.com/org/repo", "me:feature")
+	gitIn(t, dir, "remote", "set-url", "origin", "https://github.com/org/repo.git")
+	want("one remote", "origin", "github.com/org/repo", "feature")
+	gitIn(t, dir, "remote", "set-url", "--push", "origin", "git@github.com:me/repo.git")
+	want("one remote that pushes to a fork", "origin", "github.com/org/repo", "me:feature")
 	gitIn(t, dir, "remote", "add", "upstream", "https://github.com/org/repo.git")
-	want("a fork", "origin", "org/repo", "me:feature")
+	want("a fork", "origin", "github.com/org/repo", "me:feature")
 	gitIn(t, dir, "config", "branch.feature.remote", "upstream")
 	gitIn(t, dir, "config", "branch.feature.merge", "refs/heads/main")
-	want("started from upstream's main", "origin", "org/repo", "me:feature")
+	want("started from upstream's main", "origin", "github.com/org/repo", "me:feature")
 	gitIn(t, dir, "config", "branch.feature.merge", "refs/heads/feature")
-	want("pushed there before", "upstream", "org/repo", "feature")
+	want("pushed there before", "upstream", "github.com/org/repo", "feature")
 	gitIn(t, dir, "config", "remote.pushDefault", "origin")
-	want("set by the user", "origin", "org/repo", "me:feature")
+	want("set by the user", "origin", "github.com/org/repo", "me:feature")
+	gitIn(t, dir, "remote", "set-url", "--push", "--add", "origin", "https://example.com/mirror/repo.git")
+	if _, _, _, err := c.PullHead(t.Context(), dir, "feature"); err == nil || !strings.Contains(err.Error(), "2 places") {
+		t.Fatalf("a remote with a mirror: %v", err)
+	}
 }
 
 func TestPushForPullGoesToTheBranchOfItsName(t *testing.T) {
@@ -159,6 +167,8 @@ func TestPushForPullGoesToTheBranchOfItsName(t *testing.T) {
 	gitIn(t, dir, "remote", "set-url", "origin", bare)
 	gitIn(t, dir, "config", "remote.origin.push", "refs/heads/feature:refs/heads/release")
 	gitIn(t, dir, "checkout", "-qb", "feature")
+	gitIn(t, dir, "config", "push.followTags", "true")
+	gitIn(t, dir, "tag", "-a", "private", "-m", "mine")
 	if err := r.PushForPull(t.Context(), dir, "origin", protocol.PullDraft{Branch: "feature"}); err != nil {
 		t.Fatal(err)
 	}

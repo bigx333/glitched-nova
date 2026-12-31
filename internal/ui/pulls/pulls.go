@@ -49,17 +49,18 @@ type State struct {
 	DetailProblem map[string]string    // why it couldn't be, by pull request
 
 	// What a new pull request will be.
-	NewTitle   *ui.Signal[string]
-	NewBody    *ui.Signal[string]
-	NewHead    *ui.Signal[string]
-	NewBase    *ui.Signal[string]
-	NewDraft   *ui.Signal[bool]
-	NewProject *ui.Signal[string]
-	autoBase   string             // the base the project gave
-	NewNote    *ui.Signal[string] // what is done first, see panes.PRNoteOf
-	suggested  panes.PRText
-	asking     bool // for a suggestion
-	askAgain   bool // as the branches changed since
+	NewTitle    *ui.Signal[string]
+	NewBody     *ui.Signal[string]
+	NewHead     *ui.Signal[string]
+	NewBase     *ui.Signal[string]
+	NewDraft    *ui.Signal[bool]
+	NewProject  *ui.Signal[string]
+	autoBase    string             // the base the project gave
+	NewNote     *ui.Signal[string] // what is done first, see panes.PRNoteOf
+	suggested   panes.PRText
+	suggestedOf [3]string // the folder, branch and base that suggested is of
+	asking      bool      // for a suggestion
+	askAgain    bool      // as the branches changed since
 
 	sending *state.InFlight
 }
@@ -101,7 +102,7 @@ func (m *State) OnlyDrafts() *State {
 		d.Event.Set(0)
 	}
 	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
-	next.NewDraft, next.NewProject, next.autoBase, next.suggested = m.NewDraft, m.NewProject, m.autoBase, m.suggested
+	next.NewDraft, next.NewProject, next.autoBase, next.suggested, next.suggestedOf = m.NewDraft, m.NewProject, m.autoBase, m.suggested, m.suggestedOf
 	return next
 }
 

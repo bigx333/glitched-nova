@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,7 +95,7 @@ func (r *Runner) PushForPull(ctx context.Context, dir, remote string, d protocol
 	if remote, err = validateGitPath("remote", remote); err != nil {
 		return err
 	}
-	var flags []string
+	flags := []string{"--no-follow-tags"}                     // Nobody is told about tags.
 	if r.setting(ctx, dir, "branch."+branch+".merge") == "" { // Another upstream is what the user chose.
 		flags = append(flags, "-u")
 	}
@@ -123,39 +125,46 @@ func (r *Runner) pullRemote(ctx context.Context, dir, branch string) string {
 }
 
 // PullHead says where the branch of a new pull request is pushed, and what gh is
-// told: the repository that it goes into and the branch, with its owner if that is
-// in a fork. repo is empty if there is only one.
+// told: the repository that it goes into, as host/owner/name, and the branch,
+// with its owner if that is in a fork. repo is empty if the only remote isn't one
+// of a host. It refuses a remote that pushes to several places.
 func (c *PullsClient) PullHead(ctx context.Context, dir, branch string) (remote, repo, head string, err error) {
 	remote = c.runner.pullRemote(ctx, dir, branch)
 	remotes, err := c.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
 	if err != nil {
 		return "", "", "", err
 	}
-	if strings.TrimSpace(remotes) == remote {
+	to := remote // It can be an address itself.
+	if slices.Contains(strings.Fields(remotes), remote) {
+		if to, err = c.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", "--", remote); err != nil {
+			return "", "", "", err
+		}
+	}
+	if n := len(strings.Split(strings.TrimSpace(to), "\n")); n > 1 {
+		return "", "", "", fmt.Errorf("%s pushes to %d places at once. Push the branch yourself, or set one push address", remote, n)
+	}
+	from := parseRepoFullName(to)
+	if from == "" && strings.TrimSpace(remotes) == remote {
 		return remote, "", branch, nil
 	}
-	url, err := c.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--", remote)
-	if err != nil {
-		url = remote // It can be an address itself.
-	}
-	from := parseRepoFullName(url)
-	out, err := c.runGH(ctx, dir, "repo", "view", "--json", "nameWithOwner")
+	// Also with one remote: it can push to a fork, or gh be set to its parent.
+	out, err := c.runGH(ctx, dir, "repo", "view", "--json", "nameWithOwner,url")
 	if err != nil {
 		return "", "", "", err
 	}
-	var into struct{ NameWithOwner string }
+	var into struct{ NameWithOwner, URL string }
 	if err := json.Unmarshal(out, &into); err != nil {
 		return "", "", "", fmt.Errorf("gh repo view: parse json: %w", err)
 	}
-	repo = into.NameWithOwner
-	if !ValidPRRepo(repo) || !ValidPRRepo(from) {
-		return "", "", "", fmt.Errorf("can't tell which repository on GitHub %s is, so the branch wasn't pushed there", remote)
+	at, err := url.Parse(into.URL)
+	if err != nil || at.Host == "" || !ValidPRRepo(into.NameWithOwner) || !ValidPRRepo(from) {
+		return "", "", "", fmt.Errorf("can't tell which repository %s pushes to, or which one the pull request goes into", remote)
 	}
-	if !strings.EqualFold(from, repo) {
+	if !strings.EqualFold(from, into.NameWithOwner) {
 		owner, _, _ := strings.Cut(from, "/")
 		branch = owner + ":" + branch
 	}
-	return remote, repo, branch, nil
+	return remote, at.Host + "/" + into.NameWithOwner, branch, nil
 }
 
 // unpushed counts the commits of the checked out branch that no remote has. It

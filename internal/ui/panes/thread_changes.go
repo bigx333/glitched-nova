@@ -515,7 +515,11 @@ func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID stri
 	epoch := st.HubEpoch()
 	s.asked++
 	asked := s.asked
-	s.prFor = target
+	if s.prFor != target.place() { // What was suggested for the other one goes at once.
+		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, PRText{})
+		s.PRNote.Set("")
+	}
+	s.prFor = target.place()
 	var d protocol.PullDraft
 	run(0, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodPRDraft, protocol.PullDraftParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, HeadBranch: target.Branch, BaseBranch: target.BaseBranch}, &d)
@@ -526,7 +530,7 @@ func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID stri
 		if asked != s.asked || st.HubEpoch() != epoch {
 			return
 		}
-		if diffGitTargetFor(st, threadID).place() != target.place() {
+		if diffGitTargetFor(st, threadID).place() != s.prFor {
 			s.SuggestPR(st, run, threadID) // The thread is on another branch by now.
 			return
 		}
@@ -595,10 +599,13 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		s.ActionErr.Set("Pull request title is required.")
 		return
 	}
-	if now := diffGitTargetFor(st, threadID); s.prFor.Branch != "" && now.Branch != s.prFor.Branch && !s.Busy.Peek() {
-		was := s.prFor.Branch
+	if now := diffGitTargetFor(st, threadID); s.asked > 0 && now.place() != s.prFor && !s.Busy.Peek() {
+		why := fmt.Sprintf("The thread is on %s now, and was on %s.", now.Branch, s.prFor.Branch)
+		if now.Branch == s.prFor.Branch {
+			why = "The thread's folder or base branch has changed."
+		}
 		s.SuggestPR(st, run, threadID)
-		s.ActionErr.Set(fmt.Sprintf("The thread is on %s now, and was on %s. Check the title and description, then create the pull request.", now.Branch, was))
+		s.ActionErr.Set(why + " Check the title and description, then create the pull request.")
 		return
 	}
 	if !s.start(GitCreatingPR) {

@@ -87,7 +87,7 @@ func (m *State) merge(st *state.AppState, seen protocol.PullRequest) {
 			Number:     num,
 			Method:     "squash",
 			HeadSHA:    seen.HeadSHA,
-			Repo:       seen.RepoFullName,
+			URL:        seen.URL,
 			BaseBranch: seen.BaseBranch,
 		}, nil)
 		if protocol.UnknownMethod(err) {
@@ -440,11 +440,16 @@ func (m *State) KeepSuggesting(st *state.AppState, open func() bool) {
 }
 
 func (m *State) suggestNew(st *state.AppState) {
+	repo := m.newRepo(st)
+	// What was suggested for another branch goes at once, not when the answer is there.
+	if of := [3]string{repo, strings.TrimSpace(m.NewHead.Peek()), strings.TrimSpace(m.NewBase.Peek())}; of != m.suggestedOf {
+		m.suggestedOf, m.suggested = of, m.suggested.Suggest(m.NewTitle, m.NewBody, panes.PRText{})
+		m.NewNote.Set("")
+	}
 	if m.asking {
 		m.askAgain = true
 		return
 	}
-	repo := m.newRepo(st)
 	if repo == "" {
 		return
 	}

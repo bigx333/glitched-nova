@@ -283,7 +283,7 @@ func TestPhonePullActions(t *testing.T) {
 	}
 	old := st.Modal.OnConfirm
 	press(t, tt, "Merge")
-	last(protocol.PRMergeParams{RepoPath: repo, Number: 41, Method: "squash", HeadSHA: "abc", Repo: "acme/capy-swarm", BaseBranch: "main"})
+	last(protocol.PRMergeParams{RepoPath: repo, Number: 41, Method: "squash", HeadSHA: "abc", BaseBranch: "main"})
 	if pr := pulls.Find(st, id); pr.State != protocol.PullStateMerged {
 		t.Fatalf("it is %q", pr.State)
 	}

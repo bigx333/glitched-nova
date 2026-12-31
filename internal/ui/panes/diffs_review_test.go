@@ -1102,6 +1102,9 @@ func TestPullTextIsOfTheBranchItWasSuggestedFor(t *testing.T) {
 	if len(bk.snapshotPRs()) != 0 || !strings.Contains(ch.ActionErr.Peek(), "The thread is on c now, and was on b.") {
 		t.Fatalf("created %+v, says %q", bk.snapshotPRs(), ch.ActionErr.Peek())
 	}
+	if got := ch.PRTitle.Peek(); got != "" {
+		t.Fatalf("while the hub looks, the title is still %q", got)
+	}
 	answer()
 	ch.CreatePR(st, later, "t", func() {})
 	if prs := bk.snapshotPRs(); len(prs) != 1 || prs[0].HeadBranch != "c" || prs[0].Title != "Of c" {

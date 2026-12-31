@@ -490,6 +490,9 @@ func (c *PullsClient) detailForRepo(ctx context.Context, repoPath string, number
 	if repo == "" {
 		repo = c.resolveRepoFullName(ctx, repoPath)
 	}
+	if parts := strings.Split(repo, "/"); len(parts) == 3 { // with the host
+		repo = parts[1] + "/" + parts[2]
+	}
 	return convertGHPR(repo, "", raw), nil
 }
 
@@ -833,15 +836,10 @@ func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) 
 		return fmt.Errorf("gh pr view: parse json: %w", err)
 	}
 	pr := strconv.Itoa(params.Number)
-	if params.Repo != "" {
+	if params.URL != "" {
 		// gh picks a repository of the folder by itself.
-		is := func(repo string) bool {
-			return strings.Contains(strings.ToLower(now.URL), "/"+strings.ToLower(repo)+"/pull/")
-		}
-		if !is(params.Repo) {
-			if name, err := c.currentName(ctx, params.Repo); err != nil || !is(name) {
-				return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: in this folder, #%d is %s, and you saw the one of %s.", params.Number, now.URL, params.Repo), false)
-			}
+		if !strings.EqualFold(now.URL, params.URL) {
+			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: in this folder, #%d is %s, and you saw %s.", params.Number, now.URL, params.URL), false)
 		}
 		pr = now.URL
 	}
