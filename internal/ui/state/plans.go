@@ -87,6 +87,11 @@ func (s *AppState) AnswerPlan(req protocol.RuntimeRequest, note string) {
 	}
 	picked := access()
 	s.AfterAccessPick(req.ThreadID, func(Backend) {
+		if slices.ContainsFunc(s.ActiveRequests[req.ThreadID], func(r protocol.RuntimeRequest) bool {
+			return r.ID == req.ID && r.Status != protocol.RequestStatusPending
+		}) {
+			return // Pressed twice while the access was on its way.
+		}
 		if s.HubEpoch() == epoch && (note != "" || access() == picked) { // The hub may have refused it, and said so.
 			s.ResolveRequest(req, res)
 		}
