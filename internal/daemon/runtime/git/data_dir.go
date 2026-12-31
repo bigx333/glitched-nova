@@ -327,41 +327,6 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 	return done
 }
 
-// RestoreTree makes the index and the files of the checkout dir those of tree.
-// It refuses if that would write or delete files in the data folder. The caller
-// has the index from withIndex in env.
-func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]string, tree string) error {
-	if r.DataDir() != "" {
-		top, err := r.topLevel(ctx, dir)
-		if err != nil {
-			return err
-		}
-		place, rel, err := r.dataDirOfRepo(ctx, dir)
-		if err != nil {
-			return err
-		}
-		if rel != "" {
-			// Only what is in the index or in the tree is touched.
-			staged, _, err := r.Run(ctx, top, PriorityInteractive, env, "ls-files", "-z", "--", onlyDataDir(rel))
-			if err != nil {
-				return err
-			}
-			stored, err := r.dataDirInTree(ctx, env, place, rel, tree)
-			if err != nil {
-				return err
-			}
-			if place != top {
-				staged = nil // Another worktree may lose its copies, but not get any.
-			}
-			if len(staged)+len(stored) > 0 {
-				return fmt.Errorf("%w: going back would change files in it, so no file was changed", ErrDataDir)
-			}
-		}
-	}
-	_, _, err := r.Run(ctx, dir, PriorityInteractive, env, "read-tree", "--reset", "-u", tree)
-	return err
-}
-
 // refuseWorktree refuses a new worktree of rev if that would put files of the
 // data folder in it that somebody committed.
 func (r *Runner) refuseWorktree(ctx context.Context, dir, rev string) error {

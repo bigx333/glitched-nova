@@ -344,11 +344,27 @@ func TestRollbackThatIsTooBigToKeep(t *testing.T) {
 	rig := newRollbackRig(t)
 	rig.checkpoint()
 	rig.write("a.txt", strings.Repeat("mine\n", 100))
+	if err := os.Chmod(filepath.Join(rig.top, "a.txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rig.m.maxRollbackBytes = 100
 	p := rig.preview()
 	if p.CopyBytes <= p.CopyLimit || p.CopyLimit != 100 {
 		t.Fatalf("the preview says %d of %d", p.CopyBytes, p.CopyLimit)
 	}
+	// Another text of the same size and time, as a program that syncs makes it.
+	info, err := os.Stat(filepath.Join(rig.top, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.write("a.txt", strings.Repeat("also\n", 100))
+	if err := os.Chtimes(filepath.Join(rig.top, "a.txt"), info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if rig.preview().State == p.State {
+		t.Error("another text has the same state")
+	}
+	p = rig.preview()
 	before := rig.all()
 	params := RollbackParams{RollbackTarget: rig.target, State: p.State}
 	if _, err := rig.m.Rollback(context.Background(), params); !errors.Is(err, ErrRollbackTooBig) || rig.all() != before {
@@ -357,6 +373,13 @@ func TestRollbackThatIsTooBigToKeep(t *testing.T) {
 	params.WithoutUndo = true
 	if u, err := rig.m.Rollback(context.Background(), params); err != nil || u != nil || rig.read("a.txt") != "one\n" || rig.offered() {
 		t.Fatalf("with a yes: %v, %v", u, err)
+	}
+	if info, err := os.Stat(filepath.Join(rig.top, "a.txt")); err != nil || info.Mode() != 0o600 {
+		t.Errorf("a.txt is %v, %v", info.Mode(), err)
+	}
+	left, _ := filepath.Glob(filepath.Join(rig.m.threadFolder("thr_1"), "*rollback*"))
+	if again := rig.preview(); len(again.Files) != 0 || len(left) != 0 {
+		t.Errorf("still to do is %v, and it left %v", again.Files, left)
 	}
 }
 
@@ -461,20 +484,22 @@ func TestRollbackWritesFilesAsGitDoes(t *testing.T) {
 func TestRollbackLeavesOutWhatASparseCheckoutDoes(t *testing.T) {
 	rig := newRollbackRig(t)
 	rig.write("dir/c.txt", "c\n")
+	rig.write("late/x.txt", "x\n")
 	rig.git("add", "-A")
 	rig.git("commit", "-qm", "c")
 	rig.checkpoint()
 	rig.write("dir/b.txt", "newer\n")
-	rig.git("rm", "-q", "dir/c.txt")
+	rig.git("rm", "-q", "dir/c.txt", "late/x.txt")
 	rig.git("commit", "-qam", "newer")
 	rig.git("sparse-checkout", "set", "--no-cone", "/a.txt")
+	rig.write("late", "in the way of late/x.txt\n")
 	rig.write("a.txt", "mine\n")
 	before, p := rig.all(), rig.preview()
 	if len(p.Files) != 1 || p.Files[0].Path != "a.txt" {
 		t.Fatalf("the preview has %+v", p.Files)
 	}
 	u := rig.rollback(p.State)
-	if got := rig.git("status", "--porcelain"); rig.read("a.txt") != "one\n" || rig.read("dir/b.txt") != "none" || got != "M  dir/b.txt\nA  dir/c.txt" {
+	if got := rig.git("status", "--porcelain"); rig.read("a.txt") != "one\n" || rig.read("dir/b.txt") != "none" || got != "M  dir/b.txt\nA  dir/c.txt\nA  late/x.txt\n?? late" || rig.read("late") != "in the way of late/x.txt\n" {
 		t.Errorf("a.txt is %q, dir/b.txt %q, and git says %q", rig.read("a.txt"), rig.read("dir/b.txt"), got)
 	}
 	if err := rig.undo(u.ID); err != nil || rig.all() != before {
@@ -503,11 +528,17 @@ func TestRollbackLeavesWhoMayReadAFile(t *testing.T) {
 	if len(p.Files) != 2 || p.Files[0].Path != "a.txt" || p.Files[1].Path != "other.txt" {
 		t.Fatalf("the preview has %+v", p.Files)
 	}
+	if err := os.Chmod(filepath.Join(rig.top, ".git", "index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	u := rig.rollback(p.State)
+	if mode(".git/index") != 0o600 {
+		t.Errorf("the index is %v", mode(".git/index"))
+	}
 	if mode("a.txt") != 0o600 || mode("dir/b.txt") != 0o600 {
 		t.Errorf("a.txt is %v and b.txt %v", mode("a.txt"), mode("dir/b.txt"))
 	}
-	if err := rig.undo(u.ID); err != nil || mode("a.txt") != 0o700 || mode("dir/b.txt") != 0o600 {
+	if err := rig.undo(u.ID); err != nil || mode("a.txt") != 0o700 || mode("dir/b.txt") != 0o600 || mode(".git/index") != 0o600 {
 		t.Errorf("undo: %v, a.txt is %v and b.txt %v", err, mode("a.txt"), mode("dir/b.txt"))
 	}
 }
@@ -751,7 +782,7 @@ func TestRollbackAndUndoOfRandomChanges(t *testing.T) {
 			if byGit.git("ls-files", "a.txt") != "" {
 				byGit.git("update-index", "--no-assume-unchanged", "a.txt")
 			}
-			if err := rig.r.RestoreTree(context.Background(), byGit.top, rig.target.env(), rig.target.Checkpoint.TreeSHA); err != nil {
+			if _, _, err := rig.r.Run(context.Background(), byGit.top, PriorityInteractive, rig.target.env(), "read-tree", "--reset", "-u", rig.target.Checkpoint.TreeSHA); err != nil {
 				t.Fatal(err)
 			}
 			u := rig.rollback(p.State)

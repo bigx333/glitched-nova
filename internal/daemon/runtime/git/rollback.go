@@ -34,6 +34,7 @@ const (
 
 	rollbackPrefix = "undo_"
 	rollbackRecord = "rollback.json"
+	rollbackEnded  = "ended.json" // becomes the record once all files are in place
 	// rollbackDraft is the prefix of what isn't complete: a copy that is being
 	// made, or files to compare with.
 	rollbackDraft = "rollback-draft_"
@@ -171,11 +172,11 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 			return nil, err
 		}
 	}
+	p.inIndex, p.inTree, p.inHead = index, tree, head
 	touched, err := r.unlikeIndex(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	p.inIndex, p.inTree, p.inHead = index, tree, head
 
 	place, rel, err := r.dataDirOfRepo(ctx, top)
 	if err != nil {
@@ -226,7 +227,12 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 				return nil, err
 			}
 		}
-		if _, ok := p.paths[name]; !ok {
+	}
+	if err := r.leaveOut(ctx, p); err != nil {
+		return nil, err
+	}
+	for name, want := range tree {
+		if _, ok := p.paths[name]; !ok || p.skipped[name] {
 			continue
 		}
 		// What isn't a folder makes room for one, and a folder for a file.
@@ -259,9 +265,6 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 		}
 	}
 
-	if err := r.leaveOut(ctx, p); err != nil {
-		return nil, err
-	}
 	if p.staged, p.bytes, err = r.storedObjects(ctx, top, p.staged); err != nil {
 		return nil, err
 	}
@@ -283,13 +286,7 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 		if st.Kind != stateFile {
 			continue
 		}
-		if p.tooBig {
-			info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(name)))
-			if err != nil {
-				return nil, err
-			}
-			st.Sum = "changed " + info.ModTime().UTC().Format(time.RFC3339Nano)
-		} else if st.Sum, err = copyFile(filepath.Join(top, filepath.FromSlash(name)), io.Discard); err != nil {
+		if st.Sum, err = copyFile(filepath.Join(top, filepath.FromSlash(name)), io.Discard); err != nil {
 			return nil, err
 		}
 		p.paths[name] = st
@@ -300,10 +297,8 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 // foresee finds what the files are after the rollback, and names those that the
 // user would see change.
 func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t RollbackTarget) (err error) {
-	if !p.tooBig {
-		if p.after, err = m.outcome(ctx, p, t); err != nil {
-			return err
-		}
+	if p.after, err = m.outcome(ctx, p, t); err != nil {
+		return err
 	}
 	for name, st := range p.paths {
 		want, inTree := p.inTree[name]
@@ -323,12 +318,7 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 			f.Action = protocol.RollbackDeletes
 		default:
 			f.Action = protocol.RollbackChanges
-			same := false
-			if p.after == nil {
-				same = len(entries) == 1 && entries[0] == want && !p.changed[name]
-			} else {
-				same = p.after[name] == st
-			}
+			same := p.after[name] == st
 			if same && !staged {
 				continue
 			} else if same {
@@ -786,13 +776,16 @@ type undoRecord struct {
 	Files int                    `json:"files"`
 	Dirs  map[string]fs.FileMode `json:"dirs"`
 
-	Before     map[string]pathState `json:"before"`
-	After      map[string]pathState `json:"after"`
-	IndexWas   string               `json:"indexWas"`
-	IndexIs    string               `json:"indexIs,omitempty"`
-	HadIndex   bool                 `json:"hadIndex"`
-	Moving     bool                 `json:"moving,omitempty"` // files can be missing if it stopped
-	StagedPack string               `json:"stagedPack,omitempty"`
+	Before map[string]pathState `json:"before"`
+	After  map[string]pathState `json:"after"`
+	// WithoutCopy is a rollback of which no copy is kept. Its record goes away
+	// once it ended.
+	WithoutCopy bool   `json:"withoutCopy,omitempty"`
+	IndexWas    string `json:"indexWas"`
+	IndexIs     string `json:"indexIs,omitempty"`
+	HadIndex    bool   `json:"hadIndex"`
+	Moving      bool   `json:"moving,omitempty"` // files can be missing if it stopped
+	StagedPack  string `json:"stagedPack,omitempty"`
 
 	// The records of later turns that the rollback deletes.
 	Checkpoints []protocol.Checkpoint `json:"checkpoints,omitempty"`
@@ -805,17 +798,19 @@ func (u *undoRecord) public() *protocol.RollbackUndo {
 	return &protocol.RollbackUndo{ID: u.ID, At: u.At, Files: u.Files}
 }
 
-func (u *undoRecord) save() error {
+func (u *undoRecord) save() error { return u.saveTo(rollbackRecord) }
+
+func (u *undoRecord) saveTo(name string) error {
 	raw, err := json.Marshal(u)
 	if err != nil {
 		return err
 	}
-	own := filepath.Join(u.folder, rollbackRecord+".new")
+	own := filepath.Join(u.folder, name+".new")
 	_ = os.Remove(own) // Nova may have ended here.
 	if err := writeSynced(own, 0o600, bytes.NewReader(raw)); err != nil {
 		return err
 	}
-	return os.Rename(own, filepath.Join(u.folder, rollbackRecord))
+	return os.Rename(own, filepath.Join(u.folder, name))
 }
 
 func writeSynced(name string, mode fs.FileMode, from io.Reader) error {
@@ -855,7 +850,6 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		return nil, err
 	}
 	var u *undoRecord
-	began := false
 	err = m.runner.withIndex(ctx, top, func(index map[string]string) error {
 		plan, err := m.planRollback(ctx, p.RollbackTarget)
 		if err != nil {
@@ -880,13 +874,14 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 			return err
 		}
 		next := filepath.Join(tmp, "index")
-		if !plan.tooBig {
-			if u, err = m.keep(ctx, plan, p); err != nil {
-				return fmt.Errorf("the files couldn't be copied first: %w", err)
-			}
-			if u.IndexIs, err = m.nextIndex(ctx, plan, p, next); err != nil {
-				return err
-			}
+		if u, err = m.keep(ctx, plan, p); err != nil {
+			return fmt.Errorf("the files couldn't be copied first: %w", err)
+		}
+		if u.IndexIs, err = m.nextIndex(ctx, plan, p, next); err != nil {
+			return err
+		}
+		if err := u.saveTo(rollbackEnded); err != nil {
+			return err
 		}
 		if now, err := m.planRollback(ctx, p.RollbackTarget); err != nil { // Copying takes time.
 			return err
@@ -895,16 +890,11 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		}
 		// Once it began, it has to end, also if the client is gone.
 		ctx := context.WithoutCancel(ctx)
-		began = true
-		if u == nil {
-			if err := m.runner.dontAssume(ctx, top, index, plan.assumed); err != nil {
-				return err
-			}
-			env := maps.Clone(index)
-			maps.Copy(env, p.env())
-			return m.runner.RestoreTree(ctx, top, env, plan.tree)
-		}
 		if err := u.move(u.After, plan.ready); err != nil {
+			return err
+		}
+		// Only a name changes, so this doesn't fail on a full disk.
+		if err := os.Rename(filepath.Join(u.folder, rollbackEnded), filepath.Join(u.folder, rollbackRecord)); err != nil {
 			return err
 		}
 		// So that git needn't compare the new files. It fails if others have changed.
@@ -920,7 +910,13 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		// withIndex takes what is there, so it must be complete.
 		own := index["GIT_INDEX_FILE"] + ".new"
 		defer os.Remove(own)
-		if err := writeSynced(own, 0o666, bytes.NewReader(data)); err != nil {
+		mode := fs.FileMode(0o600)
+		if is, err := os.Stat(index["GIT_INDEX_FILE"]); err == nil {
+			mode = is.Mode().Perm()
+		} else if is, err := os.Stat(index["GIT_INDEX_FILE"] + ".lock"); err == nil {
+			mode = is.Mode().Perm()
+		}
+		if err := writeSynced(own, mode, bytes.NewReader(data)); err != nil {
 			return err
 		}
 		if err := os.Chtimes(own, was.ModTime(), was.ModTime()); err != nil { // See copyIndex.
@@ -930,7 +926,7 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 	})
 	ctx = context.WithoutCancel(ctx)
 	switch {
-	case err != nil && (!began || u != nil && !u.Moving):
+	case err != nil && (u == nil || !u.Moving):
 		if u != nil {
 			_ = os.RemoveAll(u.folder)
 		}
@@ -941,19 +937,19 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 			return nil, err
 		}
 		return nil, fmt.Errorf("nothing was rolled back: %w", err)
-	case err != nil && u == nil:
-		return nil, err
+	case u.WithoutCopy:
+		_ = os.RemoveAll(u.folder)
+		if err != nil {
+			return nil, fmt.Errorf("the rollback stopped half way, and you can try it again: %w", err)
+		}
+		return nil, nil
 	case err != nil:
 		if back := m.putBack(ctx, p.Dir, u); back != nil {
 			return nil, fmt.Errorf("the rollback failed half way: %w. Putting the files back failed too: %w. Nova's copy of them is in %s", err, back, u.folder)
 		}
 		_ = os.RemoveAll(u.folder)
 		return nil, fmt.Errorf("the rollback failed, and the files are as they were: %w", err)
-	case u == nil:
-		return nil, nil
 	}
-	u.Moving = false
-	_ = u.save() // Otherwise an undo only checks less strictly for files that are gone.
 	kept := m.undoFolders(p.ThreadID)
 	for _, old := range kept[:max(0, len(kept)-MaxRollbackCopies)] {
 		_ = os.RemoveAll(old)
@@ -1008,8 +1004,11 @@ func (m *SnapshotManager) keep(ctx context.Context, plan *rollbackPlan, p Rollba
 	if err != nil {
 		return nil, err
 	}
+	if u.folder = draft; plan.tooBig {
+		u.WithoutCopy = true
+		return u, nil
+	}
 	defer os.RemoveAll(draft)
-	u.folder = draft
 	files := filepath.Join(draft, "files")
 	for _, name := range slices.Sorted(maps.Keys(plan.paths)) {
 		st := plan.paths[name]
