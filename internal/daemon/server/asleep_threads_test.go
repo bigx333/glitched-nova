@@ -80,14 +80,15 @@ func (f *crewFixture) crewThread(t *testing.T, id string) protocol.Thread {
 // Crew that finished before the update are asleep, and their older novad didn't
 // say how the run ended.
 func TestCrewOfAnOlderNovadIsDoneWithoutWakingIt(t *testing.T) {
-	f := newCrewFixture(t, 1)
+	agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"Painted."}, Usage: &protocol.TokenUsage{InputTokens: 5, OutputTokens: 2, TotalTokens: 7}})
+	f := newCrewFixture(t, 1, agent)
 	close(f.adapter.gate)
 	ctx := t.Context()
 	painter := f.spawn(t, crewParams("Painter"))
 	f.waitTold(t, "Painter")
 	eventually(t, 20*time.Second, func() bool {
 		last, err := f.hub.Store().LastRemoteMessages(ctx, []string{painter.ID})
-		return err == nil && last[painter.ID].Status == "complete" && last[painter.ID].Role == protocol.RoleAssistant
+		return err == nil && last[painter.ID].Status == "complete" && last[painter.ID].HasUsage && last[painter.ID].Role == protocol.RoleAssistant
 	}, "the hub never copied the end of the chat")
 	if got := f.crewThread(t, painter.ID); got.LastRunStatus != protocol.RunStatusCompleted {
 		t.Fatalf("awake: the last run is %q", got.LastRunStatus)
