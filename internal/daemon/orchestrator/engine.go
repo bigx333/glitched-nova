@@ -339,6 +339,7 @@ type activeSession struct {
 	skillsRoot        string
 	skillsOff []provider.SkillOff
 	poolSignature     string
+	poolNotices       poolNotices
 	hubSignature      string
 	session           provider.Session
 	ctrl              *provider.TurnControl
@@ -5484,6 +5485,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 
 	compaction := as.takeCompactionLocked()
+	// Don't leave the chat on the wrong side if this turn ends during a hiccup.
+	var writePoolNotice func()
+	if as.poolNotices.pending != nil && as.poolNotices.runID == runID {
+		as.poolNotices.pending.Stop()
+		writePoolNotice = e.recordPoolSwitchLocked(as, !as.poolNotices.shared, now)
+	}
 	as.retry = nil
 	heard := as.takeUnconfirmedLocked()
 	as.activeRunID = ""
@@ -5536,6 +5543,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.mu.Unlock()
 	})
 	defer clearSettling()
+	if writePoolNotice != nil {
+		writePoolNotice()
+	}
 	if completed { // Otherwise the next turn gets them too.
 		for _, via := range heard {
 			e.settleAnswer(ctx, via, store.AnswerDelivered)
