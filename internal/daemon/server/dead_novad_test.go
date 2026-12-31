@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
@@ -466,6 +467,39 @@ func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
 				t.Errorf("%v, %d fresh machines, %d launches", err, h.box.boots.Load(), len(h.box.launches())-launches)
 			}
 		})
+	}
+}
+
+// The user's stop finds one by an agent on its way, and ends with it. It counts too.
+func TestTheUsersStopJoinsAnother(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	stopping, finish := make(chan struct{}), make(chan struct{})
+	hold := func() { close(stopping); <-finish }
+	h.box.beforeStop.Store(&hold)
+	agent := newConnectedClient(t, h.hub, h.hub.Tokens().Agent, protocol.ScopeAgent)
+	done := make(chan error, 2)
+	stop := func(cli *client.Client) {
+		_, err := cli.SandboxStop(t.Context(), protocol.SandboxActionParams{SandboxID: h.id})
+		done <- err
+	}
+	go stop(agent)
+	<-stopping
+	go stop(h.cli)
+	time.Sleep(200 * time.Millisecond) // It has to find the other one.
+	close(finish)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.box.beforeStop.Store(nil)
+	if stops := h.box.stopCalls.Load(); stops != 1 || !h.sandboxMeta().StoppedByUser {
+		t.Errorf("%d stops, %+v", stops, h.sandboxMeta())
+	}
+	if err := h.start(); err != nil || h.box.boots.Load() != 1 {
+		t.Errorf("%v, %d fresh machines", err, h.box.boots.Load())
 	}
 }
 

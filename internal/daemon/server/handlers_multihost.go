@@ -2586,7 +2586,9 @@ func (s *Server) sleepSandboxHostIfIdle(
 			if existing.err != nil {
 				return existing.err
 			}
-			if !explicitStop || existing.stopped {
+			if explicitStop && existing.stopped {
+				return s.noteStoppedByUser(ctx, sandboxID, hostID)
+			} else if !explicitStop {
 				return nil
 			}
 			// Joined an idle-stop attempt that skipped stopping because activity

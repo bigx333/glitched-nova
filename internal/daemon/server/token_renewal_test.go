@@ -51,6 +51,7 @@ type tokenBox struct {
 	silent       atomic.Bool            // It hangs before it listens.
 	recovers     atomic.Int32           // After how many more questions it answers again, if set.
 	boots        atomic.Int32           // How often it got a fresh machine.
+	beforeStop   atomic.Pointer[func()] // Runs before a stop.
 	keepsMachine atomic.Bool            // The provider can't give it a fresh one.
 
 	mu       sync.Mutex
@@ -176,6 +177,13 @@ func (b *tokenBox) restart() {
 	b.mu.Lock()
 	b.novad, b.up = srv, true
 	b.mu.Unlock()
+}
+
+func (b *tokenBox) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	if before := b.beforeStop.Load(); before != nil {
+		(*before)()
+	}
+	return b.mockSandboxAdapter.Stop(ctx, creds, id)
 }
 
 // StartFresh is a start without the processes, for a sandbox that is stopped.

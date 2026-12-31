@@ -224,6 +224,18 @@ func byUser(ctx context.Context) context.Context {
 	return context.WithValue(ctx, byUserKey{}, true)
 }
 
+// noteStoppedByUser is for a stop by the user that found another one on its way. A
+// machine that was started since then is no longer what the user stopped.
+func (s *Server) noteStoppedByUser(ctx context.Context, sandboxID, hostID string) error {
+	if ctx.Value(byUserKey{}) == nil {
+		return nil
+	}
+	defer s.sandboxLifecycleLocks.Lock(sandboxID)()
+	return s.changeSandboxMeta(ctx, hostID, func(sb *protocol.HostSandboxMeta) {
+		sb.StoppedByUser = sb.StoppedByUser || sb.SandboxState == sandbox.StateStopped || sb.SandboxState == sandbox.StateStopping
+	})
+}
+
 // mayStartFresh reports whether ctx is the user's start after the user's stop, on a
 // provider that keeps the processes in between. The stop was to end them.
 func (s *Server) mayStartFresh(ctx context.Context, sb *protocol.HostSandboxMeta) bool {
@@ -286,7 +298,9 @@ func (s *Server) startFreshIfHung(ctx context.Context, sb *protocol.HostSandboxM
 		after, err = sandbox.BootID(exec)
 	}
 	if err == nil && after == before {
-		err = errStillHangs
+		if health, herr := sandbox.AskNovad(sandbox.DefaultNovadPort, exec); herr != nil || !health.Ready {
+			err = errStillHangs
+		}
 	}
 	return fresh, err
 }
