@@ -29,7 +29,7 @@ func homeTestState() (*state.AppState, *mockBackend) {
 	st.Sound.SetMuted(true)
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
-		Models: []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+		Models: []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 	}})
 	return st, mb
 }

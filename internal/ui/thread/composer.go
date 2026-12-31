@@ -376,6 +376,7 @@ type providerModelGroup struct {
 	Available     bool
 	Authenticated bool
 	LocalOnly     bool
+	Error         string // why it can't be used
 	EffortLevels  []string
 	Models        []protocol.ModelInfo
 }
@@ -512,6 +513,7 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 		}
 		for _, pr := range provs {
 			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
+			g.Error = cmp.Or(g.Error, strings.TrimSpace(pr.Error))
 			if len(pr.Capabilities.EffortLevels) > 0 && len(g.EffortLevels) == 0 {
 				g.EffortLevels = slices.Clone(pr.Capabilities.EffortLevels)
 			}
@@ -975,15 +977,17 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 	}
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
+	hub, run := st.OnHub(threadRunCall(st))
+	remote := st.IsRemoteHost(hostID)
 	var res protocol.ProviderListResult
-	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
+	run(20*time.Second, func(ctx context.Context) error {
+		if err := hub.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
 			return nil
 		}
-		if st.IsRemoteHost(hostID) {
-			return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
+		if remote {
+			return hub.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
 		}
-		listed, err := st.Backend.ListProviders(ctx)
+		listed, err := hub.ListProviders(ctx)
 		if err != nil {
 			return err
 		}
@@ -996,7 +1000,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
 			return
 		}
-		if st.IsRemoteHost(hostID) {
+		if remote {
 			st.SetHostProviders(hostID, res.Providers)
 			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d models on %s", len(st.ModelsForHost(hostID)), st.HostDisplayName(hostID)))
 			return
@@ -1231,14 +1235,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 	tkFn := func() novaTokens { return novaStyle(pFn()) }
 	reduceMotion := func() bool { return c.Preferences().ReduceMotion }
 
-	isCaptainFn := func() bool {
-		if st != nil && opts.ThreadID != "" {
-			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-				return true
-			}
+	// The hub can't change a Captain that it is still making.
+	noAccessFn := func() bool {
+		if st == nil || !state.IsPendingLaunchID(opts.ThreadID) {
+			return false
 		}
-		return false
+		st.Track(state.DomainThreads)
+		th, ok := st.FindThread(opts.ThreadID)
+		return ok && th.Kind == protocol.ThreadKindCaptain
 	}
 
 	// Keep composer defaults synced when AppState hydrates/updates after mount,
@@ -1463,7 +1467,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		})
 
 		accessGlow := playAccessEffects(card, func() protocol.PermissionMode {
-			if isCaptainFn() {
+			if noAccessFn() {
 				return ""
 			}
 			m := cs.AccessChangedMode.Get()
@@ -1844,7 +1848,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			extent := toolbar.Size()
 			stacked := ui.NewMemo(func() bool {
 				w := extent.Get().Width
-				if isCaptainFn() {
+				if noAccessFn() {
 					return w > 0 && w < 371
 				}
 				return w > 0 && w < 510
@@ -1856,7 +1860,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				}
 				return style.Of(style.Padding(theme.Space8, composerNotchRoom, theme.Space6, 0), style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
 			})).Children(func() {
-				// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
+				// Left controls: Two-Pane Model Picker | Access Picker
 				// The clip keeps a Space8 inset on both sides so the model
 				// picker's effort glow is not cut beside its chevron when it
 				// is the last control.
@@ -1867,7 +1871,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return style.Attr{}
 				})).Children(func() {
 					renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
-					ui.Show(func() bool { return !isCaptainFn() }, func() {
+					ui.Show(func() bool { return !noAccessFn() }, func() {
 						renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID, func() bool { w := extent.Get().Width; return w > 0 && w < 355 })
 					})
 				})
@@ -3679,14 +3683,14 @@ func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) boo
 	return true
 }
 
-// captainAccessNote says what a Captain may do, which its composer doesn't show.
+// captainAccessNote says what a Captain may do.
 func captainAccessNote(mode protocol.PermissionMode) string {
 	switch mode {
 	case protocol.PermissionFullAccess:
 		return "This Captain has full access."
 	case protocol.PermissionAutoEdit:
-		return "This Captain edits files by itself and asks before it runs commands."
+		return "This Captain edits files without asking. Other actions may still ask."
 	default:
-		return "This Captain asks before it edits files or runs commands."
+		return "This Captain asks before file edits and most commands."
 	}
 }

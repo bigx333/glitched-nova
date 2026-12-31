@@ -168,8 +168,8 @@ func TestDragCaptainIntoHomeStartsThreadWithOnlyTheLink(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("created = %+v, want one thread", created)
 	}
-	if got := created[0]; got.InitialPrompt != "[Release Captain](thread:cap-1)" || got.Title != "Linked: Release Captain" {
-		t.Fatalf("created prompt %q title %q, want the link alone and a linked title", got.InitialPrompt, got.Title)
+	if got := created[0]; got.InitialPrompt != "[Release Captain](thread:cap-1)" || got.Title != "" || thread.LaunchTitle(got.InitialPrompt) != "Linked: Release Captain" {
+		t.Fatalf("created prompt %q title %q, want the link alone, and the title left to the hub", got.InitialPrompt, got.Title)
 	}
 }
 

@@ -37,7 +37,7 @@ func TestPhoneMachineStatus(t *testing.T) {
 		if !tt.HasText(want) || !tt.HasText("build") {
 			t.Errorf("%s: no chip %q beside the name; texts=%q", vm, want, tt.Texts())
 		}
-		findRect(t, tt, "Project and host "+want+" · build")
+		findRect(t, tt, "Project and host "+want+" · build · Scratch workspace")
 	}
 }
 
@@ -56,7 +56,7 @@ func TestPhoneCaptainHasNoDiffStat(t *testing.T) {
 func TestPhoneAccessButtonFits(t *testing.T) {
 	check := func(name string, width float32) {
 		tt := statusPhone(t, width, protocol.ThreadKindCaptain, "running")
-		model := findRect(t, tt, "Model A model with a lo… · Extra high")
+		model := findRect(t, tt, "Model A model with a long name · Extra high")
 		findRect(t, tt, "Speed Fast")
 		// The name gives way before the effort is cut, as it is at 320.
 		if effort, whole := findRect(t, tt, "Extra high"), navTextWidth(MetaStrong, "Extra high"); width >= 360 && effort.W < whole-0.5 {
@@ -77,14 +77,14 @@ func TestPhoneAccessButtonFits(t *testing.T) {
 	check("larger text", 360)
 }
 
-// Each access is told by its color and, for those who don't see it, its icon.
+// Each access has a color of its own that can be read.
 func TestPhoneAccessLooks(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		p := theme.PaletteFor(dark, theme.Overrides{})
 		seen := map[any]string{}
 		for _, mode := range []protocol.PermissionMode{protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess, protocol.PermissionPlan} {
-			label, icon, fg, bg := accessModeVisuals(p, mode)
-			for _, k := range []any{icon, fg} {
+			label, fg, bg := accessModeVisuals(p, mode)
+			for _, k := range []any{label, fg} {
 				if other := seen[k]; other != "" {
 					t.Errorf("dark %v: %s looks like %s", dark, label, other)
 				}

@@ -363,10 +363,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 						OnClick(func() {
 							mygo.Haptics.Medium()
-							st.DismissPendingLaunch(pendingID)
-							if s != nil {
-								s.leaveThread(st, pendingID, isCaptain)
-							}
+							s.dismissLaunch(st, pendingID, isCaptain)
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
 				})
@@ -428,7 +425,7 @@ func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
 			Children(func() {
 				theme.Icon(n.Icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					Label(MetaStrong, n.Title, mygostyle.Color{})
+					Label(MetaStrong, n.Title, theme.Role(func(p theme.Palette) mygostyle.Color { return p.Tone(n.Tone).Ink }))
 					if n.Detail != "" {
 						Label(Meta, n.Detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
 					}
@@ -652,12 +649,17 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 const messageFootHeight float32 = 24
 
 // renderMobileSummary is the line of a compaction or a move to another machine,
-// which a tap opens to what the agent was told.
+// which a tap opens to what the agent was told, if it says more than the line.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
+		title := timeline.SummaryTitle(ui.Untrack(msgFn))
+		if timeline.SummaryDetail(ui.Untrack(msgFn)) == "" {
+			Label(MetaStrong, title, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.TextAlign(mygostyle.Center))
+			return
+		}
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, title, func() {
 			s.messageMarkdown(false, func(o *markdown.Options) {
-				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
+				markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-" + key)
 			})
 		})
 	})
@@ -904,8 +906,7 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
 	if state.IsPendingLaunchID(threadID) {
-		st.DismissPendingLaunch(threadID)
-		gone()
+		s.dismissLaunch(st, threadID, isCaptain)
 		return
 	}
 	toastTitle := "Thread deleted"

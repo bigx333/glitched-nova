@@ -49,7 +49,7 @@ func advanceApp(t *testing.T, start string, threads ...protocol.Thread) (*state.
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "vision", Name: "Vision", Available: true, Authenticated: true, DefaultModel: "m-vision",
 		Capabilities: protocol.ProviderCapabilities{Images: true},
-		Models:       []protocol.ModelInfo{{ID: "m-vision", ProviderID: "vision", Name: "M vision", Enabled: true}},
+		Models:       []protocol.ModelInfo{{ID: "m-vision", ProviderID: "vision", Name: "M vision", Enabled: true, SupportsEffort: true}},
 	}})
 	for _, th := range threads {
 		st.UpsertThread(th)

@@ -60,10 +60,24 @@ func (s *AppState) UploadsNow(u *DraftUploads) *DraftUploads {
 // returns the uploads of the draft there.
 func (s *AppState) MoveDraftUploads(u *DraftUploads, chat string) *DraftUploads {
 	u = s.UploadsNow(u)
-	delete(s.draftUploads, DraftKey(u.Hub, u.Chat))
-	there := s.DraftUploads(u.Hub, chat)
+	s.moveUploads(DraftKey(u.Hub, u.Chat), DraftKey(u.Hub, chat))
+	return s.DraftUploads(u.Hub, chat)
+}
+
+// moveUploads has those of the draft under from go along with it to to.
+func (s *AppState) moveUploads(from, to string) {
+	u := s.draftUploads[from]
+	if u == nil {
+		return
+	}
+	delete(s.draftUploads, from)
+	there := s.draftUploads[to]
+	if there == nil {
+		there = NewDraftUploads()
+		there.Hub, there.Chat, _ = strings.Cut(to, " ")
+		s.draftUploads[to] = there
+	}
 	u.join(there)
-	return there
 }
 
 func (u *DraftUploads) join(there *DraftUploads) {

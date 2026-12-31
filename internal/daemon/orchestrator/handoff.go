@@ -339,7 +339,7 @@ func collectHandoffTurns(input HandoffInput) ([]handoffTurn, []string) {
 		if input.ExcludeRunID != "" && m.RunID == input.ExcludeRunID {
 			continue
 		}
-		if m.Status == "streaming" {
+		if m.Status == "streaming" || protocol.IsCompactionNote(m) {
 			continue
 		}
 		if strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0 {

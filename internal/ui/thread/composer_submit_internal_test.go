@@ -34,7 +34,7 @@ func composerSubmitFixture(t *testing.T) (*state.AppState, *composerState, *ui.T
 		return protocol.ProviderInfo{
 			ID: id, Name: name, Available: true, Authenticated: true, DefaultModel: "m-" + id,
 			Capabilities: protocol.ProviderCapabilities{Images: images},
-			Models:       []protocol.ModelInfo{{ID: "m-" + id, ProviderID: id, Name: "M " + id, Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "m-" + id, ProviderID: id, Name: "M " + id, Enabled: true, SupportsEffort: true}},
 		}
 	}
 	st.SetProviders([]protocol.ProviderInfo{provider("vision", "Vision", true), provider("textonly", "TextOnly", false)})
