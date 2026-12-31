@@ -621,12 +621,13 @@ func renderProjectFolder(st *state.AppState, ss *projectSettingsState, pid strin
 		if f.at == "" || st.IsCloudProviderHost(p.HostID) {
 			return
 		}
-		title, desc := "Folder", "Choose where the project is after you moved or renamed its folder."
+		title, desc := "Project folder", "Choose where the project is after you moved or renamed its folder."
 		if f.path == f.at && f.gone {
 			title, desc = "Folder not found", "Nova can't find "+f.at+" on "+st.HostDisplayName(p.HostID)+". If you moved or renamed it, choose where it is now."
 		} else if f.path == f.at && f.cutOff > 0 {
 			desc += " " + plural(f.cutOff, "worktree that Nova didn't make has", "worktrees that Nova didn't make have") + " lost this repository: run git worktree repair in the folder, with their paths."
 		}
+		setGroupTitle("Folder", nil)
 		setCard("proj-folder-card", func() {
 			settingRowItem("proj-folder", title, desc, "folder path moved renamed change", q, pal, func() {
 				setButton("set-proj-folder-"+pid, "folder", "Change Folder…", false, func() {

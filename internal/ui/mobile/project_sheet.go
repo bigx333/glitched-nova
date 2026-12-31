@@ -767,7 +767,11 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 						}
 
 						if s.ProjectBrowsePath != "" {
-							Button("mobile-browse-use", ButtonSpec{Variant: ButtonPrimary, Label: "Use this folder"}).
+							variant := ButtonPrimary
+							if s.folderOf.ID != "" { // The one below makes the change.
+								variant = ButtonTonal
+							}
+							Button("mobile-browse-use", ButtonSpec{Variant: variant, Label: "Use this folder"}).
 								Style(mygostyle.Width(mygostyle.Fill)).
 								OnClick(func() {
 									mygo.Haptics.Selection()
@@ -828,7 +832,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 								label = "Changing…"
 							}
 							Button("mobile-change-folder", ButtonSpec{
-								Variant: ButtonTonal, Label: label, AccessLabel: "Change to this folder", Loading: s.ProjectActionBusy,
+								Variant: ButtonPrimary, Label: label, AccessLabel: "Change to this folder", Loading: s.ProjectActionBusy,
 								Disabled: s.ProjectActionBusy || strings.TrimSpace(s.remotePathSig.Get()) == "",
 							}).Style(mygostyle.Width(mygostyle.Fill)).OnClick(func() {
 								mygo.Haptics.Selection()
