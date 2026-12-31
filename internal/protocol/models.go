@@ -1630,6 +1630,7 @@ type AppPreferences struct {
 	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
 	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
 	BusyDelivery        string           `json:"busyDelivery"` // "" (steer when supported) | "queue"; no omitempty: settings are merge patches, so "" must be sent to switch back
+	EnterNewLine        bool             `json:"enterNewLine"` // Enter starts a new line, and Shift+Enter sends
 	GlobalInstructions  string           `json:"globalInstructions"`
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`

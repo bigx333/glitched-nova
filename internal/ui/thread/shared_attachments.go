@@ -82,6 +82,13 @@ func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []strin
 			return files, clipboardTextIsFileNames(text, files), nil
 		}
 	}
+	if len(text) >= pastedTextFileBytes {
+		path, err := savePasted("pasted-text-*.txt", []byte(text), keep)
+		if err != nil {
+			return nil, false, err // The field takes it.
+		}
+		return []string{path}, true, nil
+	}
 	if strings.TrimSpace(text) != "" {
 		return nil, false, nil
 	}
@@ -89,7 +96,7 @@ func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []strin
 	if err != nil || len(png) == 0 {
 		return nil, false, nil
 	}
-	path, err := savePastedImage(png, keep)
+	path, err := savePasted("pasted-image-*.png", png, keep)
 	if err != nil {
 		return nil, true, err
 	}

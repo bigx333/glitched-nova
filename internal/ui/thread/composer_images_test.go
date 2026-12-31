@@ -160,6 +160,27 @@ func TestComposerThumbnailRemoveButton(t *testing.T) {
 	}
 }
 
+func TestComposerPastedLongTextIsAttached(t *testing.T) {
+	_, ub, tt, _ := imageComposerFixture(t, true)
+	const field = "Ask anything, / for commands, @ for context"
+	if err := tt.Click(field); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("0123456789 é\n", 5000)
+	tt.SetClipboard(text)
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 1 {
+		t.Fatalf("%d uploads", len(ub.uploads))
+	}
+	up := ub.uploads[0]
+	if string(up.Data) != text || !strings.HasPrefix(up.Filename, "pasted-text-") || !strings.HasPrefix(up.MimeType, "text/plain") {
+		t.Errorf("uploaded %d bytes as %s, %s", len(up.Data), up.Filename, up.MimeType)
+	}
+	if info, _ := tt.AccessNamed(field); info.Value != "" {
+		t.Errorf("%d bytes are in the field too", len(info.Value))
+	}
+}
+
 func TestComposerPastedImageUploadsAndAttaches(t *testing.T) {
 	_, ub, tt, _ := imageComposerFixture(t, true)
 	data := testPNG(t)

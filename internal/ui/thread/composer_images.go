@@ -178,7 +178,7 @@ func pastedImagesDir() string {
 	return filepath.Join(os.TempDir(), "glitched-nova-pastes")
 }
 
-// prunePastedImages removes pasted-image temp files older than maxAge, but for
+// prunePastedImages removes the temp files of pastes older than maxAge, but for
 // the paths in keep.
 func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...string) {
 	entries, err := os.ReadDir(dir)
@@ -186,7 +186,7 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
 			continue
 		}
 		if slices.Contains(keep, filepath.Join(dir, e.Name())) {
@@ -198,17 +198,21 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...
 	}
 }
 
-func savePastedImage(png []byte, keep []string) (string, error) {
+// pastedTextFileBytes is from where a pasted text is attached as a file
+// instead of filling the message field.
+const pastedTextFileBytes = 32 << 10
+
+func savePasted(name string, data []byte, keep []string) (string, error) {
 	dir := pastedImagesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	prunePastedImages(dir, pastedImageRetention, time.Now(), keep...)
-	f, err := os.CreateTemp(dir, "pasted-image-*.png")
+	f, err := os.CreateTemp(dir, name)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.Write(png); err != nil {
+	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return "", err
 	}

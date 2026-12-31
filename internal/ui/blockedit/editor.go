@@ -20,6 +20,10 @@ type Options struct {
 	OnKey func(key ui.Key, mods ui.Modifiers) bool
 	// KeyFirst is OnKey before code's own keys.
 	KeyFirst func(key ui.Key, mods ui.Modifiers) bool
+	// EnterNewLine has Enter do what Shift+Enter does and the other way
+	// round: OnKey gets Shift+Enter as Enter, in code too, and Enter only
+	// reaches KeyFirst.
+	EnterNewLine func() bool
 	// WindowKey gets the keys the editor keeps from rich text's
 	// formatting, which never reach the window's shortcuts, to run the
 	// window's action on one.
@@ -85,6 +89,14 @@ func Editor(d *Doc, o Options) ui.Element {
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
 			if o.KeyFirst != nil && o.KeyFirst(key, mods) {
 				return true
+			}
+			if key == ui.KeyEnter && o.EnterNewLine != nil && o.EnterNewLine() {
+				switch mods {
+				case 0:
+					return d.key(key, ui.Shift)
+				case ui.Shift:
+					return o.OnKey != nil && o.OnKey(key, 0)
+				}
 			}
 			// Code's keys come first: Enter in code never reaches the app.
 			if d.key(key, mods) {

@@ -1610,12 +1610,16 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return opts.Placeholder
 				}
 				if opts.isRunning() && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-					return "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+					return "Steer the agent... (" + sendKey(st) + " sends into this turn, / for commands, @ for context)"
+				}
+				hint := "/ for commands, @ for context"
+				if enterNewLine(st) {
+					hint += ", " + sendKey(st) + " to send"
 				}
 				if opts.isRunning() {
-					return "Queue a follow-up message... (/ for commands, @ for context)"
+					return "Queue a follow-up message... (" + hint + ")"
 				}
-				return "Ask anything, / for commands, @ for context"
+				return "Ask anything, " + hint
 			}
 			placeholderColorFn := func() style.Color {
 				p := pFn()
@@ -1666,6 +1670,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
+				if otherMods, otherKey, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther); ok && key == otherKey && mods == otherMods && !(hasNext && key == nextKey && mods == nextMods) {
+					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
+					switch {
+					case doc.Composing():
+					case other != "":
+						submitAs(doc.Markdown(), other)
+					default: // There is one way only.
+						submit(doc.Markdown(), func() { cs.resetDraft("") })
+					}
+					return true
+				}
 				if key != ui.KeyEnter && !(hasNext && key == nextKey && mods == nextMods) {
 					return false
 				}
@@ -1745,8 +1760,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						OnKey:       onKey,
 						// The arrows go through the messages sent past one that ends in code.
 						KeyFirst: func(key ui.Key, mods ui.Modifiers) bool {
-							return mods == 0 && !doc.Composing() && cs.recalled() && cs.recallKey(st, opts.ThreadID, key)
+							if mods != 0 || doc.Composing() {
+								return false
+							}
+							return cs.recalled() && cs.recallKey(st, opts.ThreadID, key) || key == ui.KeyEnter && enterNewLine(st) && cs.offerKey(st, opts, key)
 						},
+						EnterNewLine: func() bool { return enterNewLine(st) },
 						WindowKey: func(key ui.Key, mods ui.Modifiers) {
 							if st != nil && st.WindowShortcut != nil {
 								st.WindowShortcut(mods, key)
@@ -1913,6 +1932,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							label, tip := "Queue", "Queue: send after this turn"
 							if delivery == "steer" {
 								label, tip = "Steer", "Steer: send into the current turn"
+							}
+							if mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther); ok {
+								tip += " (" + state.FormatShortcut(mods, key) + ")"
 							}
 							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
 								Style(style.Width(theme.SizeDefault.Height()), style.Padding(0), style.Radius(theme.PillRadius)).
@@ -2140,15 +2162,37 @@ func resolveComposerSubmitKey(key ui.Key, mods ui.Modifiers, nextKey ui.Key, nex
 	return composerEnterUnhandled
 }
 
+func enterNewLine(st *state.AppState) bool { return st != nil && st.Preferences.EnterNewLine }
+
+// sendKey names the key that sends.
+func sendKey(st *state.AppState) string {
+	if enterNewLine(st) {
+		return "Shift+Enter"
+	}
+	return "Enter"
+}
+
+// otherDeliveryFor is the way a message would not go now, or "" when there is
+// one way only.
+func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOptions) string {
+	switch {
+	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID):
+		return ""
+	case busyDeliveryFor(st, cs, opts.ThreadID) == "steer":
+		return "queue"
+	}
+	return "steer"
+}
+
 func composerSendTooltip(st *state.AppState, submitLabel string) string {
 	if st != nil {
 		st.Track(state.DomainData)
 	}
 	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 	if !ok {
-		return submitLabel + " (Enter)"
+		return submitLabel + " (" + sendKey(st) + ")"
 	}
-	return submitLabel + " (Enter · " + state.FormatShortcut(mods, key) + " to send & next)"
+	return submitLabel + " (" + sendKey(st) + " · " + state.FormatShortcut(mods, key) + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {

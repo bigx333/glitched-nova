@@ -1,0 +1,106 @@
+package thread
+
+import (
+	"slices"
+	"testing"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// sendKeysFixture is the composer of a thread and how it sends: ">text" as
+// usual, or the delivery before the text. steers says if its agent, which
+// works, takes messages while it does.
+func sendKeysFixture(t *testing.T, prefs protocol.AppPreferences, steers bool) (*composerState, *ui.Tester, *[]string) {
+	t.Helper()
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.Preferences = prefs
+	st.SetProviders([]protocol.ProviderInfo{{ID: "p", Name: "P", Available: true, Capabilities: protocol.ProviderCapabilities{SteerInFlight: steers}}})
+	st.Projects = []protocol.Project{{ID: "p1", Name: "cart/a.go"}}
+	st.UpsertThread(protocol.Thread{ID: "th", Title: "T", ProviderID: "p", Status: protocol.ThreadStatusWorking})
+	cs := newComposerState()
+	cs.ProviderID.Set("p")
+	var sent []string
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		renderComposer(st, cs, composerOptions{
+			KeyPrefix: "sk", ThreadID: "th", IsRunning: true,
+			OnSubmit:   func(text string) { sent = append(sent, ">"+text) },
+			OnSubmitAs: func(text, delivery string) { sent = append(sent, delivery+">"+text) },
+		})
+	}, 900, 500)
+	t.Cleanup(tt.Close)
+	cs.Editor.Focus()
+	tt.Frame()
+	return cs, tt, &sent
+}
+
+func TestComposerKeyForTheOtherDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefs  protocol.AppPreferences
+		steers bool
+		want   string
+	}{
+		{"steering, it queues", protocol.AppPreferences{}, true, "queue>go on"},
+		{"queueing, it steers", protocol.AppPreferences{BusyDelivery: "queue"}, true, "steer>go on"},
+		{"one way only", protocol.AppPreferences{}, false, ">go on"},
+	} {
+		cs, tt, sent := sendKeysFixture(t, tc.prefs, tc.steers)
+		tt.Type("go on")
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+		tt.Frame()
+		if !slices.Equal(*sent, []string{tc.want}) || cs.Draft.Peek() != "" {
+			t.Errorf("%s: sent %q, draft %q", tc.name, *sent, cs.Draft.Peek())
+		}
+	}
+}
+
+func TestComposerEnterStartsANewLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keys func(tt *ui.Tester)
+		want string
+		sent []string
+	}{
+		{"Enter, then Shift+Enter", func(tt *ui.Tester) {
+			tt.Type("a")
+			tt.Key(0, ui.KeyEnter)
+			tt.Type("b")
+			tt.Key(ui.Shift, ui.KeyEnter)
+		}, "", []string{">a\nb"}},
+		{"Enter picks", func(tt *ui.Tester) {
+			tt.Type("@cart")
+			tt.Frame()
+			tt.Key(0, ui.KeyEnter)
+		}, "@cart/a.go ", nil},
+		{"Shift+Enter picks", func(tt *ui.Tester) {
+			tt.Type("@cart")
+			tt.Frame()
+			tt.Key(ui.Shift, ui.KeyEnter)
+		}, "@cart/a.go ", nil},
+		{"in code", func(tt *ui.Tester) {
+			tt.Type("```")
+			tt.Key(0, ui.KeyEnter)
+			tt.Type("x")
+			tt.Key(0, ui.KeyEnter)
+			tt.Type("y")
+			tt.Key(ui.Shift, ui.KeyEnter)
+		}, "", []string{">```\nx\ny\n```"}},
+	} {
+		cs, tt, sent := sendKeysFixture(t, protocol.AppPreferences{EnterNewLine: true}, false)
+		if want := "Queue a follow-up message... (/ for commands, @ for context, Shift+Enter to send)"; !tt.HasText(want) {
+			t.Errorf("no hint %q in %q", want, tt.Texts())
+		}
+		tc.keys(tt)
+		tt.Frame()
+		if !slices.Equal(*sent, tc.sent) || cs.Draft.Peek() != tc.want {
+			t.Errorf("%s: sent %q, draft %q", tc.name, *sent, cs.Draft.Peek())
+		}
+	}
+}
