@@ -74,18 +74,17 @@ func endedBadly(st *state.AppState, threadID, id string) bool {
 	default:
 		return false
 	}
-	starter, run := "", ""
+	// The last turn can be one that no message started, or another version's.
+	starter, run, bad := "", "", false
 	for _, m := range st.MessagesFor(threadID) {
 		switch {
-		case m.Role == protocol.RoleUser:
-			if m.RunID == "" || m.RunID != run { // Others were sent into the turn.
-				starter, run = m.ID, m.RunID
-			}
-		case starter == id && timeline.IsError(m):
-			return false
+		case m.Role != protocol.RoleUser:
+			bad = m.Status == "aborted" && m.RunID == run && !timeline.IsError(m)
+		case m.RunID == "" || m.RunID != run: // Others were sent into the turn.
+			starter, run, bad = m.ID, m.RunID, m.RunID != ""
 		}
 	}
-	return starter == id
+	return bad && starter == id
 }
 
 // Version returns which version of a message shows, from 1, and how many there

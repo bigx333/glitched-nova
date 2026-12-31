@@ -21,9 +21,9 @@ func messagePhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	st.ActiveMessages["th-1"] = []protocol.Message{
-		{ID: "u1", ThreadID: "th-1", Role: protocol.RoleUser, Text: "Second try", CreatedAt: time.Now(), ActiveVersion: 2, VersionCount: 2,
+		{ID: "u1", ThreadID: "th-1", RunID: "r1", Role: protocol.RoleUser, Text: "Second try", CreatedAt: time.Now(), ActiveVersion: 2, VersionCount: 2,
 			Versions: []protocol.MessageVersion{{Index: 1, Text: "First try"}, {Index: 2, Text: "Second try"}}},
-		{ID: "a1", ThreadID: "th-1", Role: protocol.RoleAssistant, Text: "Harbor lights", CreatedAt: time.Now()},
+		{ID: "a1", ThreadID: "th-1", RunID: "r1", Role: protocol.RoleAssistant, Status: "aborted", Text: "Harbor lights", CreatedAt: time.Now()},
 	}
 	st.ActiveTurnItems["th-1"], st.ActiveRequests["th-1"] = nil, nil
 	st.SetThreadStatus("th-1", protocol.ThreadStatusIdle)
@@ -65,6 +65,16 @@ func TestAnAnsweredMessageOffersNoRetry(t *testing.T) {
 	holdByLabel(t, tt, "Second try")
 	if tt.HasText("Retry") || !tt.HasText("Edit") {
 		t.Errorf("texts=%q", tt.Texts())
+	}
+	// The open sheet follows the chat.
+	st.ActiveMessages["th-1"] = st.ActiveMessages["th-1"][:1]
+	for _, as := range []protocol.RunStatus{protocol.RunStatusInterrupted, protocol.RunStatusRunning} {
+		st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.LastRunStatus = as })
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, time.Second)
+		if want := as == protocol.RunStatusInterrupted; tt.HasText("Retry") != want || !tt.HasText("Edit") {
+			t.Errorf("%s: texts=%q", as, tt.Texts())
+		}
 	}
 }
 

@@ -147,15 +147,21 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 			default:
 				messageHeader("Message", nil)
 				messageBody(func() {
-					Group(func() {
-						for _, a := range phoneActions(st, pg.thread, pg.msg) {
-							GroupRow("mobile-message-"+string(a), GroupRowSpec{
-								Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == chat.Edit || a == selectText,
-							}).OnClick(func() {
-								mygo.Haptics.Selection()
-								s.act(st, pg, a)
-							})
-						}
+					retry := func() bool {
+						st.Track(state.DomainThreads) // A turn can end or start meanwhile.
+						return slices.Contains(phoneActions(st, pg.thread, pg.msg), chat.Retry)
+					}
+					ui.DynamicOn(retry, func(bool) {
+						Group(func() {
+							for _, a := range phoneActions(st, pg.thread, pg.msg) {
+								GroupRow("mobile-message-"+string(a), GroupRowSpec{
+									Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == chat.Edit || a == selectText,
+								}).OnClick(func() {
+									mygo.Haptics.Selection()
+									s.act(st, pg, a)
+								})
+							}
+						})
 					})
 				})
 			}

@@ -6066,6 +6066,7 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 			{
 				ID:        "u-retry-1",
 				ThreadID:  tid,
+				RunID:     "run-1",
 				Role:      protocol.RoleUser,
 				Status:    "complete",
 				Text:      "Retry this prompt",
