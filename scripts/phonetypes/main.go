@@ -21,14 +21,9 @@ import (
 	"strings"
 )
 
-// notOnPhones are the packages, with those below them, that belong to the hub or
-// the desktop. ci.yml looks for the same.
-var notOnPhones = []string{
-	"glitched-nova/internal/daemon",
-	"glitched-nova/internal/browse/sysweb",
-	"glitched-nova/internal/browsermcp",
-	"github.com/creack/pty",
-}
+// notOnPhones is in the paths of the packages that belong to the hub or the desktop,
+// as in ci.yml.
+var notOnPhones = []string{"internal/daemon", "creack/pty", "internal/browse/sysweb", "internal/browsermcp"}
 
 type pkg struct {
 	Name, Dir         string
@@ -72,7 +67,7 @@ func main() {
 
 // forbidden reports whether the phone app must not contain the package path.
 func forbidden(path string) bool {
-	return slices.ContainsFunc(notOnPhones, func(p string) bool { return path == p || strings.HasPrefix(path, p+"/") })
+	return slices.ContainsFunc(notOnPhones, func(p string) bool { return strings.Contains(path, p) })
 }
 
 // check returns how many errors the app's own packages have for goos.
