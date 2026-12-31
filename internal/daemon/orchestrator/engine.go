@@ -597,14 +597,12 @@ func (e *Engine) syncKeepAwake() {
 
 // AccountPoolRouter supplies the env and CLI args that route one provider
 // session through the account pool. signature changes whenever that routing
-// does, so a live session restarts when its routing goes stale.
+// does, so a live session restarts when its routing goes stale. pool tells the pool that
+// it uses apart from others, and is empty if it uses none.
 type AccountPoolRouter interface {
-	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
+	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature, pool string)
 	// WaitForAccounts returns once a session can start, or with why it can't.
 	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
-	// PoolOf tells the pool that serves the thread apart from others, and is empty if
-	// none does.
-	PoolOf(ctx context.Context, providerID, threadID string) string
 }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
@@ -655,12 +653,12 @@ func (e *Engine) redactValues(threadID string) map[string]string {
 	return vals
 }
 
-func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
+func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (env map[string]string, args []string, signature, pool string) {
 	e.poolRouterMu.RLock()
 	r := e.poolRouter
 	e.poolRouterMu.RUnlock()
 	if r == nil {
-		return nil, nil, ""
+		return nil, nil, "", ""
 	}
 	return r.SessionRouting(ctx, providerID, threadID)
 }
@@ -3867,8 +3865,8 @@ func (e *Engine) ensureSessionAttempt(
 	if err := e.waitForAccounts(ctx, adapter, thread.ID); err != nil {
 		return nil, err
 	}
-	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
-	login := e.loginOf(ctx, thread, adapter.DriverID())
+	poolEnv, poolArgs, poolSignature, pool := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	login := e.loginOn(ctx, thread, adapter.DriverID(), poolEnv, pool)
 	if err := e.mayStartAfterLimit(ctx, cmp.Or(attempt.runID, attempt.startsRun), login); err != nil {
 		return nil, err
 	}
@@ -4005,6 +4003,10 @@ func (e *Engine) ensureSessionAttempt(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	forRun := cmp.Or(attempt.runID, attempt.startsRun)
+	login = loginWith(adapter, req.Env, pool) // Of exactly what the agent gets.
+	if err := e.mayStartAfterLimit(ctx, forRun, login); err != nil {
+		return nil, err
+	}
 	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
@@ -4019,7 +4021,7 @@ func (e *Engine) ensureSessionAttempt(
 	if err != nil {
 		return nil, err
 	}
-	if e.loginOf(ctx, thread, adapter.DriverID()) != login { // Which of them has it got?
+	if loginWith(adapter, req.Env, pool) != login { // The user signed in meanwhile. Which has it got?
 		login = protocol.LimitLoginUnknown
 		if err := e.mayStartAfterLimit(ctx, forRun, login); err != nil {
 			ctrl.Cancel()
@@ -6692,6 +6694,17 @@ func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func()
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// SetArchived archives a thread or brings it back. No turn starts in between, so one that
+// goes on by itself sees it or was there first.
+func (e *Engine) SetArchived(ctx context.Context, threadID string, archived bool) (protocol.Thread, error) {
+	unlock, err := e.LockThread(ctx, threadID)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	defer unlock()
+	return e.store.SetThreadArchived(ctx, threadID, archived)
 }
 
 // ArchiveIfLast archives a thread, and its subagents if asked to. It returns a

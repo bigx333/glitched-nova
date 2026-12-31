@@ -129,30 +129,38 @@ func (e *Engine) triedEnough(ctx context.Context, run protocol.Run, resetsAt tim
 	return err == nil && first.LimitLogin != ""
 }
 
-// loginOf tells apart the accounts that the thread's agent can have: the account
-// pool, which chooses one by itself, or the login of the agent's own CLI. It is no
-// secret, and LimitLoginUnknown if nothing tells that login from another.
+// loginOf is the login that the thread's agent would get if it started now.
 func (e *Engine) loginOf(ctx context.Context, thread protocol.Thread, providerID string) string {
-	e.poolRouterMu.RLock()
-	r := e.poolRouter
-	e.poolRouterMu.RUnlock()
-	if r != nil {
-		if pool := r.PoolOf(ctx, providerID, thread.ID); pool != "" {
-			return pool
-		}
-	}
+	env, _, _, pool := e.poolRouting(ctx, providerID, thread.ID)
+	return e.loginOn(ctx, thread, providerID, env, pool)
+}
+
+// loginOn is loginOf for a routing that was chosen already.
+func (e *Engine) loginOn(ctx context.Context, thread protocol.Thread, providerID string, routing map[string]string, pool string) string {
 	adapter, err := e.registry.Get(providerID)
 	if err != nil {
 		return protocol.LimitLoginUnknown
 	}
+	env, err := e.store.PlainEnvVars(ctx, thread.ProjectID, thread.ID) // An agent gets no secret ones.
+	if err != nil && pool == "" {
+		return protocol.LimitLoginUnknown
+	}
+	if env == nil {
+		env = map[string]string{}
+	}
+	maps.Copy(env, routing) // It can also take a login of the daemon's away.
+	return loginWith(adapter, env, pool)
+}
+
+// loginWith tells apart the accounts that an agent with env can have: the account pool,
+// which chooses one by itself, or the login of the agent's own CLI. It is no secret, and
+// LimitLoginUnknown if nothing tells that login from another.
+func loginWith(adapter provider.ProviderAdapter, env map[string]string, pool string) string {
+	if pool != "" {
+		return pool
+	}
 	if a, ok := adapter.(provider.LoginTeller); ok {
-		env, err := e.store.PlainEnvVars(ctx, thread.ProjectID, thread.ID) // An agent gets no secret ones.
-		if env == nil {
-			env = map[string]string{}
-		}
-		direct, _, _ := e.poolRouting(ctx, providerID, thread.ID) // It can take a login of the daemon's away.
-		maps.Copy(env, direct)
-		if login := a.LoginID(env); err == nil && login != "" {
+		if login := a.LoginID(env); login != "" {
 			return "login:" + login
 		}
 	}

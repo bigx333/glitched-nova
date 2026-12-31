@@ -2074,7 +2074,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if p.Value && p.IfLastMessage != nil {
 			th, err = s.store.GetThread(ctx, p.ID) // Somebody may have brought it back since.
 		} else {
-			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+			th, err = s.engine.SetArchived(ctx, p.ID, p.Value)
 		}
 		if err != nil {
 			return nil, err

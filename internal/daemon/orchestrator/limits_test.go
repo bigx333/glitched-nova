@@ -628,6 +628,50 @@ func TestLoginIsTheOneOfTheRouting(t *testing.T) {
 // directRouter uses no pool and clears the login in the environment.
 type directRouter struct{ *fakePoolRouter }
 
-func (directRouter) SessionRouting(context.Context, string, string) (map[string]string, []string, string) {
-	return map[string]string{provider.MockLoginEnv: ""}, nil, "direct"
+func (directRouter) SessionRouting(context.Context, string, string) (map[string]string, []string, string, string) {
+	return map[string]string{provider.MockLoginEnv: ""}, nil, "direct", ""
+}
+
+// The user can take a thread out of the pool while its agent starts on it. The limit of
+// the pool isn't that of the agent's own login then.
+func TestLeavingThePoolAsTheAgentStarts(t *testing.T) {
+	r := newLimitRig(t)
+	router := &leavingRouter{&fakePoolRouter{signature: "s"}}
+	r.eng.SetAccountPoolRouter(router)
+	if limit := r.hit(); limit.Then != protocol.LimitOtherLogin {
+		t.Errorf("the limit is %+v", limit)
+	}
+	r.pass()
+	r.rests(protocol.LimitOtherLogin)
+}
+
+// leavingRouter routes to the pool once.
+type leavingRouter struct{ *fakePoolRouter }
+
+func (r *leavingRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string, string) {
+	env, args, signature, pool := r.fakePoolRouter.SessionRouting(ctx, providerID, threadID)
+	r.set("direct")
+	return env, args, signature, pool
+}
+
+// Archiving waits for a turn that is about to start, which looks at it.
+func TestArchivingWaitsForTheThread(t *testing.T) {
+	r := newLimitRig(t)
+	unlock, err := r.eng.LockThread(t.Context(), r.th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.eng.SetArchived(context.Background(), r.th.ID, true)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if r.thread().Archived {
+		t.Error("it was archived while a turn could begin")
+	}
+	unlock()
+	if err := <-done; err != nil || !r.thread().Archived {
+		t.Errorf("afterwards: archived %v, %v", r.thread().Archived, err)
+	}
 }

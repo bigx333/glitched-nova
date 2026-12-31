@@ -161,7 +161,7 @@ func (e *Engine) askOnce(ctx context.Context, adapter provider.ProviderAdapter, 
 		OneQuestion:    true,
 		Env:            env,
 	}
-	poolEnv, poolArgs, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	poolEnv, poolArgs, _, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	ctrl := provider.NewTurnControl(ctx)

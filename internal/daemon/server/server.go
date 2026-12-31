@@ -818,13 +818,12 @@ func New(cfg Config) (*Server, error) {
 
 type poolRouter struct{ s *Server }
 
-func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
-	env, args, signature, _ := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
-	return env, args, signature
-}
-
-func (r poolRouter) PoolOf(ctx context.Context, providerID, threadID string) string {
-	return r.s.pool.PoolOf(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
+func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, args []string, signature, pool string) {
+	env, args, signature, routed := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
+	if routed {
+		pool = r.s.pool.PoolOf(ctx, providerID)
+	}
+	return env, args, signature, pool
 }
 
 // hubAccountsWait is longer than a hub takes to find a machine that works, see

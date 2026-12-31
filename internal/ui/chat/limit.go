@@ -51,7 +51,7 @@ func LimitOf(st *state.AppState, threadID, provider string, now time.Time, clock
 		case protocol.LimitWaits:
 			n.Text, n.Button, n.Press = n.Text+" · resets "+at, ContinueAtReset, choose(true)
 		case protocol.LimitAsleep:
-			n.Text, n.Button, n.Press = n.Text+" · resets "+at+", then continues once its machine is awake", "", nil
+			n.Text, n.Button, n.Press = n.Text+" · resets "+at+", then continues once its machine is awake", CancelAtReset, choose(false) // This wakes it, as all that the user does there.
 		default:
 			n.Text += " · resets " + at
 		}

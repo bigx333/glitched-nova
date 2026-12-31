@@ -402,12 +402,9 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 	return env, nil, signature, false
 }
 
-// PoolOf tells the pool that a session of the thread uses apart from others: this
-// daemon's own, or the one that it borrows. It is empty for a direct session.
-func (s *Service) PoolOf(ctx context.Context, providerID, threadID, hostID, hubBaseURL string) string {
-	if _, _, _, routed := s.SessionRouting(ctx, providerID, threadID, hostID, hubBaseURL); !routed {
-		return ""
-	}
+// PoolOf tells the pool that a routed session uses apart from others: this daemon's own,
+// or the one that it borrows.
+func (s *Service) PoolOf(ctx context.Context, providerID string) string {
 	switch parent := s.parentFor(ctx, protocol.PoolProvider(providerID)); parent {
 	case nil:
 		return "pool"

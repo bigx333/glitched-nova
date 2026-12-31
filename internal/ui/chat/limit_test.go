@@ -22,7 +22,7 @@ func TestLimitNoticeSaysWhatIsTrue(t *testing.T) {
 		{&soon, protocol.LimitWaits, reached + " · resets 3:00 PM", ContinueAtReset},
 		{&soon, protocol.LimitForUser, reached + " · resets 3:00 PM", Continue},
 		{&soon, protocol.LimitOtherLogin, reached + " · resets 3:00 PM", Continue},
-		{&soon, protocol.LimitAsleep, reached + " · resets 3:00 PM, then continues once its machine is awake", ""},
+		{&soon, protocol.LimitAsleep, reached + " · resets 3:00 PM, then continues once its machine is awake", CancelAtReset},
 		{&past, protocol.LimitContinues, reset + " This chat continues soon.", Continue},
 		{&past, protocol.LimitWaits, reset, Continue},
 		{&past, protocol.LimitForUser, reset, Continue},
