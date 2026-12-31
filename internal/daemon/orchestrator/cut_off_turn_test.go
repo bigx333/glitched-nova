@@ -84,7 +84,7 @@ func (r *killedRig) turnFiles() map[int][]string {
 func newKilledRig(t *testing.T, waitsForUser bool) *killedRig {
 	t.Helper()
 	ctx := context.Background()
-	r := &killedRig{t: t, dir: filepath.Join(t.TempDir(), "repo"), snaps: t.TempDir()}
+	r := &killedRig{t: t, dir: filepath.Join(git.RealPathOfGone(t.TempDir()), "repo"), snaps: t.TempDir()}
 	if err := os.Mkdir(r.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
