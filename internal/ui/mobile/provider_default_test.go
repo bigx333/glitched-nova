@@ -124,10 +124,12 @@ func TestPhoneCaptainOnCodexWithoutModelList(t *testing.T) {
 			tapByLabel(t, tt, "New Captain")
 			advanceFrames(tt, 600*time.Millisecond)
 			if tc.pick {
+				openCaptainModels(t, tt)
 				tapByLabel(t, tt, "OpenAI")
 				advanceFrames(tt, 200*time.Millisecond)
 				tapByLabel(t, tt, "OpenAI Default")
-				tt.Frame()
+				sh.modelSheetSig.Set(false)
+				advanceFrames(tt, time.Second)
 			}
 			tapByLabel(t, tt, "Launch Captain")
 			advanceFrames(tt, time.Second)

@@ -1405,6 +1405,9 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 
 	// 5. Per-message "Fork here" passes FromMessageID.
+	// The message sent above went to the top of the view, and this one over it.
+	tt.Scroll(ui.Point{X: 480, Y: 300}, 0, -400)
+	tt.Advance(time.Second)
 	if err := tt.Click("Fork from m-u-1"); err != nil {
 		t.Fatalf("click per-message Fork here failed: %v", err)
 	}

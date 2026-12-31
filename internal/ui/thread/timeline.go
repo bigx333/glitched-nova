@@ -309,6 +309,26 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		return entries
 	}, nil)
 	entriesFn := entriesMemo.Get
+	// The rows of the list: the entries, and the room below a message just sent.
+	rowsMemo := ui.NewMemoFunc(func() []timelineEntry {
+		rows := entriesFn()
+		if len(rows) > 0 && chat.HasRoom(st, threadID) {
+			rows = append(slices.Clip(rows), timelineEntry{Key: chat.RoomKey, MessageIdx: -1})
+		}
+		return rows
+	}, nil)
+	place := &chat.Place{
+		Thread: threadID,
+		Prompt: func(messageID string) string { return "user-" + messageID },
+		Keys: ui.NewMemoFunc(func() []string {
+			var keys []string
+			for _, e := range rowsMemo.Get() {
+				keys = append(keys, e.Key)
+			}
+			return keys
+		}, slices.Equal).Get,
+		Top: theme.Space16, Bottom: timelineEnd, Side: theme.Space24, Gap: theme.Space16,
+	}
 
 	stopActiveRun := func() { st.StopThread(threadRunCall(st), threadID) }
 
@@ -368,6 +388,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return &chat.JumpList{
 							Show: func(row int) {
 								ts.FollowEnd.Set(false)
+								place.Linked()
 								list.ScrollTo(row, mygostyle.Start)
 							},
 							Loading: ts.OlderLoading.Get,
@@ -390,26 +411,29 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						}
 					})
 				}, func() {
-					list := ui.List(entriesFn, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
-						maxW := theme.ReadingWidth
-						if entry.Kind == entryVisual || entry.Kind == entryImageGallery {
-							maxW = max(theme.ReadingWidth, visualTimelineMaxWidth)
-						}
-						ui.Column().
-							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
-							Children(func() {
-								ui.Column().
-									Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(maxW)).
-									Children(func() {
-										renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
-									})
-							})
+					list := ui.List(rowsMemo.Get, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
+						place.Row(entry.Key, func() {
+							maxW := theme.ReadingWidth
+							if entry.Kind == entryVisual || entry.Kind == entryImageGallery {
+								maxW = max(theme.ReadingWidth, visualTimelineMaxWidth)
+							}
+							ui.Column().
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
+								Children(func() {
+									ui.Column().
+										Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(maxW)).
+										Children(func() {
+											renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
+										})
+								})
+						})
 					}).
 						FollowEnd().
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, timelineEnd, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side), mygostyle.Gap(place.Gap))
+					chat.WatchPlace(st, place, list)
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {

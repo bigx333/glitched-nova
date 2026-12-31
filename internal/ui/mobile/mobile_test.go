@@ -1568,7 +1568,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
 	}
 
-	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker).
+	// Tap New Captain to open the launch bottom sheet. It starts with Full access, whatever a new chat has.
 	st.Hosts = append(st.Hosts, protocol.Host{
 		ID: "host-gpu-1", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
@@ -1591,16 +1591,15 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		"Where it runs",
 		"Project",
 		"Model",
-		"Anthropic",
-		"OpenAI",
-		"Antigravity",
+		"Access",
+		"Full access",
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile New Captain sheet; texts=%q", want, tt.Texts())
 		}
 	}
-	for _, forbid := range []string{"Access", "Supervised", "Auto-accept edits", "Full access", "Plan only", "Promote"} {
+	for _, forbid := range []string{"Supervised", "Auto-accept edits", "Plan only", "Promote"} {
 		if tt.HasText(forbid) {
 			t.Fatalf("expected no %q in mobile New Captain sheet; texts=%q", forbid, tt.Texts())
 		}
@@ -1619,8 +1618,17 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	tt.Frame()
 
 	// Pick model GPT-5 Codex, keep optional name empty, and launch!
-	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
-	tt.Frame()
+	openCaptainModels(t, tt)
+	for _, want := range []string{"Anthropic", "OpenAI", "Antigravity"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in the model sheet; texts=%q", want, tt.Texts())
+		}
+	}
+	tapByLabel(t, tt, "OpenAI")
+	advanceFrames(tt, 300*time.Millisecond)
+	tapByLabel(t, tt, "GPT-5 Codex")
+	sh.modelSheetSig.Set(false)
+	advanceFrames(tt, time.Second)
 	tapByLabel(t, tt, "Launch Captain")
 	advanceFrames(tt, 1*time.Second)
 
@@ -2078,7 +2086,10 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	if shCap.NewCaptainProviderID != "antigravity" || shCap.NewCaptainModelID != "gemini-2.5-pro" {
 		t.Fatalf("expected Docker mobile New Captain to keep antigravity/gemini-2.5-pro, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
 	}
-	for _, wantModel := range []string{"Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
+	openCaptainModels(t, ttCap)
+	for lab, wantModel := range map[string]string{"Antigravity": "Gemini 2.5 Pro", "Anthropic": "Claude Opus 4.6", "OpenAI": "GPT-5.4"} {
+		tapByLabel(t, ttCap, lab)
+		ttCap.Frame()
 		if !ttCap.HasText(wantModel) {
 			t.Fatalf("expected %q selectable in Docker mobile New Captain models; texts=%q", wantModel, ttCap.Texts())
 		}
