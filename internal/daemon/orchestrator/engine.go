@@ -783,7 +783,7 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
-	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
+	aborted, err := e.store.AbortActiveRuns(ctx, protocol.RunErrorRestarted)
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
@@ -811,6 +811,9 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
+	}
+	if err := e.store.ClearLeftAttention(ctx); err != nil {
+		return report, fmt.Errorf("clear left attention: %w", err)
 	}
 
 	e.recoverSentAsks(ctx)
@@ -4990,6 +4993,8 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 	switch {
 	case stopped && (outcome == "aborted" || outcome == "interrupted"):
 		return "interrupted", ""
+	case e.closed.Load() && (outcome == "aborted" || outcome == "interrupted" || outcome == "error"):
+		return "aborted", protocol.RunErrorRestarted // Shutdown ended the agent.
 	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}

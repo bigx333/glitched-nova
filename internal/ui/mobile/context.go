@@ -167,6 +167,25 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 	})
 }
 
+// renderCutOffNotice says above the composer that a restart ended the last run.
+func renderCutOffNotice(st *state.AppState, threadID string) {
+	chat.CutOffNotice(st, threadID, func(text string) {
+		ui.Column().Key("mobile-cut-off-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 4, 4, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center),
+				style.Background(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Soft })).
+				Children(func() {
+					theme.Icon("arrow.clockwise", 16, style.Palette.TextMuted).Style(style.NoShrink(true))
+					Label(Body, text, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0),
+						style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Ink }))
+					Button("mobile-cut-off-continue-"+threadID, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: chat.Continue}).OnClick(func() {
+						mygo.Haptics.Selection()
+						chat.ContinueCutOff(st, phoneRunCall(st), threadID)
+					})
+				})
+		})
+	})
+}
+
 // renderSandboxGitHubNotice says above the composer that agents on the
 // thread's sandbox can't use GitHub.
 func renderSandboxGitHubNotice(st *state.AppState, threadID string) {

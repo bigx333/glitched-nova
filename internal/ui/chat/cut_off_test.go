@@ -1,0 +1,83 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+type continueHub struct {
+	state.BaseBackend
+	sent []protocol.MessageSendParams
+	err  error
+}
+
+func (h *continueHub) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	h.sent = append(h.sent, p)
+	return protocol.MessageSendResult{}, h.err
+}
+
+func TestCutOffNotice(t *testing.T) {
+	h := &continueHub{}
+	st := state.NewAppState(h)
+	st.Connection = state.ConnConnected
+	th := protocol.Thread{ID: tid, Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: true, PermissionMode: protocol.PermissionSupervised}
+	show := func(th protocol.Thread) {
+		st.ShowThreads([]protocol.Thread{th})
+		st.Touch(state.DomainThreads)
+	}
+	show(th)
+	const text = "The hub restarted while the agent was working."
+	tt := ui.NewTester(func() {
+		ui.Text("chat")
+		CutOffNotice(st, tid, func(s string) { ui.Text(s) })
+	}, 400, 100)
+	defer tt.Close()
+	shows := func(want bool, when string) {
+		t.Helper()
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText(text) != want {
+			t.Errorf("%s: the notice shows: %v, want %v", when, !want, want)
+		}
+	}
+	shows(true, "after the restart")
+	if len(h.sent) != 0 {
+		t.Fatalf("it went on by itself: %+v", h.sent)
+	}
+
+	for name, change := range map[string]func(*protocol.Thread){
+		"stopped by the user": func(th *protocol.Thread) { th.LastRunCutOff = false },
+		"at work again":       func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" },
+		"done since":          func(th *protocol.Thread) { th.LastRunStatus = protocol.RunStatusCompleted },
+		"with a card":         func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWaiting },
+		"archived":            func(th *protocol.Thread) { th.Archived = true },
+	} {
+		other := th
+		change(&other)
+		show(other)
+		shows(false, name)
+	}
+	show(th)
+
+	run := func(_ time.Duration, call func(context.Context) error, then func(error)) {
+		then(call(context.Background()))
+	}
+	h.err = errors.New("offline")
+	ContinueCutOff(st, run, tid)
+	if len(st.Toasts) != 1 || len(h.sent) != 1 {
+		t.Fatalf("refused: toasts %+v, sent %+v", st.Toasts, h.sent)
+	}
+	shows(true, "refused")
+	h.err = nil
+	ContinueCutOff(st, run, tid)
+	if len(h.sent) != 2 || h.sent[1].ThreadID != tid || h.sent[1].Text == "" || h.sent[1].PermissionMode != "" {
+		t.Errorf("sent %+v", h.sent)
+	}
+}

@@ -498,6 +498,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderArchivedBanner(st, threadID)
+						renderCutOffBanner(st, threadID)
 						renderRateLimitBanner(st, threadID)
 						renderSandboxGitHubBanner(st, threadID)
 					})

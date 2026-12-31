@@ -273,6 +273,9 @@ const (
 	MessageHeld   MessageWait = "held"   // The user has to do something first.
 )
 
+// RunErrorRestarted is the error of a run that was aborted because Nova ended.
+const RunErrorRestarted = "daemon restarted before run completed"
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -468,6 +471,9 @@ type Thread struct {
 	// LastRunStatus is that of the latest run, also while it goes on. It is blank
 	// for a thread that never ran, or if the hub can't tell.
 	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunCutOff says that Nova restarted on the thread's machine during that
+	// run, which was over by it.
+	LastRunCutOff bool `json:"lastRunCutOff,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.

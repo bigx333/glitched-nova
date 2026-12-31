@@ -29,7 +29,7 @@ const threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || (r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `') FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
@@ -1907,6 +1907,20 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	return results[0].Changes, nil
 }
 
+// ClearLeftAttention takes the threads that wait for nobody out of "Needs you": an
+// agent that asked has ended with the Nova before. A card that is still open and an
+// autopilot that needs the user keep theirs. It also heals what earlier
+// restarts left.
+func (s *Store) ClearLeftAttention(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET needs_attention = 0 WHERE needs_attention = 1 AND active_run_id = ''
+			AND id NOT IN (SELECT thread_id FROM subagent_peers)
+			AND NOT EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = threads.id AND q.status = 'pending')
+			AND NOT EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = threads.id AND a.needs_user = 1)`,
+	}})
+	return err
+}
+
 func scanRun(r []any) protocol.Run {
 	run := protocol.Run{
 		ID:                asString(r[0]),
@@ -3560,6 +3574,8 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")
+		started, cutOff, _ := strings.Cut(started, " ")
+		thr.LastRunCutOff = cutOff == "1"
 		thr.LastRunStatus = protocol.RunStatus(status)
 		if ns, err := strconv.ParseInt(started, 10, 64); err == nil {
 			thr.LastRunStartedAt = asTimePtr(ns)
