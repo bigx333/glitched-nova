@@ -838,7 +838,7 @@ func renderDriveHistoryPanel(st *state.AppState, ds *drivePageState, activeVolID
 							})
 							theme.Body.Apply(ui.Text(nonEmpty(ver.Message, "Snapshot"))).Style(style.TextColor(style.Palette.Text))
 							ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-								theme.Tabular(theme.Small.Apply(ui.Textf("%d files", ver.FileCount))).Style(style.TextColor(style.Palette.TextMuted))
+								theme.Tabular(theme.Small.Apply(ui.Text(plural(ver.FileCount, "file", "files")))).Style(style.TextColor(style.Palette.TextMuted))
 								ui.Show(func() bool { return !isCur() }, func() {
 									theme.Button(fmt.Sprintf("drv-restore-%d", ver.Version), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Restore"}).OnClick(func() {
 										ds.AskRestore(st, activeVolID.Peek(), ver.Version)

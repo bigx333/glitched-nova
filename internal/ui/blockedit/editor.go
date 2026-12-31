@@ -18,6 +18,8 @@ type Options struct {
 	// OnKey sees a key before the editor does, as richtext's: true takes
 	// it.
 	OnKey func(key ui.Key, mods ui.Modifiers) bool
+	// KeyFirst is OnKey before code's own keys.
+	KeyFirst func(key ui.Key, mods ui.Modifiers) bool
 	// WindowKey gets the keys the editor keeps from rich text's
 	// formatting, which never reach the window's shortcuts, to run the
 	// window's action on one.
@@ -81,6 +83,9 @@ func Editor(d *Doc, o Options) ui.Element {
 		Space:        o.Space,
 		NoScrollbar:  o.NoScrollbar,
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+			if o.KeyFirst != nil && o.KeyFirst(key, mods) {
+				return true
+			}
 			// Code's keys come first: Enter in code never reaches the app.
 			if d.key(key, mods) {
 				return true

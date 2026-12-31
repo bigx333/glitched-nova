@@ -20,6 +20,8 @@ type composerEditor struct {
 	doc *blockedit.Doc
 	// synced is Draft as the editor last gave or took it.
 	synced string
+	chips  *MentionChips
+	text   string // the document's before the last edit
 }
 
 // document returns the editor's document, made from the draft the first
@@ -28,6 +30,7 @@ func (e *composerEditor) document(draft string) *blockedit.Doc {
 	if e.doc == nil {
 		e.doc = blockedit.New(draft)
 		e.synced = e.doc.Markdown()
+		e.text = e.doc.Document().Text().String()
 	}
 	return e.doc
 }
@@ -41,6 +44,12 @@ func (e *composerEditor) bind(draft *ui.Signal[string]) {
 		doc.Document().Text()
 		return doc.Document().Version()
 	}, func(uint64, uint64) {
+		text := doc.Document().Text().String()
+		if start, end, ok := e.chips.Cut(e.text, text); ok {
+			e.delete(start, end)
+			text = doc.Document().Text().String()
+		}
+		e.text = text
 		if md := doc.Markdown(); md != e.synced {
 			e.synced = md
 			draft.Set(md)
@@ -62,6 +71,7 @@ func (e *composerEditor) take(draft *ui.Signal[string], v string) {
 	}
 	e.doc.SetMarkdown(v)
 	e.synced = e.doc.Markdown()
+	e.text = e.doc.Document().Text().String()
 	e.caretToEnd()
 	if e.synced != v {
 		draft.Set(e.synced)
@@ -77,6 +87,7 @@ func (cs *composerState) resetDraft(s string) {
 	doc := cs.editor.document(s)
 	doc.Reset(s)
 	cs.editor.synced = doc.Markdown()
+	cs.editor.text = doc.Document().Text().String()
 	cs.Draft.Set(cs.editor.synced)
 }
 
@@ -89,12 +100,72 @@ func (e *composerEditor) caretToEnd() {
 	e.doc.Document().SetSelection(n, n)
 }
 
+// caretAtEnd reports whether the caret is at the end of the draft, with
+// nothing selected.
+func (e *composerEditor) caretAtEnd() bool {
+	anchor, caret := e.doc.Document().Selection()
+	return anchor == caret && caret == e.doc.Document().Text().Len()
+}
+
+func (e *composerEditor) delete(start, end int) {
+	e.doc.Document().Edit(func(ed *richtext.Edit) {
+		ed.Replace(start, end, richtext.Text{})
+		ed.Select(start, start)
+	})
+}
+
+// deleteChip has Backspace and Delete, of a character, a word or a selection,
+// take all of a chip that they reach into, as one step of undo.
+func (e *composerEditor) deleteChip(key ui.Key, mods ui.Modifiers) bool {
+	word := mods == ui.Ctrl || mods == ui.Alt
+	if key != ui.KeyBackspace && key != ui.KeyDelete || mods != 0 && !word {
+		return false
+	}
+	text := e.doc.Document().Text().String()
+	chips := e.chips.Ranges(text)
+	if len(chips) == 0 {
+		return false
+	}
+	anchor, caret := e.doc.Document().Selection()
+	start, end := min(anchor, caret), max(anchor, caret)
+	if start == end {
+		rs := []rune(text)
+		if key == ui.KeyBackspace {
+			for word && start > 0 && rs[start-1] == ' ' {
+				start--
+			}
+			start--
+		} else {
+			for word && end < len(rs) && rs[end] == ' ' {
+				end++
+			}
+			end++
+		}
+	}
+	from, to := start, end
+	for _, r := range chips {
+		if r[0] < end && start < r[1] {
+			from, to = min(from, r[0]), max(to, r[1])
+		}
+	}
+	if from == start && to == end {
+		return false
+	}
+	e.delete(from, to)
+	return true
+}
+
 // composerLineHeight is a line of the composer's text in DIPs, of its
 // font: the chat's prose.
 const (
 	composerEditorFontSize   = 14
 	composerEditorLineHeight = 1.55
 	composerLineHeight       = composerEditorFontSize * composerEditorLineHeight
+)
+
+const (
+	composerChipRadius = 4
+	composerChipPadX   = 3
 )
 
 // The editor is as tall as its text from two lines to ten, past which it
@@ -133,6 +204,8 @@ type composerSpanLook struct {
 	span   ui.Span
 	color  style.Color
 	weight style.Weight
+	chip   style.Color // the fill of a mention's chip
+	box    uint32      // tells chips apart
 }
 
 func composerPlainLooks(spans []ui.Span) []composerSpanLook {
@@ -148,13 +221,17 @@ func composerLooksSpans(looks []composerSpanLook) []ui.Span {
 	out := make([]ui.Span, len(looks))
 	for i, l := range looks {
 		s := l.span
-		if l.color.A != 0 || l.weight != 0 {
+		if l.color.A != 0 || l.weight != 0 || l.chip.A != 0 {
 			attrs := []style.Attr{s.Style}
 			if l.color.A != 0 {
 				attrs = append(attrs, style.TextColor(l.color))
 			}
 			if l.weight != 0 {
 				attrs = append(attrs, style.FontWeight(l.weight))
+			}
+			if l.chip.A != 0 {
+				attrs = append(attrs, style.Background(l.chip), style.Radius(composerChipRadius), style.Padding(1, composerChipPadX))
+				s.Box = l.box
 			}
 			s.Style = style.Of(attrs...)
 		}
@@ -191,6 +268,9 @@ func composerStyleLooks(spans []ui.Span, ranges []ui.TextRange, start int) []com
 				if r.Weight != 0 {
 					l.weight = r.Weight
 				}
+				if r.Background.A != 0 {
+					l.chip, l.box = r.Background, uint32(r.Start)+1
+				}
 			}
 		}
 		return l
@@ -208,7 +288,7 @@ func composerStyleLooks(spans []ui.Span, ranges []ui.TextRange, start int) []com
 			l := lookAt(s, at)
 			if i == 0 {
 				cur = l
-			} else if l.color != cur.color || l.weight != cur.weight {
+			} else if l.color != cur.color || l.weight != cur.weight || l.box != cur.box {
 				cur.span.Text = s.Text[from:i]
 				out = append(out, cur)
 				from, cur = i, l

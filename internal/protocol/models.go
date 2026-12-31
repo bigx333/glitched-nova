@@ -616,6 +616,9 @@ const (
 	TurnPhaseFailed  TurnItemPhase = "failed"
 )
 
+// DeniedByUser is the Error of a tool call that the user refused without a word.
+const DeniedByUser = "Denied by user"
+
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
 // JSONL journal at JournalOffset.
