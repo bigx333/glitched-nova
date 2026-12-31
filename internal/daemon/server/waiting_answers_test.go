@@ -205,24 +205,28 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 	for name, c := range map[string]struct {
 		killed   bool
 		decision string
+		note     string
 		want     string
 	}{
-		"killed, allow":  {true, "allow", "grants no permission"},
-		"stopped, allow": {false, "always", "grants no permission"},
-		"killed, deny":   {true, "deny", "Go on without it."},
-		"stopped, deny":  {false, "deny", "Go on without it."},
+		"killed, allow":  {true, "allow", "", "grants no permission"},
+		"stopped, allow": {false, "always", "", "grants no permission"},
+		"killed, deny":   {true, "deny", "Keep the build", "Go on without it."},
+		"stopped, deny":  {false, "deny", "", "Go on without it."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
 			card := h.askAndSleep()
+			if card.ProviderID == "" {
+				t.Error("the card doesn't name its agent")
+			}
 			h.restsAfterRestart()
 			h.restartPeer(c.killed, asksToRun("rm -r build"))
-			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
+			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision, Note: c.note})
 			h.awaitWake()
 			h.wake()
 			h.awaitArrived(c.want)
-			if got := h.arrived()[0]; !strings.Contains(got, `"rm -r build"`) {
+			if got := h.arrived()[0]; !strings.Contains(got, `"rm -r build"`) || !strings.HasSuffix(got, c.note) {
 				t.Errorf("the agent was told %q", got)
 			}
 			// The same command needs a new answer.

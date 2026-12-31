@@ -724,7 +724,8 @@ func (s ClusterStats) How() string {
 // Denied reports whether the user didn't let a tool call run. Nothing went wrong
 // then.
 func Denied(it protocol.TurnItem) bool {
-	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+	msg := strings.TrimSpace(it.Error)
+	return it.Phase == protocol.TurnPhaseFailed && (msg == protocol.DeniedByUser || strings.HasPrefix(msg, protocol.DeniedWithReason))
 }
 
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".

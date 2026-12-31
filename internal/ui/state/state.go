@@ -325,6 +325,10 @@ type AppState struct {
 	asyncDispatch func(func())
 
 	keyboard   keyboardAsk
+	cardAnswered struct { // see CardAnswered
+		thread string
+		at     time.Time
+	}
 	byKeyboard bool // see ByKeyboard
 	// Typing reports whether the user is in a field that takes text.
 	Typing func() bool
