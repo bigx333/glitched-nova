@@ -171,6 +171,7 @@ type hubForms struct {
 	addingProject              bool // see addProject
 	picksBeforeAdding          *draftPicks
 	folderOf                   protocol.Project // see changeFolder
+	pathBeforeChanging         string           // typed to add a project
 	projectSheetSession        int              // counts the times the sheet was opened, closed or left
 	projectAdding              string           // the project that ProjectActionBusy adds
 	projectAddingAt            projectPlace     // where that was asked for

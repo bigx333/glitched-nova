@@ -46,6 +46,8 @@ func (h *folderHub) Call(ctx context.Context, method string, params, result any)
 func TestChangeFolderOnThePhone(t *testing.T) {
 	st, sh, tt, id := projectPhone(t)
 	sh.DraftHostID, sh.DraftProjectID = "host-x", "proj-1"
+	sh.remotePathSig.Set("/typed/to/add")
+	sh.ProjectBrowsePath = "/on/another/machine"
 	hub := &folderHub{Backend: st.Backend, project: st.Projects[0], refuse: true}
 	st.Backend = hub
 	sh.openPage(projectsPage, "")
@@ -63,6 +65,9 @@ func TestChangeFolderOnThePhone(t *testing.T) {
 	if !tt.HasText("Change folder") || tt.HasText("Target host") || tt.HasText("Initialize Git repository") || tt.HasText("Clone URL") {
 		t.Fatalf("the sheet: %q", tt.Texts())
 	}
+	if says("/on/another/machine") {
+		t.Error("it offers a folder of another machine")
+	}
 	tapByLabel(t, tt, "Use this folder")
 	advanceFrames(tt, 300*time.Millisecond)
 	tapByLabel(t, tt, "Change to this folder")
@@ -78,6 +83,9 @@ func TestChangeFolderOnThePhone(t *testing.T) {
 	}
 	if sh.ProjectSheetOpen || sh.addingProject || sh.folderOf.ID != "" || sh.Page != (PageRef{projectsPage, id}) {
 		t.Errorf("sheet %v, on %+v", sh.ProjectSheetOpen, sh.Page)
+	}
+	if got := sh.remotePathSig.Peek(); got != "/typed/to/add" {
+		t.Errorf("the path of the project to add is %q", got)
 	}
 	if sh.DraftHostID != "host-x" || sh.DraftProjectID != "proj-1" {
 		t.Errorf("the next chat is on %q in %q", sh.DraftHostID, sh.DraftProjectID)

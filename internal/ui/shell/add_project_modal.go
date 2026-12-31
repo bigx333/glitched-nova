@@ -1590,6 +1590,9 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 }
 
 func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID, dirPath string) {
+	if ms != nil && ms.FolderOf != "" {
+		return // Nothing of it is shown.
+	}
 	if st == nil || st.Backend == nil || ms == nil {
 		return
 	}
@@ -1974,8 +1977,9 @@ func changeFolderFromModal(st *state.AppState, ms *addProjectModalState, rootPat
 	ms.FolderSubmitting, ms.FolderError = true, ""
 	ms.touch()
 	var now protocol.Project
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectSetFolder, protocol.ProjectSetFolderParams{ID: ms.FolderOf, RootPath: rootPath}, &now)
+	hub, run := st.OnHub(st.RunAsync)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodProjectSetFolder, protocol.ProjectSetFolderParams{ID: ms.FolderOf, RootPath: rootPath}, &now)
 	}, func(err error) {
 		ms.FolderSubmitting = false
 		open := st.AddProjectModal.Open && st.AddProjectModal.OpenSeq == ms.OpenSeq

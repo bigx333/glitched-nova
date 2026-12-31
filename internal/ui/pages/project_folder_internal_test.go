@@ -45,3 +45,27 @@ func TestProjectPageSaysThatTheFolderIsGone(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// An answer that comes after that to a later look doesn't count.
+func TestOldAnswerAboutTheFolder(t *testing.T) {
+	var again func()
+	st, pg, _ := newHookEnv(t, &hookBackend{call: func(_ string, params, result any) error {
+		p, ok := params.(protocol.ProjectInspectDirParams)
+		if !ok {
+			return errNo
+		}
+		look := again
+		if again = nil; look != nil {
+			look()
+		}
+		*result.(*protocol.ProjectInspectDirResult) = protocol.ProjectInspectDirResult{Path: p.Path, IsDir: look == nil}
+		return nil
+	}})
+	st.Projects = []protocol.Project{{ID: "p", Name: "p", RootPath: "/p"}}
+	ss := &pg.Settings.projectSettingsState
+	again = func() { ss.fetchFolder(st, "p") }
+	ss.fetchFolder(st, "p")
+	if f := ss.folders["p"]; f.path != "/p" || f.gone {
+		t.Errorf("the page goes by %+v", f)
+	}
+}

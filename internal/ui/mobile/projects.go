@@ -59,9 +59,10 @@ func (s *Shell) addProject() {
 
 // changeFolder opens the sheet to choose another folder for a project.
 func (s *Shell) changeFolder(p protocol.Project) {
-	s.folderOf = p
+	s.folderOf, s.pathBeforeChanging = p, s.remotePathSig.Peek()
 	s.RemotePathInput = ""
 	s.remotePathSig.Set("")
+	s.resetProjectSheetCache() // It can be of another machine.
 	s.addProject()
 	s.ProjectSheetMode = 2
 }
@@ -71,12 +72,12 @@ func setProjectFolder(st *state.AppState, s *Shell) {
 	if to == "" || s.ProjectActionBusy {
 		return
 	}
-	session := s.startProjectAction(st, to)
+	session, params := s.startProjectAction(st, to), protocol.ProjectSetFolderParams{ID: s.folderOf.ID, RootPath: to}
 	var now protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodProjectSetFolder, protocol.ProjectSetFolderParams{ID: s.folderOf.ID, RootPath: to}, &now)
+		return hub.Call(ctx, protocol.MethodProjectSetFolder, params, &now)
 	}, func(err error) {
-		if !s.endProjectAction(st, session, err) {
+		if !s.endSheetAction(st, session, err, "Folder not changed") {
 			return
 		}
 		st.UpsertProject(now)
@@ -94,6 +95,10 @@ func (s *Shell) projectSheetClosed() {
 		return
 	}
 	s.setPicks(*s.picksBeforeAdding)
+	if s.folderOf.ID != "" {
+		s.RemotePathInput = s.pathBeforeChanging
+		s.remotePathSig.Set(s.pathBeforeChanging)
+	}
 	s.picksBeforeAdding, s.addingProject, s.folderOf = nil, false, protocol.Project{}
 	s.touch()
 }

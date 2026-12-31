@@ -47,6 +47,7 @@ type projectSettingsState struct {
 
 	projRev *ui.Signal[int]
 	folders map[string]projectFolder // By project.
+	asked   int                      // for a folder
 
 	issueSync *issueSyncForm
 }
@@ -237,6 +238,8 @@ func (ss *projectSettingsState) listEmpty(list, none, failed string) func() stri
 // fetchFolder asks the project's machine about its folder.
 func (ss *projectSettingsState) fetchFolder(st *state.AppState, pid string) {
 	delete(ss.folders, pid)
+	ss.asked++
+	mine := ss.asked
 	p, _ := findProject(st, pid)
 	if p.RootPath == "" || st.IsCloudProviderHost(p.HostID) {
 		return
@@ -245,7 +248,7 @@ func (ss *projectSettingsState) fetchFolder(st *state.AppState, pid string) {
 	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: p.HostID, Path: p.RootPath}, &res)
 	}, func(err error) {
-		if now, _ := findProject(st, pid); err != nil || res.Path == "" || now.RootPath != p.RootPath {
+		if mine != ss.asked || err != nil || res.Path == "" {
 			return
 		}
 		ss.folders[pid] = projectFolder{p.RootPath, !res.IsDir, res.CutOffWorktrees}

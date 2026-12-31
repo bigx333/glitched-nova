@@ -1200,6 +1200,9 @@ func TestChangeFolderDialog(t *testing.T) {
 	if !st.AddProjectModal.Open || !tt.HasText("The project api already uses it.") || st.Projects[0].RootPath != "/srv/old" {
 		t.Fatalf("a refusal: %q", tt.Texts())
 	}
+	if len(mb.inspectDirCalls) != 0 {
+		t.Errorf("it looked at folders for nothing: %+v", mb.inspectDirCalls)
+	}
 	mb.setFolderErr = nil
 	click("Confirm Change Folder")
 	if want := (protocol.ProjectSetFolderParams{ID: "p1", RootPath: "/srv/repos/shop"}); len(mb.setFolderCalls) != 2 || mb.setFolderCalls[1] != want {
