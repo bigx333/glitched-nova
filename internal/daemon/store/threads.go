@@ -2792,6 +2792,12 @@ func hydrateMessageVersionsConn(ctx context.Context, db *sqlite.DB, msg *protoco
 
 // UpsertTurnItem inserts or updates a render-only tool/command/edit activity item.
 func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (protocol.TurnItem, error) {
+	return s.UpsertToolCall(ctx, item, "")
+}
+
+// UpsertToolCall is UpsertTurnItem for a call with its arguments, as JSON. ""
+// leaves those that are stored.
+func (s *Store) UpsertToolCall(ctx context.Context, item protocol.TurnItem, input string) (protocol.TurnItem, error) {
 	if item.ThreadID == "" || item.Kind == "" {
 		return protocol.TurnItem{}, fmt.Errorf("%w: threadId and kind are required", ErrInvalidInput)
 	}
@@ -2811,7 +2817,11 @@ func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (pro
 	if err != nil {
 		return protocol.TurnItem{}, err
 	}
-	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt})
+	stmts := []sqlite.Statement{stmt}
+	if input != "" {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE turn_items SET input_json = ? WHERE id = ?`, Args: []any{input, item.ID}})
+	}
+	_, err = s.WriteTx(ctx, stmts)
 	return item, err
 }
 

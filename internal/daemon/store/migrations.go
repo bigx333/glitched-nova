@@ -1435,7 +1435,7 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
-		Version:    42,
+		Version:    44,
 		Name:       "tool_input",
 		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},
 	},
