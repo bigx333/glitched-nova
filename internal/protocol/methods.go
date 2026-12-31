@@ -820,6 +820,9 @@ type ThreadToggleParams struct {
 type ThreadMarkReadParams struct {
 	ID     string `json:"id"`
 	Unread bool   `json:"unread,omitempty"`
+	// AnsweredAt is that of the thread that the user saw: a later answer stays
+	// unread. Without it, all there is counts as read.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 }
 
 type ThreadForkParams struct {
@@ -1414,6 +1417,9 @@ type GitDiffParams struct {
 	FromSHA      string    `json:"fromSha,omitempty"`
 	ToSHA        string    `json:"toSha,omitempty"`
 	Path         string    `json:"path,omitempty"`
+	// Recount only has the hub count the uncommitted changes again, soon and never
+	// twice at once. A git_change event tells the number if it is another one.
+	Recount bool `json:"recount,omitempty"`
 }
 
 type GitDiffResult struct {

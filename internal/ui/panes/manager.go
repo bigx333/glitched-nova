@@ -590,17 +590,8 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	if th, ok := st.KnownThread(threadID); ok && th != nil {
-		if strings.TrimSpace(th.WorktreePath) != "" {
-			return th.WorktreePath
-		}
-		if pr, ok := st.ProjectOfThread(th); ok {
-			return pr.RootPath
-		}
-	}
-	// Never another project's folder: what is written, committed or deleted
-	// there would be someone else's.
-	return ""
+	th, _ := st.KnownThread(threadID)
+	return st.ThreadFolder(th)
 }
 
 // projectForThread returns the Project associated with threadID, if any.
