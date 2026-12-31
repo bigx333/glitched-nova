@@ -47,4 +47,20 @@ func TestPromptRowFollowsKeysNotReplyHeight(t *testing.T) {
 	if got := p.used(500); got != 13 || lookups != 2 {
 		t.Errorf("after loading earlier rows, used %v, lookups %d", got, lookups)
 	}
+	// The top visible row can move independently of the prompt, or go
+	// away when a turn folds. Row zero must be distinct from a missing key.
+	if i, ok := p.order.Peek().index["old"]; !ok || i != 1 {
+		t.Errorf("reading row after loading earlier rows = %v, %v", i, ok)
+	}
+	keys.Set([]string{"old", "reply", RoomKey})
+	if i, ok := p.order.Peek().index["old"]; !ok || i != 0 {
+		t.Errorf("first reading row = %v, %v", i, ok)
+	}
+	if got := p.used(500); got != 500 {
+		t.Errorf("used %v with no prompt in the list", got)
+	}
+	keys.Set([]string{"reply", RoomKey})
+	if _, ok := p.order.Peek().index["old"]; ok {
+		t.Error("kept a reading row that went away")
+	}
 }
