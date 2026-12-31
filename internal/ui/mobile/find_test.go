@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
 )
 
 func findOnPhone(t *testing.T, tt *ui.Tester, query string) {
