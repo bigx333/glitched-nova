@@ -242,12 +242,9 @@ func (s *AppState) LeftNewThread() (projectID string, ok bool) {
 }
 
 // ForgetHubDrafts drops the drafts of a hub that was removed.
-func (s *AppState) ForgetHubDrafts(hubID string) {
-	DropHubDrafts(s.drafts.byKey, hubID)
-	s.draftsChanged()
-}
+func (s *AppState) ForgetHubDrafts(hubID string) { s.editDrafts().ForgetHub(hubID) }
 
 // DropHubDrafts takes the drafts of hubID out of drafts.
-func DropHubDrafts(drafts map[string]ComposerDraft, hubID string) {
-	maps.DeleteFunc(drafts, func(key string, _ ComposerDraft) bool { return strings.HasPrefix(key, DraftKey(hubID, "")) })
+func DropHubDrafts[T any](drafts map[string]T, hubID string) {
+	maps.DeleteFunc(drafts, func(key string, _ T) bool { return strings.HasPrefix(key, DraftKey(hubID, "")) })
 }
