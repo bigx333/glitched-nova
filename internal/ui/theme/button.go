@@ -40,29 +40,43 @@ type ButtonSpec struct {
 	Disabled bool
 }
 
-// buttonFace is the resolved look of a variant in one palette.
+// buttonFace holds the fills and label colors of one button.
 type buttonFace struct {
-	bg, hover, pressed s.Color
-	fg, fgHover        s.Color
-	border             s.Color
-	raised             bool // top highlight, hover glow and press scale
+	bg, hover, pressed                 s.Color
+	fg, fgHover, fgPressed, fgDisabled s.Color
 }
 
-func buttonFaceOf(p Palette, v ButtonVariant) buttonFace {
+func buttonFaceOf(p Palette, v ButtonVariant, active bool, surface s.Color) buttonFace {
+	f := buttonFace{bg: p.Card, hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card)}
+	ink, hoverInk := p.Text, p.Text
 	switch v {
 	case ButtonPrimary:
-		return buttonFace{bg: p.Accent, hover: p.AccentHover, pressed: p.AccentPressed, fg: p.AccentText, fgHover: p.AccentText, raised: true}
+		f.bg, f.hover, f.pressed = p.Accent, p.AccentHover, p.AccentPressed
+		ink, hoverInk = p.AccentText, p.AccentText
 	case ButtonGhost:
-		return buttonFace{hover: p.Hover, pressed: p.SurfacePressed, fg: p.TextSecondary, fgHover: p.Text}
-	case ButtonDanger:
-		return buttonFace{hover: p.DangerSoft, pressed: p.Danger.Alpha(0.2), fg: p.DangerInk, fgHover: p.DangerInk}
+		f.bg, ink = s.Transparent, p.TextSecondary
+	case ButtonDanger, ButtonDangerCharged:
+		f.hover, hoverInk = p.DangerSoft, p.DangerInk
+		if v == ButtonDanger {
+			f.bg, ink, f.pressed = s.Transparent, p.DangerInk, p.Danger.Alpha(0.20)
+		} else {
+			f.pressed = p.Danger.Alpha(0.22)
+		}
 	case ButtonDangerFilled:
 		white := s.Hex("#ffffff")
-		return buttonFace{bg: p.DangerDeep, hover: p.DangerDeep.Mix(white, 0.10), pressed: p.DangerDeep.Mix(s.Hex("#000000"), 0.12), fg: white, fgHover: white, raised: true}
-	case ButtonDangerCharged:
-		return buttonFace{bg: p.Card, hover: Over(p.DangerSoft, p.Card), pressed: Over(p.Danger.Alpha(0.22), p.Card), fg: p.Text, fgHover: p.DangerInk, border: p.Border}
+		f.bg = p.DangerDeep
+		f.hover = ensureContrast(p.DangerDeep.Mix(white, 0.10), white, ContrastText)
+		f.pressed = p.DangerDeep.Mix(s.Hex("#000000"), 0.12)
+		ink, hoverInk = white, white
 	}
-	return buttonFace{bg: p.Card, hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card), fg: p.Text, fgHover: p.Text, border: p.Border}
+	if active {
+		f.bg, ink = p.Active, p.Text
+	}
+	f.fg = InkOn(ink, f.bg, surface)
+	f.fgHover = InkOn(hoverInk, f.hover, surface)
+	f.fgPressed = InkOn(hoverInk, f.pressed, surface)
+	f.fgDisabled = InkOn(p.TextMuted, p.Hover, surface)
+	return f
 }
 
 // ButtonFrame builds a button of the given variant and size with no content,
@@ -70,31 +84,16 @@ func buttonFaceOf(p Palette, v ButtonVariant) buttonFace {
 // style and color; attach OnClick on the result. A nil key keeps the positional
 // identity.
 func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Element {
-	b, _ := buttonFrame(key, variant, size, active)
-	return b
-}
-
-func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Element, s.Color) {
 	sz := sizeTable[size]
-	b := ui.ButtonBase()
+	b := ui.ButtonBase().DimDisabled(false)
 	if key != nil {
 		b.Key(key)
 	}
 
-	bgFn := func() s.Color {
-		p := Current()
-		if active {
-			return p.Active
-		}
-		return buttonFaceOf(p, variant).bg
-	}
-	fgFn := func() s.Color {
-		p := Current()
-		if active {
-			return p.Text
-		}
-		return buttonFaceOf(p, variant).fg
-	}
+	surface := ButtonSurface()
+	face := func(p Palette) buttonFace { return buttonFaceOf(p, variant, active, surface(p)) }
+	bgFn := func() s.Color { return face(Current()).bg }
+	fgFn := func() s.Color { return face(Current()).fg }
 
 	hasBorder := variant == ButtonSecondary || variant == ButtonDangerCharged
 	raised := variant == ButtonPrimary || variant == ButtonDangerFilled
@@ -111,6 +110,16 @@ func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Ele
 		sz.text.StyleAttr(),
 		s.Background(bgFn),
 		s.TextColor(fgFn),
+		// State attributes need concrete colors, resolved together on theme changes.
+		s.Dynamic(func() s.Attr {
+			p := Current()
+			f := face(p)
+			return s.Of(
+				s.Hover(s.Background(f.hover), s.TextColor(f.fgHover)),
+				s.Pressed(s.Background(f.pressed), s.TextColor(f.fgPressed)),
+				s.Disabled(s.Background(p.Hover), s.TextColor(f.fgDisabled)),
+			)
+		}),
 		PressFade,
 	}
 	if hasBorder {
@@ -120,54 +129,35 @@ func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Ele
 		attrs = append(attrs, s.Shadow(s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.18), Inset: true}))
 	}
 
-	// State attributes cannot take closures; use palette tokens so mounted
-	// buttons follow Light/Dark and custom theme switches.
-	var hoverBg, pressedBg, hoverFg, fgToken s.Color
-	switch variant {
-	case ButtonPrimary:
-		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.AccentHover, s.Palette.AccentPressed, s.Palette.AccentText, s.Palette.AccentText
-	case ButtonGhost:
-		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Palette.Text, s.Palette.TextMuted
-	case ButtonDanger:
-		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.Danger.Alpha(0.12), s.Palette.Danger.Alpha(0.20), s.Palette.Danger, s.Palette.Danger
-	case ButtonDangerFilled:
-		white := s.Hex("#ffffff")
-		p := ui.Untrack(Current)
-		f := buttonFaceOf(p, variant)
-		hoverBg, pressedBg, hoverFg, fgToken = f.hover, f.pressed, white, white
-	case ButtonDangerCharged:
-		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.Danger.Alpha(0.12), s.Palette.Danger.Alpha(0.22), s.Palette.Danger, s.Palette.Text
-	default:
-		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Palette.Text, s.Palette.Text
-	}
-	if active {
-		fgToken = s.Palette.Text
-	}
-
-	hoverAttrs := []s.Attr{s.Background(hoverBg), s.TextColor(hoverFg)}
-	if raised && variant == ButtonPrimary {
-		hoverAttrs = append(hoverAttrs, s.Shadow(
+	if variant == ButtonPrimary {
+		attrs = append(attrs, s.Hover(s.Shadow(
 			s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.18), Inset: true},
 			s.BoxShadow{Y: 4, Blur: 14, Color: s.Palette.Accent.Alpha(0.32)},
-		))
+		)))
 	}
-	pressedAttrs := []s.Attr{s.Background(pressedBg), s.TextColor(hoverFg)}
 	if raised && !ReduceMotion() {
-		pressedAttrs = append(pressedAttrs, s.Scale(0.97))
+		attrs = append(attrs, s.Pressed(s.Scale(0.97)))
 	}
-	attrs = append(attrs, s.Hover(hoverAttrs...), s.Pressed(pressedAttrs...))
 	b.Style(attrs...)
 
 	if variant == ButtonDangerCharged {
 		dangerCharge(b, ui.Untrack(Current))
 	}
-	return b, fgToken
+	return b
 }
 
 // Button builds a standard button from spec. Attach OnClick on the result.
 func Button(key any, spec ButtonSpec) ui.Element {
 	sz := sizeTable[spec.Size]
-	b, fg := buttonFrame(key, spec.Variant, spec.Size, spec.Active)
+	b := ButtonFrame(key, spec.Variant, spec.Size, spec.Active)
+	surface := ButtonSurface()
+	var fg Role = func(p Palette) s.Color {
+		f := buttonFaceOf(p, spec.Variant, spec.Active, surface(p))
+		if spec.Disabled {
+			return f.fgDisabled
+		}
+		return f.fg
+	}
 	if spec.Label == "" {
 		b.Style(s.Width(sz.height), s.Padding(0))
 	}
@@ -195,7 +185,7 @@ func Button(key any, spec ButtonSpec) ui.Element {
 			for _, k := range spec.Keys {
 				hint += k
 			}
-			Caption.Apply(ui.Text(hint)).Style(s.TextColor(fg.Alpha(0.7)), s.SingleLine(true))
+			Caption.Apply(ui.Text(hint)).Style(s.SingleLine(true))
 		}
 	})
 	return b

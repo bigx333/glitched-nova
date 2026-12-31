@@ -340,8 +340,14 @@ func (p Palette) ContextSegmentColor(id string) style.Color {
 	return p.TextFaint
 }
 
-// inkSurface is the surface on which text contrast is hardest to reach: the
-// lightest of the ladder in dark mode, the darkest in light mode.
+// InkOn keeps a label legible on the fill of the current button state.
+// Translucent fills take their backdrop from the surface holding the button.
+func InkOn(ink, fill, surface style.Color) style.Color {
+	return ensureContrast(ink, Over(fill, surface), ContrastText)
+}
+
+// inkSurface sets the shared text ranks on the main surfaces. A popover
+// can need the opposite ink in a custom theme, so it resolves its own text.
 func (p Palette) inkSurface() style.Color {
 	worst := p.Panel
 	for _, s := range []style.Color{p.Card, p.Chrome} {
@@ -526,6 +532,10 @@ func newPalette(dark bool, l ladder, accent style.Color) Palette {
 	p.Text = ensureContrast(p.Text, worst, 7)
 	p.TextSecondary = ensureContrast(p.TextSecondary, worst, ContrastText)
 	p.TextMuted = ensureContrast(p.TextMuted, worst, ContrastText)
+	// On a mid-tone surface the contrast steps can land on the same gray.
+	if ContrastRatio(p.TextSecondary, worst) <= ContrastRatio(p.TextMuted, worst) {
+		p.TextSecondary = p.TextMuted.Mix(p.Text, 0.5)
+	}
 	p.TextFaint = ensureContrast(p.TextFaint, worst, ContrastFaint)
 	p.TabInactiveText = p.TextMuted
 	p.TabHoverText = p.Text

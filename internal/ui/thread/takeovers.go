@@ -355,7 +355,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 func renderTakeoverBar(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
 	expand := func() { ts.Minimized.Set(false) }
 
-	bar := ui.Row().Key("takeover-bar-"+threadID).
+	bar := theme.SurfaceRow(theme.Roles.Popover).Key("takeover-bar-"+threadID).
 		Style(s.Width(s.Fill), s.Height(theme.SizeLarge.Height()+theme.Space4), s.Padding(0, theme.Space6, 0, theme.Space12), s.Align(s.Center), s.Gap(theme.Space6))
 	theme.PopoverSurface(bar, theme.Palette{})
 
@@ -426,7 +426,7 @@ const takeoverAccentWidth float32 = 3
 // along its start, and body padded inside it. In another chat than that of the
 // thread that asks, it first says which thread that is and where it runs.
 func takeoverCard(st *state.AppState, key, threadID string, req protocol.RuntimeRequest, body func()) ui.Element {
-	card := ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip))
+	card := theme.SurfaceRow(theme.Roles.Popover).Key(key).Style(s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip))
 	theme.PopoverSurface(card, theme.Palette{})
 	return card.Children(func() {
 		ui.Box().Style(s.Width(takeoverAccentWidth), s.Background(func() s.Color { return theme.Current().Warning }), s.NoShrink(true))
