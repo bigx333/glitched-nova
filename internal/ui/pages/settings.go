@@ -812,7 +812,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
-			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
+			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity). A sandbox that goes to sleep before that doesn't compact.",
 			"compact cache expire idle 200k claude gemini antigravity",
 			q,
 			pal,

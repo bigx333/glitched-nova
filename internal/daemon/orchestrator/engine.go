@@ -272,6 +272,7 @@ type Engine struct {
 	compactCheck       chan string
 	compactRescan      chan struct{}
 	compactDueCh       chan compactDue
+	compactClock       <-chan time.Time // in tests, instead of every compactClockCheck
 	compactDone        chan string
 	compactMu          sync.Mutex
 	activeCompactions  map[string]*activeIdleCompaction
