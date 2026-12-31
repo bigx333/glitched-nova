@@ -1181,7 +1181,12 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
-	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
+	// PERM-13. Reading the access picker should explain each choice.
+	for _, want := range []string{
+		"Supervised", "Ask before file edits and most commands",
+		"Auto-accept edits", "Edit files without asking; other actions may still ask",
+		"Full access", "Run commands and edit files without asking",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
