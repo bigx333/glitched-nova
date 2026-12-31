@@ -39,7 +39,7 @@ const hostSelectCols = `
 	tls_required, token_header, extra_headers_json, ssh_json, ` + ownSandboxProjects + `,
 	enabled, has_token, platform, arch, hostname, version, build_id,
 	protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
-	last_error, last_seen_at, created_at, updated_at`
+	last_error, last_seen_at, created_at, updated_at, machine_id`
 
 // --- Hosts ---
 
@@ -195,13 +195,13 @@ func hostStatement(h *protocol.Host) (sqlite.Statement, error) {
 			tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
 			enabled, has_token, platform, arch, hostname, version, build_id,
 			protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
-			last_error, last_seen_at, created_at, updated_at
+			last_error, last_seen_at, created_at, updated_at, machine_id
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?
+			?, ?, ?, ?, ?
 		) ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			kind = excluded.kind,
@@ -230,14 +230,15 @@ func hostStatement(h *protocol.Host) (sqlite.Statement, error) {
 			active_terminals = excluded.active_terminals,
 			last_error = excluded.last_error,
 			last_seen_at = excluded.last_seen_at,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at,
+			machine_id = CASE machine_id WHEN '' THEN excluded.machine_id ELSE machine_id END`,
 		Args: []any{
 			h.ID, h.Name, string(h.Kind), string(h.Transport), string(h.Status), boolToInt(h.IsLocal),
 			h.Address, h.HTTPURL, h.WSURL,
 			boolToInt(h.TLSRequired), h.TokenHeader, extraHeadersJSON, sshJSON, sandboxJSON,
 			boolToInt(h.Enabled), boolToInt(h.HasToken), h.Platform, h.Arch, h.Hostname, h.Version, h.BuildID,
 			h.ProtocolVersion, capsJSON, h.LatencyMs, h.ActiveRuns, h.ActiveTerminals,
-			h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
+			h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt), h.MachineID,
 		},
 	}, nil
 }
@@ -371,6 +372,7 @@ func scanHost(r []any) protocol.Host {
 		LastSeenAt:      asTimePtr(r[27]),
 		CreatedAt:       asTime(r[28]),
 		UpdatedAt:       asTime(r[29]),
+		MachineID:       asString(r[30]),
 	}
 	if s := asString(r[11]); s != "" {
 		_ = unmarshalJSONString(s, &h.ExtraHeaders)

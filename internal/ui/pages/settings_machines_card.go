@@ -791,9 +791,19 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 		},
 	}
 	var added protocol.Host
+	var away error
 	ss.HubActionBusy.Set(true)
 	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodHostAdd, params, &added)
+		if err := hub.Call(ctx, protocol.MethodHostAdd, params, &added); err != nil || added.ID == "" {
+			return err
+		}
+		connected := added
+		if away = hub.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: added.ID}, &connected); away == nil {
+			added = connected
+		} else { // It stays, and Connect tries again.
+			added.Status, added.LastError = protocol.HostStatusError, away.Error()
+		}
+		return nil
 	}, func(err error) {
 		ss.HubActionBusy.Set(false)
 		if err != nil {
@@ -809,6 +819,10 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 		st.UpsertHost(added)
 		ss.resetMachineDraft()
 		st.Touch(state.DomainData)
+		if away != nil {
+			st.PushToast(state.ToastWarning, added.Name+" was added, but isn't connected", away.Error())
+			return
+		}
 		st.PushToast(state.ToastSuccess, "Machine added", added.Name)
 	})
 }

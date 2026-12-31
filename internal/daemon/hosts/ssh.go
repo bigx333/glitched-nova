@@ -261,7 +261,6 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 		remotePort = DefaultRemoteNovadPort
 	}
 	args := []string{
-		"-N",
 		"-T",
 		"-o", "BatchMode=yes",
 		"-o", "ExitOnForwardFailure=no",
@@ -276,12 +275,38 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 	if idFile := strings.TrimSpace(cfg.IdentityFile); idFile != "" {
 		args = append(args, "-i", idFile)
 	}
-	args = append(args,
-		"-L", fmt.Sprintf("%s:127.0.0.1:%d", socket, remotePort),
-		"--",
-		strings.TrimSpace(cfg.Target),
-	)
-	return args
+	if socket != "" {
+		args = append(args, "-N", "-L", fmt.Sprintf("%s:127.0.0.1:%d", socket, remotePort))
+	} else {
+		args = append(args, "-o", "ClearAllForwardings=yes")
+	}
+	return append(args, "--", strings.TrimSpace(cfg.Target))
+}
+
+// run has sh run script on the machine, and returns what that wrote to stdout
+// and its exit code. The error has only what came from stderr.
+func (m *SSHTunnelManager) run(ctx context.Context, cfg protocol.HostSSHConfig, script string) (string, int, error) {
+	if err := ValidateSSHConfig(cfg); err != nil {
+		return "", 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, sshCommandTimeout)
+	defer cancel()
+	defer context.AfterFunc(m.ctx, cancel)()
+	build := BuildSSHArgs
+	if m.buildArgs != nil {
+		build = m.buildArgs
+	}
+	cmd := exec.CommandContext(ctx, m.sshBin, append(build("", cfg), "sh")...)
+	if len(m.extraEnv) > 0 {
+		cmd.Env = append(cmd.Environ(), m.extraEnv...)
+	}
+	stdout, stderr := newCappedBuffer(maxSSHStderrBytes), newCappedBuffer(maxSSHStderrBytes)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(script), stdout, stderr, time.Second
+	err := cmd.Run()
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), cmd.ProcessState.ExitCode(), err
 }
 
 // Open establishes (or reuses an existing live) SSH loopback tunnel for hostID.

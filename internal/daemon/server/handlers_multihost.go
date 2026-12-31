@@ -470,7 +470,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		h, err := s.hosts.Connect(ctx, p.ID)
+		h, err := s.hosts.Connect(hosts.MaySignIn(ctx), p.ID)
 		if err != nil {
 			return nil, err
 		}

@@ -1396,6 +1396,11 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_push_outbox_open ON push_outbox(next_at) WHERE done_at IS NULL`,
 		},
 	},
+	{
+		Version:    38,
+		Name:       "hosts_machine_id",
+		Statements: []string{`ALTER TABLE hosts ADD COLUMN machine_id TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

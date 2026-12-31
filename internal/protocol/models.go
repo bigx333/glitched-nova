@@ -1940,6 +1940,7 @@ type HostSandboxMeta struct {
 // Raw auth tokens are never exposed in read models; only HasToken is returned.
 type Host struct {
 	ID              string            `json:"id"`
+	MachineID       string            `json:"machineId,omitempty"` // of its novad, if ID is made up
 	Name            string            `json:"name"`
 	Kind            HostKind          `json:"kind"`
 	Transport       HostTransport     `json:"transport"`

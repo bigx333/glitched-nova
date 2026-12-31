@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -119,6 +120,35 @@ func TestPortThatIsNoNumberIsRefused(t *testing.T) {
 	pg.addSSHMachine(st)
 	if added != 1 {
 		t.Fatal("a machine with a port isn't added")
+	}
+}
+
+// The form connects what it added. If that fails, the machine stays, with the reason.
+func TestAddedSSHMachineIsConnected(t *testing.T) {
+	for _, away := range []error{nil, errors.New("Nova doesn't answer there")} {
+		bk := &hookBackend{call: func(method string, _, out any) error {
+			host := protocol.Host{ID: "host_1", Name: "box", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, Status: protocol.HostStatusOffline, Enabled: true}
+			if method == protocol.MethodHostConnect {
+				if away != nil {
+					return away
+				}
+				host.Status = protocol.HostStatusOnline
+			}
+			if h, ok := out.(*protocol.Host); ok {
+				*h = host
+			}
+			return nil
+		}}
+		st, pg, _ := newHookEnv(t, bk)
+		pg.Settings.MachineDraftSSHTarget.Set("ada@box")
+		pg.addSSHMachine(st)
+		h, ok := st.HostByID("host_1")
+		if !ok || away == nil && h.Status != protocol.HostStatusOnline || away != nil && (h.Status != protocol.HostStatusError || h.LastError != away.Error()) {
+			t.Fatalf("with %v, the list has %+v", away, h)
+		}
+		if toast := lastToast(st); (away != nil) != strings.Contains(toast.Title, "isn't connected") {
+			t.Errorf("with %v, the toast is %+v", away, toast)
+		}
 	}
 }
 
