@@ -31,6 +31,7 @@ type message struct {
 	to, title, body string
 	link            string // what a tap opens, and which older one it replaces
 	ttl             time.Duration
+	seen            time.Time // when the phone last registered
 }
 
 // sendError says what to do after a notification wasn't taken.
@@ -38,7 +39,7 @@ type sendError struct {
 	text  string        // for the user
 	gone  bool          // the phone doesn't have that address any more
 	final bool          // another try won't help
-	after time.Duration // Google asks to wait that long
+	after time.Duration // Google or Apple asks to wait that long
 }
 
 func (e *sendError) Error() string { return e.text }
@@ -73,9 +74,11 @@ func (f *fcm) send(ctx context.Context, k *keys, access string, m message) error
 		"token":        m.to,
 		"notification": notification,
 		"android": map[string]any{
-			"priority":     "HIGH", // Also while the phone sleeps.
-			"ttl":          strconv.Itoa(int(m.ttl.Seconds())) + "s",
-			"notification": map[string]string{"tag": m.link},
+			"priority": "HIGH", // Also while the phone sleeps.
+			"ttl":      strconv.Itoa(int(m.ttl.Seconds())) + "s",
+			// The channel and the icon of those that the app shows itself. Without
+			// them, Android takes a channel "Miscellaneous" and the launcher's icon.
+			"notification": map[string]string{"tag": m.link, "channel_id": "mygo", "icon": "mygo_notification"},
 		},
 		"data": map[string]string{"link": m.link},
 	}})

@@ -205,6 +205,9 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 	p.InitialPrompt, p.ParentThreadID = "", "" // The record has the parent.
 	ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: c.ThreadID, captain: c.Captain})
 	th, _, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
+	if err != nil && th.ID != "" { // No refusal, or the hub would forget the thread.
+		err = protocol.NewRPCError(protocol.ErrCodeInternal, "The thread is there, but its first message failed: "+mapRPCError(err).Message, false)
+	}
 	return th, err
 }
 
@@ -651,8 +654,8 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		ours := known && l.CaptainID == t.CaptainID || s.knowsTarget(ctx, t.CaptainID)
 		there[t.ThreadID] = ours
 		switch {
-		case s.launches.stoppedCrew(t.ThreadID):
-			s.dropStoppedCrew(t.ThreadID)
+		case known && s.launches.stoppedCrew(t.ThreadID):
+			s.archiveStoppedCrew(t.ThreadID)
 		case !ours, before[t.ThreadID].Replaces != "", l.Replaces != "":
 			// The list may be from before the machine agreed.
 		case l.Leaving, !known && !captains[t.CaptainID]:

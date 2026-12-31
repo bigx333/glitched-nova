@@ -117,6 +117,7 @@ type peerConn struct {
 	client      *client.Client
 	first       protocol.BootstrapConfig // how it connected
 	known       bool                     // the machine said who it is
+	requested   atomic.Bool              // the next redial is not Unasked
 	cancel      context.CancelFunc
 	reconnectCh chan struct{}
 	wg          sync.WaitGroup
@@ -186,6 +187,8 @@ func NewManager(cfg Config) (*Manager, error) {
 		tunnels = NewSSHTunnelManager()
 		ownsTunnels = true
 	}
+	reach := *httpCli
+	reach.Transport = tunnels.roundTripper(httpCli.Transport)
 	probeTimeout := cfg.ProbeTimeout
 	if probeTimeout <= 0 {
 		probeTimeout = defaultProbeTimeout
@@ -196,7 +199,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		localHostID:     localID,
 		localHostName:   localName,
 		hostname:        hostname,
-		httpClient:      httpCli,
+		httpClient:      &reach,
 		sshTunnels:      tunnels,
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
@@ -208,6 +211,10 @@ func NewManager(cfg Config) (*Manager, error) {
 		hostLocks:       make(map[string]chan struct{}),
 	}, nil
 }
+
+// HTTPClient reaches the machines, those over SSH too: no other client may get an
+// address from VerifiedEndpoint or Config.SettleToken.
+func (m *Manager) HTTPClient() *http.Client { return m.httpClient }
 
 // LocalHostID returns the configured local daemon's persistent host ID.
 func (m *Manager) LocalHostID() string {
@@ -865,6 +872,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
+	if _, open := m.sshTunnels.Get(host.ID); !open && host.SSH != nil && host.Transport == protocol.HostTransportSSH {
+		m.sshTunnels.mu.Lock()
+		err := m.sshTunnels.pausing(ctx, *host.SSH)
+		m.sshTunnels.mu.Unlock()
+		if err != nil {
+			return protocol.Host{}, err // The try that failed noted it.
+		}
+	}
 	if !wake && existingPeer != nil && existingPeer.client != nil {
 		switch existingPeer.client.State() {
 		case client.StateConnected:
@@ -889,10 +904,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// Remove stale peers before publishing progress. Otherwise enrichHost
 	// overlays the dead peer's status on the entire wake (including failures).
+	m.mu.Lock()
+	closed = m.closed
+	delete(m.peers, hostID)
+	m.mu.Unlock()
+	if closed { // Close stops the peer, and may still wait for it.
+		return protocol.Host{}, ErrManagerClosed
+	}
 	if existingPeer != nil {
-		m.mu.Lock()
-		delete(m.peers, hostID)
-		m.mu.Unlock()
 		m.stopPeer(existingPeer)
 	}
 
@@ -1006,6 +1025,20 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
 
+	// stayAway shows why the peer isn't back, and may not be for long.
+	stayAway := func(err error) {
+		if pc.client.State() != client.StateConnected {
+			pc.mu.Lock()
+			news := !strings.HasSuffix(pc.lastError, err.Error()) // noteFailure says more.
+			if news {
+				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+			}
+			pc.mu.Unlock()
+			if news {
+				m.emitHostHint(protocol.HintUpdate, hostID)
+			}
+		}
+	}
 	var connected atomic.Bool
 	cli, err := client.New(client.Options{
 		// It has the headers too. As options, they would win over new ones.
@@ -1014,20 +1047,22 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return bootstrapCfg, nil
 			}
 			cfg, err := m.redialConfig(ctx, pc)
-			if (errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch)) && pc.client.State() != client.StateConnected {
-				pc.mu.Lock()
-				news := pc.lastError != err.Error()
-				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
-				pc.mu.Unlock()
-				if news {
-					m.emitHostHint(protocol.HintUpdate, hostID)
-				}
+			if errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) {
+				stayAway(err)
 			}
 			return cfg, err
 		},
-		HTTPClient: m.httpClient,
-		Incoming:   func(b []byte) []byte { return ids.now.Load().in.swap(b) },
-		Outgoing:   func(b []byte) []byte { return ids.now.Load().out.swap(b) },
+		BeforeRedial: func(ctx context.Context) error {
+			connected.Store(true) // It can come before Connect has returned.
+			err := m.reopenTunnel(ctx, pc)
+			if err != nil {
+				stayAway(err)
+			}
+			return err
+		},
+		HTTPClient:   m.httpClient,
+		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
+		Outgoing:     func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1176,24 +1211,43 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 // redialNow has a peer that connects again by itself do so now, and returns how
 // that went. After a failure it goes on.
 func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
-	var err error
-	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
-		_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+	if ctx.Value(unaskedKey{}) == nil {
+		pc.requested.Store(true)
 	}
-	if err == nil {
-		err = pc.client.RedialNow(ctx)
-	}
+	err := pc.client.RedialNow(ctx)
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
 	m.mu.RUnlock()
 	if left {
-		_ = m.sshTunnels.Disconnect(host.ID)
 		return ErrManagerClosed
 	}
 	if err != nil {
 		return fmt.Errorf("hosts: connect %s: %w", host.ID, err)
 	}
 	return nil
+}
+
+// reopenTunnel opens the tunnel of a machine over SSH again if it is gone, or if
+// the host's SSH settings changed. Only pc's redials may call it: whoever stops
+// pc waits for them, and then closes the tunnel.
+func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
+	loadCtx, cancel := context.WithTimeout(ctx, client.DefaultDialTimeout)
+	defer cancel()
+	host, err := m.loadHost(loadCtx, pc.hostID)
+	if err != nil || host.Transport != protocol.HostTransportSSH || host.SSH == nil {
+		return err
+	}
+	m.mu.RLock()
+	current := m.peers[pc.hostID] == pc
+	m.mu.RUnlock()
+	if !host.Enabled || !current { // Nobody would close a new one.
+		return nil
+	}
+	if !pc.requested.Swap(false) {
+		ctx = Unasked(ctx)
+	}
+	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+	return err
 }
 
 // redialConfig is how a peer connects again by itself: over the route that the
@@ -2010,6 +2064,7 @@ func (m *Manager) stopPeer(pc *peerConn) {
 	if pc.client != nil {
 		_ = pc.client.Close()
 	}
+	_ = m.sshTunnels.Disconnect(pc.hostID) // Its redials have ended.
 	pc.wg.Wait()
 }
 

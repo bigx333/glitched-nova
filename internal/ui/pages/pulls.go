@@ -21,6 +21,14 @@ import (
 type pullDetailTab string
 
 const (
+	pullFilesWidth = 272 // the Diff tab's list of files
+	pullChatWidth  = 340
+	// pullMainMin is what the page needs beside the chat: the list of files,
+	// and the switch of the review box with its padding.
+	pullMainMin = pullFilesWidth + 314
+)
+
+const (
 	pullTabOverview pullDetailTab = "overview"
 	pullTabGuide    pullDetailTab = "guide"
 	pullTabDiff     pullDetailTab = "diff"
@@ -411,7 +419,14 @@ func (p *Pages) renderPullDetailView(st *state.AppState, prID string, pal *ui.Me
 		}, pal)
 	})
 
-	ui.Row().Key("pr-detail-body").Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
+	body := ui.Row().Key("pr-detail-body").Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.Clip))
+	size := body.Size()
+	// chatOver says that the chat has no room beside the page and lies over it.
+	chatOver := ui.NewMemo(func() bool {
+		w := size.Get().Width
+		return w > 0 && w-pullChatWidth-theme.HairlineWidth < pullMainMin
+	})
+	body.Children(func() {
 		ui.Column().Key("pr-detail-main").Style(s.Grow(1), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			ui.DynamicOn(ps.DetailTab.Get, func(tab pullDetailTab) {
 				switch tab {
@@ -426,8 +441,22 @@ func (p *Pages) renderPullDetailView(st *state.AppState, prID string, pal *ui.Me
 		})
 
 		ui.Show(ps.ChatPanelOpen.Get, func() {
-			theme.VerticalDivider()
-			renderPullChatWithNovaPanel(st, ps, prID, pal)
+			ui.Row().Key("pr-nova-side").
+				Style(s.Height(s.Fill), s.NoShrink(true), s.Dynamic(func() s.Attr {
+					if !chatOver.Get() {
+						return s.Attr{}
+					}
+					return s.Of(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0),
+						s.Shadow(s.BoxShadow{X: -6, Blur: 24, Color: pal.Get().ShadowAmbient}))
+				})).
+				OnHover(func(bool) {}). // so that no press goes through to the page
+				Children(func() {
+					theme.VerticalDivider()
+					renderPullChatWithNovaPanel(st, ps, prID, pal)
+				})
+			ui.Show(chatOver.Get, func() {
+				ui.Shortcut(0, ui.KeyEscape, func() { ps.ChatPanelOpen.Set(false) })
+			})
 		})
 	})
 }
@@ -738,7 +767,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 		ui.Row().Key("pr-diff-layout").Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			// Left file list with per-file Viewed checkboxes
 			ui.Column().Key("pr-diff-files").
-				Style(s.Width(272), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Padding(theme.Space8), s.Gap(theme.Space6), s.NoShrink(true)).
+				Style(s.Width(pullFilesWidth), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Padding(theme.Space8), s.Gap(theme.Space6), s.NoShrink(true)).
 				Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space6), s.Padding(0, 0, 0, theme.Space4)).Children(func() {
 						theme.Segmented(ps.DiffLayout, "Split", "Unified").Key("pr-diff-mode").Label("Diff view layout")
@@ -864,9 +893,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 
 				theme.Divider()
 				// Review comment composer
-				ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						theme.Caption.Apply(ui.Text("Review & Comment")).Style(s.TextColor(s.Palette.TextMuted))
+				composer := ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
+					// In a small window, the switch goes below the title.
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).Children(func() {
+						theme.Caption.Apply(ui.Text("Review & Comment")).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						theme.Segmented(ps.Drafts(prID).Event, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
@@ -882,6 +912,15 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 						}).Disabled(ps.Reviewing(prID))
 					})
 				})
+				// The answer to a review is a toast, which would cover Submit Review.
+				size := composer.Size()
+				ui.Watch(func() float32 {
+					if ps.ChatPanelOpen.Get() {
+						return 0 // The toasts are over the chat, not over this box.
+					}
+					return size.Get().Height
+				}, func(h, _ float32) { st.SetToastInset(h) })
+				ui.OnCleanup(func() { st.SetToastInset(0) })
 			})
 		})
 	})
@@ -894,7 +933,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 		return
 	}
 	ui.Column().Key("pr-nova-panel").
-		Style(s.Width(340), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space12), s.NoShrink(true)).
+		Style(s.Width(pullChatWidth), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space12), s.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {

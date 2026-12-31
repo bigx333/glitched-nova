@@ -105,9 +105,11 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	case protocol.MethodPushStatus:
 		return copyJSON(protocol.PushStatus{
 			Firebase: &protocol.PushFirebase{ProjectID: "a-firebase-project-with-a-long-name"}, KeyID: "0123456789abcdef0123456789abcdef01234567",
+			Apple: &protocol.PushApple{KeyID: "ABC123DEFG", TeamID: "DEF123GHIJ"},
 			Phones: []protocol.PushPhone{
 				{ID: "p1", Name: "Pixel 11 Pro Fold of the living room", SignInID: "token-1", SeenAt: time.Now().Add(-2 * time.Hour), Problem: "Google can't take notifications right now."},
 				{ID: "p2", Name: "Fold", SeenAt: time.Now()},
+				{ID: "p3", Name: "iPhone", System: protocol.PushSystemIOS, SeenAt: time.Now()},
 			},
 		}, result)
 	case protocol.MethodSandboxGitHubAccess:
@@ -118,7 +120,7 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		p, _ := params.(protocol.ThreadListParams)
 		var res protocol.ThreadListResult
 		for _, t := range m.archivedCrew {
-			if t.CaptainID == p.CaptainID && p.IncludeArchived && p.IncludeSubagent && t.HostID == p.HostID {
+			if t.CaptainID == p.CaptainID && p.IncludeArchived && p.IncludeSubagent && p.HostID == "" {
 				res.Threads = append(res.Threads, t)
 			}
 		}

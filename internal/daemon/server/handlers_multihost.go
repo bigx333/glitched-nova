@@ -282,14 +282,14 @@ func (s *Server) settleSandboxToken(ctx context.Context, hostID, httpURL string,
 		return "", err
 	}
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
-	accepted, err := sandbox.AcceptsToken(ctx, ep, next)
+	accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, next)
 	if err != nil {
 		return "", err
 	}
 	if accepted {
 		return next, s.hostSecrets.promote(hostID, next)
 	}
-	if accepted, err = sandbox.AcceptsToken(ctx, ep, saved); err == nil && !accepted {
+	if accepted, err = sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, saved); err == nil && !accepted {
 		err = hosts.ErrTokenRefused
 	}
 	return saved, err
@@ -1584,7 +1584,7 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 		if token == "" {
 			continue // Asking without a login says nothing about the other token.
 		}
-		if accepted, err := sandbox.AcceptsToken(ctx, ep, token); err != nil || accepted {
+		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil || accepted {
 			return false
 		}
 	}

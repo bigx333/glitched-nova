@@ -45,7 +45,7 @@ func TestAcceptsTokenKeepsTheProxysLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.serve)
 			defer srv.Close()
-			ok, err := AcceptsToken(t.Context(), EndpointInfo{HTTPURL: srv.URL, TokenHeader: tc.tokenHeader, Headers: map[string]string{tc.header: tc.value}}, tc.token)
+			ok, err := AcceptsToken(t.Context(), srv.Client(), EndpointInfo{HTTPURL: srv.URL, TokenHeader: tc.tokenHeader, Headers: map[string]string{tc.header: tc.value}}, tc.token)
 			if ok != tc.accepted || (err != nil) != tc.unclear {
 				t.Errorf("accepted: %t, %v", ok, err)
 			}

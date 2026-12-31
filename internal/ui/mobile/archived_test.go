@@ -47,6 +47,10 @@ func TestPhoneSaysThatAThreadIsArchived(t *testing.T) {
 		t.Errorf("the button is at %+v, the text at %+v", r, text)
 	}
 
+	if d := findRect(t, tt, chat.Delete); d.H < HitMin || d.W < HitMin || d.X < r.X+r.W || d.X+d.W > 320 {
+		t.Errorf("Delete is at %+v, Unarchive at %+v", d, r)
+	}
+
 	// Back leads here again from what is opened from it.
 	sh.openPage(artifactsPage, toolsThread)
 	advanceFrames(tt, 200*time.Millisecond)
@@ -123,5 +127,30 @@ func TestPhoneChatTabForgetsADeletedThread(t *testing.T) {
 	advanceFrames(tt, 200*time.Millisecond)
 	if id := sh.currentChatThreadID(st); id != "" || sh.LastThreadID != "" || sh.Page.Key == artifactsPage {
 		t.Errorf("on chat %q, page %+v", id, sh.Page)
+	}
+}
+
+// Deleting it asks, also about the VM that would go, and then leaves the chat.
+func TestPhoneDeletesAnArchivedThread(t *testing.T) {
+	tt, st, sh, be := deletingPhone(t, 390, 844, askCurrent)
+	changeChat(st, tt, func() {
+		st.NoteArchived(protocol.Thread{ID: "thr-last", Title: "Last one", Archived: true})
+		st.ShowThreads(nil)
+	})
+	advanceFrames(tt, 200*time.Millisecond)
+	tapByLabel(t, tt, chat.Delete)
+	advanceFrames(tt, time.Second)
+	if len(be.deletes) != 0 || !tt.HasText(`Delete "Last one"?`) {
+		t.Fatalf("deletes = %+v; %q", be.deletes, tt.Texts())
+	}
+	st.Modal.OnConfirm()
+	advanceFrames(tt, time.Second)
+	if len(be.deletes) != 1 || be.deletes[0].DeleteSandbox || !tt.HasText(deleteQuestion) {
+		t.Fatalf("deletes = %+v; %q", be.deletes, tt.Texts())
+	}
+	st.Modal.OnConfirm()
+	advanceFrames(tt, time.Second)
+	if len(be.deletes) != 2 || !be.deletes[1].DeleteSandbox || sh.ActiveThreadID != "" {
+		t.Errorf("deletes = %+v; on chat %q", be.deletes, sh.ActiveThreadID)
 	}
 }

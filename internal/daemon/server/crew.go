@@ -410,7 +410,7 @@ func (s *Server) shareWith(ctx context.Context, threadID, captainID string) (pro
 	if threadID == captainID {
 		return protocol.Thread{}, refuse(protocol.ErrCodeInvalidRequest, "share_with takes a crew thread, not the Captain.")
 	}
-	if _, ok := s.launches.crewThread(threadID); ok {
+	if _, ok := s.unstartedCrew(ctx, threadID); ok {
 		return protocol.Thread{}, protocol.NewRPCError(protocol.ErrCodeConflict, "The crew thread to share with is still starting, or failed to. Try again once it runs.", true)
 	}
 	// Asking the thread's machine could wake it, which the limit has to allow first.
@@ -575,7 +575,9 @@ func (s *Server) startCrewHere(ctx context.Context, p protocol.CrewStartParams, 
 	// The rules above were checked. What follows isn't the agent's own doing.
 	ctx = withRPCScope(ctx, protocol.ScopeFull)
 	th, runID, err := s.createCrewRow(ctx, "crew:"+p.ID, c, p.Prompt)
-	if err != nil {
+	if err != nil && th.ID != "" {
+		return nil, protocol.NewRPCError(protocol.ErrCodeInternal, fmt.Sprintf("Thread %s is there, but without its first message. Send it that with crew_message instead of starting another thread. The message failed: %s", th.ID, mapRPCError(err).Message), false)
+	} else if err != nil {
 		return nil, err
 	}
 	place := s.crewPlaceOn(ctx, "", th.ID, nil)
@@ -637,7 +639,7 @@ func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) (name stri
 }
 
 // createCrewRow creates a thread on this machine and starts it. The same
-// command ID gives the same thread. One that can't start doesn't stay.
+// command ID gives the same thread. If its prompt fails it stays, and th is set.
 func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol.ThreadCreateParams, prompt string) (th protocol.Thread, runID string, err error) {
 	if err := s.haveAttachments(ctx, c.AttachmentIDs); err != nil {
 		return th, "", err
@@ -664,7 +666,6 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, PermissionMode: c.PermissionMode,
 	})
 	if err != nil {
-		_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)
 		return th, "", err
 	}
 	if sent.Run != nil {
@@ -739,7 +740,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 			th, err = s.store.GetThread(ctx, l.ThreadID)
 			ok = err == nil
 		}
-		if starting, is := s.launches.crewThread(l.ThreadID); is {
+		if starting, is := s.launches.crewThread(l.ThreadID); is && (!ok || starting.LastError == "") {
 			th, ok = starting, true
 		}
 		if !ok {
@@ -754,7 +755,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		crew = append(crew, th)
 	}
 	for _, th := range s.launches.crewOf(captainID) {
-		if s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
+		if _, ok := s.unstartedCrew(ctx, th.ID); ok && s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
 			crew = append(crew, th)
 		}
 	}
@@ -982,15 +983,59 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	return *res.Thread, nil
 }
 
-// dropStoppedCrew deletes a crew thread that was created all the same when its
-// start was stopped.
-func (s *Server) dropStoppedCrew(threadID string) {
+// mayBeMade reports whether an earlier start may have made the crew thread th, which
+// its launch answers for, or its own if that failed: the answer can be lost.
+func (s *Server) mayBeMade(th protocol.Thread) bool {
+	link, err := s.store.LastCrewLink(context.Background(), th.ID)
+	return err == nil && (th.LastError != "" || link.CreatedAt.Before(th.CreatedAt)) || err != nil && !errors.Is(err, store.ErrNotFound)
+}
+
+// endStart stops or forgets the start of a crew thread for a call that ends the
+// thread. Without ended, the call has to go on to the thread itself, on hostID.
+func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thread, hostID string, ended bool) {
+	th, starts := s.launches.crewThread(threadID)
+	if _, only := s.unstartedCrew(ctx, threadID); only && !s.mayBeMade(th) && s.launches.dismissCrew(threadID, false) {
+		return th, "", true
+	}
+	hostID = s.resolveThreadHost(ctx, threadID)
+	if starts {
+		_, err := s.store.GetThread(ctx, threadID)
+		if s.isRemoteHost(hostID) {
+			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
+		}
+		if isPeerNotFound(err) && s.launches.dismissCrew(threadID, true) {
+			return th, "", true
+		}
+	}
+	if starts && th.LastError == "" {
+		s.launches.dismissCrew(threadID, false)
+	}
+	return th, hostID, false
+}
+
+// archiveStoppedCrew stops and archives a crew thread that was made all the same when
+// its start was stopped. It may be in use, so only the user deletes it.
+func (s *Server) archiveStoppedCrew(threadID string) {
 	s.goCleanup(func() {
+		unlock, ok := s.subagentPeerLocks.TryLock("stopped:" + threadID)
+		if !ok {
+			return
+		}
+		defer unlock()
+		if !s.launches.stoppedCrew(threadID) { // Done since, and the user may have brought it back.
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: threadID, DeleteSandbox: true, AllowHistoryLoss: true}, nil); err != nil {
-			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
+		err := s.callLocal(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: threadID}, nil)
+		if err == nil {
+			err = s.callLocal(ctx, protocol.MethodThreadArchive, protocol.ThreadToggleParams{ID: threadID, Value: true}, nil)
 		}
+		if err != nil { // The thread may still come. A collection that has it tries again.
+			log.Printf("crew thread %s: archive it after its start was stopped: %v", threadID, err)
+			return
+		}
+		s.launches.stopSettled(threadID)
 	})
 }
 

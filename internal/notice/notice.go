@@ -4,6 +4,8 @@
 package notice
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 
 	"glitched-nova/internal/protocol"
@@ -33,12 +35,32 @@ func IsCrew(th protocol.Thread, listed bool) bool {
 }
 
 // ThreadLink is what a tap on a notification about a thread opens. It is also
-// the notification's ID, so a thread has one at most, whoever shows it. hub is
-// the phone's own ID for the hub.
+// the notification's ID, so a thread has one at most. hub is the phone's own ID
+// for the hub.
 func ThreadLink(threadID, hub string) string {
 	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
 	if hub != "" {
 		link.RawQuery = url.Values{"hub": {hub}}.Encode()
 	}
 	return link.String()
+}
+
+// PushLink is the ThreadLink of a notification that the hub sends. A thread has
+// one at most of its questions, and one of the ends of its runs. So the app can
+// remove the first once nothing waits for the user, whatever else came since.
+func PushLink(threadID, hub string, asks bool) string {
+	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
+	about := "run"
+	if asks {
+		about = "question"
+	}
+	link.RawQuery = url.Values{"hub": {hub}, "push": {about}}.Encode()
+	return link.String()
+}
+
+// AppleID is the ID that a notification with a PushLink has on an iPhone, where
+// Apple allows 64 bytes.
+func AppleID(link string) string {
+	sum := sha256.Sum256([]byte(link))
+	return hex.EncodeToString(sum[:16])
 }

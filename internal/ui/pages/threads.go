@@ -246,7 +246,7 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	}
 	ui.DynamicOn(func() shown {
 		st.Track(state.DomainThreads)
-		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || len(st.Archived.List) > 0}
+		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || threads.Count(st).Archived > 0}
 		if ts.ViewTab.Get() == threads.ViewArchived {
 			if v.loading = a.Loading && !a.Loaded; !a.Loading && a.Err != nil {
 				v.problem = a.Err.Error()

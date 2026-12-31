@@ -1156,18 +1156,26 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				targetHost = candidate
 			}
 		}
+		page := p
+		if p.CaptainID != "" {
+			p.Limit, p.Offset = 0, 0 // Who is crew is only known below.
+		}
+		byRecord, err := s.crewByRecord(ctx, p.CaptainID)
+		if err != nil {
+			return nil, err
+		}
 		if targetHost != "" {
 			_, gone := s.deletedMachine(targetHost)
 			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.BoatNeedsWake(h)) {
 				// Host-scoped sidebar refreshes must be as passive as the
 				// aggregated list, including while a send is waking this VM.
 				var res protocol.ThreadListResult
-				for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+				for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
 					if th.HostID != targetHost || !matchesThreadListParams(th, p) {
 						continue
 					}
 					res.Total++
-					if res.Total > p.Offset && (p.Limit <= 0 || len(res.Threads) < p.Limit) {
+					if res.Total > page.Offset && (page.Limit <= 0 || len(res.Threads) < page.Limit) {
 						res.Threads = append(res.Threads, th)
 					}
 				}
@@ -1184,7 +1192,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			s.dropDeleted(&remote)
 			s.ownThreads(ctx, &remote, nil)
+			listed := len(remote.Threads)
+			remote.Threads = byRecord(remote.Threads)
+			remote.Total -= listed - len(remote.Threads)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
+			if p.CaptainID != "" {
+				remote.Threads = threadPage(remote.Threads, page)
+			}
 			return remote.ThreadListResult, nil
 		}
 		res, err := s.store.ListThreads(ctx, p)
@@ -1205,6 +1219,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 			for _, remote := range s.threadsElsewhere(ctx, p) {
+				listed := len(remote.Threads)
+				remote.Threads = byRecord(remote.Threads)
+				remote.Total -= listed - len(remote.Threads)
 				for i := range remote.Threads {
 					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 						remote.Total--
@@ -1218,7 +1235,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				res.Total += remote.Total
 			}
-			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+			for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
 				if th.ID == "" {
 					continue
 				}
@@ -1235,9 +1252,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			sort.SliceStable(res.Threads, func(i, j int) bool {
 				return res.Threads[i].UpdatedAt.After(res.Threads[j].UpdatedAt)
 			})
-			if p.Limit > 0 && len(res.Threads) > p.Limit {
-				res.Threads = res.Threads[:p.Limit]
-			}
+		}
+		if p.CaptainID != "" {
+			res.Threads = threadPage(res.Threads, page)
+		} else if page.Limit > 0 && len(res.Threads) > page.Limit {
+			res.Threads = res.Threads[:page.Limit]
 		}
 		return res, nil
 
@@ -1917,55 +1936,37 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if s.launches.dismissCrew(p.ID) {
+		_, hostID, ended := s.endStart(ctx, p.ID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			return s.deleteRemoteThread(ctx, hostID, p)
+		var res any = protocol.OKResult{OK: true}
+		if hostID != "" {
+			res, err = s.deleteRemoteThread(ctx, hostID, p)
+		} else {
+			err = s.deleteThreadHere(ctx, p)
 		}
-		if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		s.untrackNewbornCaptain(p.ID)
-		th, _ := s.store.GetThread(ctx, p.ID)
-		if th.Kind == protocol.ThreadKindCaptain {
-			s.releaseCrew(ctx, p.ID)
-		}
-		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
-		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
-			return nil, err
-		}
-		s.engine.ClearPromptSuggestion(p.ID)
-		s.engine.CleanupThreadMCPConfig(p.ID)
-		s.engine.DeleteThreadSecrets(p.ID)
-		s.engine.WithdrawAsksAbout(ctx, p.ID)
-		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		if th.Subagent != nil {
-			s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
-		}
-		s.cleanupThreadVisualFiles(p.ID)
-		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
-		_ = s.snapshots.GCThread(p.ID)
-		s.engine.NotifyThreadChanged(p.ID)
-		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
-			ProjectID: th.ProjectID,
-			ThreadID:  p.ID,
-		})
-		return protocol.OKResult{OK: true}, nil
+		s.launches.dismissCrew(p.ID, false) // The failed start of it, if any.
+		return res, nil
 
 	case protocol.MethodThreadArchive:
 		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
-			s.launches.dismissCrew(p.ID)
-			th.Archived = true
-			return th, nil
+		hostID := ""
+		if !p.Value {
+			hostID = s.resolveThreadHost(ctx, p.ID)
+		} else if starting, at, ended := s.endStart(ctx, p.ID); ended {
+			starting.Archived = true
+			return starting, nil
+		} else {
+			hostID = at
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+		if hostID != "" {
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadArchive, p, &remote); err != nil {
 				return nil, err
@@ -2203,10 +2204,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := s.unstartedCrew(ctx, p.ThreadID); ok && s.launches.dismissCrew(p.ThreadID) {
+		_, hostID, ended := s.endStart(ctx, p.ThreadID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
@@ -2991,7 +2993,49 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
+func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
+	if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+		return err
+	}
+	s.untrackNewbornCaptain(p.ID)
+	th, _ := s.store.GetThread(ctx, p.ID)
+	if th.Kind == protocol.ThreadKindCaptain {
+		s.releaseCrew(ctx, p.ID)
+	}
+	_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+	if err := s.cleanupSubagents(ctx, th, &p); err != nil {
+		return err
+	}
+	s.engine.ClearPromptSuggestion(p.ID)
+	s.engine.CleanupThreadMCPConfig(p.ID)
+	s.engine.DeleteThreadSecrets(p.ID)
+	s.engine.WithdrawAsksAbout(ctx, p.ID)
+	if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+		return err
+	}
+	if th.Subagent != nil {
+		s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
+	}
+	s.cleanupThreadVisualFiles(p.ID)
+	_ = s.store.DeleteThreadArtifactBlobs(p.ID)
+	_ = s.snapshots.GCThread(p.ID)
+	s.engine.NotifyThreadChanged(p.ID)
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
+		ProjectID: th.ProjectID,
+		ThreadID:  p.ID,
+	})
+	return nil
+}
+
 // --- 9. captain.* ---
+
+func threadPage(threads []protocol.Thread, p protocol.ThreadListParams) []protocol.Thread {
+	threads = threads[min(max(p.Offset, 0), len(threads)):]
+	if p.Limit > 0 {
+		threads = threads[:min(p.Limit, len(threads))]
+	}
+	return threads
+}
 
 func matchesThreadListParams(th protocol.Thread, p protocol.ThreadListParams) bool {
 	if !p.IncludeArchived && th.Archived {

@@ -90,6 +90,10 @@ type Options struct {
 	OnStateChange func(State)
 	// OnReconnect is invoked after the supervisor establishes a replacement connection.
 	OnReconnect func()
+	// BeforeRedial prepares the way for a replacement connection. Its error is
+	// that of the attempt. Unlike Bootstrap it only runs there, so never twice
+	// at once, and Close cancels it and waits for it.
+	BeforeRedial func(context.Context) error
 	// InitialBackoff sets the initial reconnect backoff (default 500ms).
 	InitialBackoff time.Duration
 	// MaxBackoff caps reconnect backoff (default 10s).
@@ -867,6 +871,15 @@ func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.Bootst
 	return c.dialWS(ctx, "", nil)
 }
 
+func (c *Client) redialOnce(ctx context.Context) (*websocket.Conn, protocol.BootstrapConfig, error) {
+	if before := c.opts.BeforeRedial; before != nil {
+		if err := before(ctx); err != nil {
+			return nil, protocol.BootstrapConfig{}, err
+		}
+	}
+	return c.dialOnce(ctx)
+}
+
 // DialPath opens a separate authenticated WebSocket to another route on the
 // same daemon. The caller owns the returned connection.
 func (c *Client) DialPath(ctx context.Context, path string) (*websocket.Conn, error) {
@@ -1140,7 +1153,7 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 			}
 		}()
 
-		conn, cfg, err := c.dialOnce(dialCtx)
+		conn, cfg, err := c.redialOnce(dialCtx)
 		close(stopCancel)
 		cancel()
 

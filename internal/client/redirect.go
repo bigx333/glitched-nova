@@ -77,7 +77,33 @@ func portOf(u *url.URL) string {
 	return "80"
 }
 
-func originOf(u *url.URL) string { return u.Scheme + "://" + u.Host }
+// originOf is u without its path and query, for a message.
+func originOf(u *url.URL) string {
+	if host := u.Hostname(); IsSSHAddress(host) {
+		_, machine, _ := strings.Cut(host[:len(host)-len(sshDomain)], ".")
+		return "ssh://" + machine
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// sshDomain is a domain that can't exist. Hosts in it are the ends of SSH tunnels,
+// which only the hub's own transport reaches.
+const sshDomain = ".ssh.invalid"
+
+// IsSSHAddress reports whether host is the end of an SSH tunnel.
+func IsSSHAddress(host string) bool { return strings.HasSuffix(strings.ToLower(host), sshDomain) }
+
+// SSHAddress is the host for tunnels to an ssh target, below a name of their own.
+// Messages show the machine from it.
+func SSHAddress(target string) string {
+	machine := target[strings.LastIndex(target, "@")+1:]
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, machine) + sshDomain
+}
 
 // shortHubURL is raw without its path and query, for a message.
 func shortHubURL(raw string) string {

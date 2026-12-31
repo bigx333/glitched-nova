@@ -80,8 +80,16 @@ func ToastStack(st *state.AppState) {
 }
 
 func toastColumn(st *state.AppState, toasts *ui.Memo[[]state.Toast]) {
+	c := ui.Current()
+	bottom := func() float32 {
+		_ = st.Track(state.DomainToasts)
+		if theme.ModalOpen(c) {
+			return 18 // The page is under a dialog, whose buttons are higher up.
+		}
+		return 18 + st.ToastInset
+	}
 	ui.Column().Key("nova-toast-stack").
-		Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(18), s.Width(340), s.Gap(8), s.Justify(s.End)).
+		Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(bottom), s.Width(340), s.Gap(8), s.Justify(s.End)).
 		PassThrough(true).
 		Children(func() {
 			ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {

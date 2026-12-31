@@ -147,14 +147,15 @@ const (
 
 	// push.*: notifications that the hub sends to phones. Only for the user's
 	// own apps.
-	MethodPushStatus     = "push.status"
-	MethodPushSetKeys    = "push.setKeys"
-	MethodPushRemoveKeys = "push.removeKeys"
-	MethodPushRegister   = "push.register"
-	MethodPushUnregister = "push.unregister"
-	MethodPushPresence   = "push.presence"
-	MethodPushTest       = "push.test"
-	MethodPushSignOut    = "push.signOut"
+	MethodPushStatus         = "push.status"
+	MethodPushSetKeys        = "push.setKeys"
+	MethodPushRemoveKeys     = "push.removeKeys"
+	MethodPushSetAppleKey    = "push.setAppleKey"
+	MethodPushRemoveAppleKey = "push.removeAppleKey"
+	MethodPushRegister       = "push.register"
+	MethodPushUnregister     = "push.unregister"
+	MethodPushTest           = "push.test"
+	MethodPushSignOut        = "push.signOut"
 
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"
