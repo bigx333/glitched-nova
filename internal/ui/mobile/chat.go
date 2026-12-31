@@ -86,7 +86,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if reqs, at := s.takeovers(st, threadID); len(reqs) > 0 && !s.TakeoverMinimized[threadID] {
 					return reqs[at].Key()
 				}
-				return ""
+				return st.OpenPlanKey(threadID)
 			})
 			guard := chat.NewCardGuard()
 			// Interactive takeover card docked directly above the composer.
@@ -122,7 +122,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if tk.reqID == "" {
 					return
 				}
-				pendingReqs := st.RequestsShownIn(threadID)
+				pendingReqs := st.CardsAboveComposer(threadID)
 				if tk.activeIdx < 0 || tk.activeIdx >= len(pendingReqs) {
 					return
 				}

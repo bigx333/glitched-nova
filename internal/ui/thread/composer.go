@@ -1687,7 +1687,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
 				allows := hasAllow && key == allowKey && mods == allowMods
-				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st.RequestsShownIn(opts.ThreadID))
+				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st.CardsAboveComposer(opts.ThreadID))
 				if now := c.Now(); conflictsWithPermission {
 					cs.cardKeyAt = now
 				} else if allows && now.Sub(cs.cardKeyAt) < chat.CardGuardTime {
@@ -3096,10 +3096,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		if p, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek(), &cs.beforePlan); ok {
-			cs.UserPickedPerm = true
-			cs.changeSettings(st, opts.ThreadID, p)
-		}
+		cs.togglePlan(st, opts.ThreadID)
 		return true
 	case "/fork":
 		if opts.OnFork != nil {

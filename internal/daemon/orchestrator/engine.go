@@ -172,6 +172,7 @@ type Engine struct {
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
+	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -288,6 +289,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -611,6 +613,35 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 // Every turn and compaction asks, so it must not take long.
 func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model string) provider.AgentSettings) {
 	e.hubSettings.Store(&ask)
+}
+
+// SetHubChoices has over put what the user chose on the hub in place of a sandbox's
+// own preferences, as last heard.
+func (e *Engine) SetHubChoices(over func(own protocol.AppPreferences) protocol.AppPreferences) {
+	e.hubChoices.Store(&over)
+}
+
+// agentPreferences are the preferences that hold for agents here.
+func (e *Engine) agentPreferences(ctx context.Context) protocol.AppPreferences {
+	prefs, _ := e.store.GetPreferences(ctx)
+	if over := e.hubChoices.Load(); over != nil {
+		prefs = (*over)(prefs)
+	}
+	return prefs
+}
+
+// SecretsEver is every secret that a thread here has held, and whether the vault
+// could read them all.
+func (e *Engine) SecretsEver() (values []string, all bool) {
+	all = true
+	if e.vault != nil {
+		held := e.vault.HeldByAll()
+		values, all = slices.Clone(held.Values), held.Complete
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		values = slices.AppendSeq(values, maps.Values((*extra)()))
+	}
+	return values, all
 }
 
 func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
@@ -1999,6 +2030,10 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		return protocol.RuntimeRequest{}, err
 	}
 
+	if strings.EqualFold(strings.TrimSpace(p.ToolName), protocol.ToolExitPlan) {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: only the agent's own tool hands in a plan", store.ErrInvalidInput)
+	}
+
 	runID := strings.TrimSpace(p.RunID)
 	if runID == "" {
 		runID = thread.ActiveRunID
@@ -2156,6 +2191,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
 					return protocol.RuntimeRequest{}, false, fmt.Errorf("save thread secrets: %w", verr)
 				}
+				// Which instructions may go to sandboxes depends on the secrets.
+				e.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
 						return protocol.RuntimeRequest{}, false, fmt.Errorf("save project secrets: %w", verr)
@@ -2203,6 +2240,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
+		return existing, false, nil // Nobody would carry it out.
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -3936,13 +3976,11 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	var systemPrompt string
 	if isolated {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
-		prefs, _ := e.store.GetPreferences(ctx)
-		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
 	}
 
 	var resumeID string
@@ -4834,6 +4872,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			item.Error = tc.Error
 		}
 		item.UpdatedAt = now
+		if len(tc.Meta) > 0 {
+			item.Meta = tc.Meta
+		}
 		itemCopy := *item
 		if item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed {
 			delete(as.openItems, tc.ItemID)
@@ -4845,29 +4886,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaToolActivity,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			ToolActivity: &protocol.ToolActivityDelta{
-				ItemID:      itemCopy.ID,
-				ToolCallID:  itemCopy.ToolCallID,
-				Kind:        itemCopy.Kind,
-				Phase:       itemCopy.Phase,
-				Title:       itemCopy.Title,
-				ToolName:    itemCopy.ToolName,
-				Input:       itemCopy.InputSummary,
-				Preview:     itemCopy.OutputPreview,
-				Error:       itemCopy.Error,
-				DurationMs:  itemCopy.DurationMs,
-				TouchedPath: itemCopy.TouchedPaths,
-			},
-		})
-		e.EmitHint(ctx, protocol.TableTurnItems, protocol.HintUpdate, itemCopy.ID, protocol.HintScopes{
-			ThreadID: as.threadID,
-			RunID:    runID,
-		})
+		e.publishToolActivity(ctx, runID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {
@@ -6289,6 +6308,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	}
 
 	as.mu.Lock()
+	req := as.openRequests[requestID]
 	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
@@ -6297,10 +6317,18 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
 	}
+	e.planAnswered(ctx, as, req, resolution) // The call may close once the agent has the answer.
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
+	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+			m["afterPlan"] = string(after)
+			return sess.RespondRequest(ctx, name, m)
+		})
+		return
+	}
 	_ = sess.RespondRequest(ctx, name, m)
 }
 
@@ -7372,7 +7400,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	if err != nil {
 		return protocol.ThreadContextPreviewResult{}, err
 	}
-	prefs, _ := e.store.GetPreferences(ctx)
+	prefs := e.agentPreferences(ctx)
 
 	cwd := strings.TrimSpace(thread.WorktreePath)
 	if cwd == "" && thread.ProjectID != "" {
