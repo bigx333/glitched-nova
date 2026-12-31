@@ -1027,8 +1027,8 @@ func renderMobilePromptSuggestionPill(
 	threadID string,
 	suggestedText string,
 ) {
-	pill := ui.Row().Key("mobile-prompt-suggestion-"+threadID).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true))
+	pill := theme.SurfaceRow(theme.Roles.Popover).Key("mobile-prompt-suggestion-"+threadID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.NoShrink(true))
 	theme.PopoverSurface(pill, p).Style(mygostyle.Radius(24), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		accept := ui.Row().Key("mobile-prompt-suggestion-accept-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(8, 4, 8, 16), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center)).
