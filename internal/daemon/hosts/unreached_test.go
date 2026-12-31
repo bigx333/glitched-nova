@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -52,31 +53,57 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 	}
 
 	const upstream = "no answer from 10.0.0.7:4711"
-	for name, call := range map[string]func() error{
-		"download": func() error { _, _, err := b.peer.DownloadAttachment(t.Context(), "a"); return err },
-		"visual":   func() error { _, _, err := b.peer.VisualDownload(t.Context(), "v", 0); return err },
-		"upload": func() error {
-			_, err := b.peer.UploadAttachment(t.Context(), "th", "a.txt", "text/plain", strings.NewReader("a"))
+	for name, call := range map[string]func(context.Context) error{
+		"download": func(ctx context.Context) error { _, _, err := b.peer.DownloadAttachment(ctx, "a"); return err },
+		"visual":   func(ctx context.Context) error { _, _, err := b.peer.VisualDownload(ctx, "v", 0); return err },
+		"upload": func(ctx context.Context) error {
+			_, err := b.peer.UploadAttachment(ctx, "th", "a.txt", "text/plain", strings.NewReader("a"))
 			return err
 		},
 	} {
-		for _, size := range []int{len(upstream), 5000} { // Longer than what is shown.
-			text := upstream + strings.Repeat(" ", size-len(upstream))
-			for _, missing := range []int{0, 1} {
-				b.answers(func(w http.ResponseWriter, _ *http.Request) bool {
-					w.Header().Set("Content-Length", strconv.Itoa(size+missing))
-					w.WriteHeader(http.StatusBadGateway)
-					_, _ = io.WriteString(w, text)
-					return true
-				})
-				err := call()
-				if missing == 0 && (err == nil || !strings.HasSuffix(err.Error(), "(HTTP 502): "+upstream)) {
-					t.Errorf("%s, a whole error of %d bytes: %v", name, size, err)
+		for _, tc := range []struct {
+			size, missing int
+			stalls, shown bool
+		}{
+			{size: len(upstream), shown: true},
+			{size: len(upstream), missing: 1},
+			{size: 1023, missing: 5000},
+			{size: 1024, missing: 5000, shown: true}, // All that is ever shown.
+			{size: 1024, missing: 5000, stalls: true, shown: true},
+			{size: 5000, missing: 1, shown: true},
+		} {
+			b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+				w.Header().Set("Content-Length", strconv.Itoa(tc.size+tc.missing))
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, upstream+strings.Repeat(" ", tc.size-len(upstream)))
+				if tc.stalls {
+					_ = http.NewResponseController(w).Flush()
+					<-req.Context().Done()
 				}
-				if missing > 0 && (err == nil || err.Error() != lost || !errors.Is(err, io.ErrUnexpectedEOF)) {
-					t.Errorf("%s, an error of %d bytes that stops: %v", name, size, err)
-				}
+				return true
+			})
+			err := call(t.Context())
+			if tc.shown && (err == nil || !strings.HasSuffix(err.Error(), "(HTTP 502): "+upstream)) {
+				t.Errorf("%s, %+v: %v", name, tc, err)
 			}
+			if !tc.shown && (err == nil || err.Error() != lost || !errors.Is(err, io.ErrUnexpectedEOF)) {
+				t.Errorf("%s, %+v: %v", name, tc, err)
+			}
+		}
+
+		// Whoever calls decides how long to wait for the start.
+		b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, upstream)
+			_ = http.NewResponseController(w).Flush()
+			<-req.Context().Done()
+			return true
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		err := call(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "Box can't be reached from the hub: it timed out" {
+			t.Errorf("%s, an error that stalls: %v", name, err)
 		}
 	}
 

@@ -142,14 +142,14 @@ func (c *Client) do(h *http.Client, req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// errorText is what the daemon says in resp, an answer that isn't a success. If
-// that breaks off, nothing of it counts: it may come from something on the way.
+// errorText is the start of what resp, an answer that isn't a success, says. If
+// it breaks off before that, nothing of it counts.
 func errorText(resp *http.Response) (string, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(body[:min(len(body), 1024)])), nil
+	return strings.TrimSpace(string(body)), nil
 }
 
 type answerBody struct {
