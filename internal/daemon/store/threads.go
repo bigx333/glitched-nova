@@ -554,9 +554,6 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		if p.Todos != nil {
 			thr.Todos = *p.Todos
 		}
-		if p.TodoChange != nil {
-			thr.Todos = p.TodoChange.Apply(thr.Todos)
-		}
 		if len(p.PaneLayoutJSON) > 0 {
 			thr.PaneLayoutJSON = p.PaneLayoutJSON
 		}
@@ -617,9 +614,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	thr, err := s.GetThread(ctx, p.ID)
-	thr.TodoChangeDone = err == nil && p.TodoChange != nil
-	return thr, err
+	return s.GetThread(ctx, p.ID)
 }
 
 // UpdateThreadRuntimeState updates execution status, active run ID, and attention flag.

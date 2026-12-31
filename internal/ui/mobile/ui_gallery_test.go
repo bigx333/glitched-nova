@@ -1159,12 +1159,6 @@ func threadMenuScenes() []mobileScene {
 		}))
 		scene("todos", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, galTodos(4), true) })
 		scene("todos-first", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, nil, true) })
-		scene("todos-writing", galWorking, func(g *mobileGallery) {
-			g.showTodos(galWorking, galTodos(4), true)
-			g.settle()
-			g.tap("Add a to-do")
-			g.tt.SetInsets(47, 0, 336, 0)
-		})
 		scene("asleep", galWorking, func(g *mobileGallery) {
 			seedGalPlaces(g.st)
 			for i := range g.st.Hosts {
@@ -1525,6 +1519,10 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "composer-mention", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 390, 844, 336) }},
 		{name: "composer-mention-small", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 320, 640, 260) }},
+		{name: "composer-chip", setup: func(g *mobileGallery) {
+			g.sh.chips.Add("internal/ui/mobile/composer.go")
+			galOffers(g, "Look at @internal/ui/mobile/composer.go and @", 390, 844, 336)
+		}},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)
@@ -1568,6 +1566,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "todos-none", setup: galNoTodos},
 		{name: "todos-some", setup: galTodoScene(galWorking, 4, false)},
 		{name: "todos-some-open", setup: galTodoScene(galWorking, 4, true)},
+		{name: "todos-left-open", setup: func(g *mobileGallery) {
+			g.showTodos(galWorking, galTodos(4), true)
+			g.st.UpdateThreadCopies(galWorking, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
+		}},
 		{name: "todos-all-done", setup: galTodoScene(galWorking, 7, false)},
 		{name: "todos-all-done-open", setup: galTodoScene(galWorking, 7, true)},
 		{name: "todos-captain", setup: galTodoScene(galCaptain, 2, false)},
@@ -1581,12 +1583,6 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "todos-keyboard", setup: func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
 			g.showTodos(galWorking, galTodos(4), false)
-		}},
-		{name: "todos-save-failed", setup: func(g *mobileGallery) {
-			g.showTodos(galWorking, galTodos(4), true)
-			g.settle()
-			g.st.Backend = &phoneTodoHub{mockMobileBackend: g.be, todos: galTodos(4), fail: state.ErrBackendUnavailable}
-			g.tap("Open the pull request")
 		}},
 		{name: "composer-draft", setup: func(g *mobileGallery) {
 			openChat(galChat)(g)
