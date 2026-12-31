@@ -1182,10 +1182,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		}
 	}
 	host.Status = protocol.HostStatusOnline
-	marked := host.Sandbox != nil && host.Sandbox.NeedsBootstrap
 	if host.Sandbox != nil {
 		sb := *host.Sandbox
-		sb.CachedThreads, sb.NeedsBootstrap = nil, false
+		sb.CachedThreads = nil
 		host.Sandbox = &sb
 	}
 	host.LastError = ""
@@ -1212,10 +1211,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
 		h.HasToken = h.HasToken || newToken
 		if h.Sandbox != nil {
-			h.Sandbox.CachedThreads = nil
-			if marked { // Or else a setup failed meanwhile, and its mark stays.
-				h.Sandbox.NeedsBootstrap = false
-			}
+			h.Sandbox.CachedThreads = nil // NeedsBootstrap is not the connection's to clear.
 		}
 	})
 	if errors.Is(err, ErrHostNotFound) { // Its sandbox was deleted meanwhile.

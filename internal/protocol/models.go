@@ -1922,7 +1922,7 @@ type HostSandboxMeta struct {
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
-	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // The next use has to look at novad. Only who holds the lifecycle lock clears it.
 	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`

@@ -1950,7 +1950,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	meta.ProviderID = sb.ProviderID
 	meta.SandboxID = sb.ID
 	if ep != nil {
-		meta.SetupFailed = false
+		meta.NeedsBootstrap, meta.SetupFailed = false, false
 	}
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
 		if ep != nil || hasToken {
@@ -2120,7 +2120,7 @@ func (s *Server) mayStay(sb *protocol.HostSandboxMeta, health protocol.HealthSta
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox,
 // re-bootstraps novad when needed, and resolves its fresh novad endpoint. It
-// returns what this changes in the host's record.
+// saves that itself, so Connect has nothing left to change in the host's record.
 func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(*protocol.Host), error) {
 	if s.sandboxes == nil {
 		return nil, errors.New("sandbox registry unavailable")
@@ -2149,7 +2149,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
 		if err == nil && health.Ready && s.mayStay(host.Sandbox, health) && !s.lockedOut(ctx, host.ID) {
-			return func(*protocol.Host) {}, nil
+			return func(*protocol.Host) {}, s.changeSandboxMeta(ctx, host.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
@@ -2224,7 +2224,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	}
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
-	return func(h *protocol.Host) {
+	// Still with the lifecycle lock: a setup that fails after this one marks the
+	// machine again, and nothing may take that mark away.
+	_, err = s.store.ChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
 		applySandboxEndpointToHost(h, ep)
 		h.HasToken = h.HasToken || hasEP
 		h.Status = protocol.HostStatusConnecting
@@ -2233,7 +2235,12 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
 			h.Sandbox.SetupFailed = h.Sandbox.SetupFailed && !hasEP
 		}
-	}, nil
+		return nil, nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil // It was deleted meanwhile, which Connect finds out.
+	}
+	return func(*protocol.Host) {}, err
 }
 
 func isEphemeralSandboxHost(h protocol.Host) bool {

@@ -154,7 +154,19 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 // A setup can fail while a connection from before it is being made. That one must not
 // take the mark away with which the next use sets novad up.
 func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
-	h := newTokenHub(t)
+	t.Run("the machine had no mark", func(t *testing.T) {
+		h := newTokenHub(t)
+		connectWhileASetupFails(t, h)
+	})
+	t.Run("the connection resolved an earlier mark", func(t *testing.T) {
+		h := newTokenHub(t)
+		h.resumeOutside()
+		connectWhileASetupFails(t, h)
+	})
+}
+
+func connectWhileASetupFails(t *testing.T, h *tokenHub) {
+	t.Helper()
 	h.disconnect()
 	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
 	before := h.box.bootstraps()
