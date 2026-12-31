@@ -4477,6 +4477,10 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		}
 		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
 		cp.Error = secrets.Redact(cp.Error, vals)
+		cp.TouchedPaths = slices.Clone(cp.TouchedPaths)
+		for i, path := range cp.TouchedPaths {
+			cp.TouchedPaths[i] = secrets.Redact(path, vals)
+		}
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
