@@ -26,11 +26,12 @@ func TestAnswersShowInTheChat(t *testing.T) {
 
 // questionCard is a chat with a card of two questions, which mounts anew when
 // the signal changes.
-func questionCard(t *testing.T, multi bool) (*mockBackend, *ui.Tester, func()) {
+func questionCard(t *testing.T, multi bool, shortcuts ...protocol.ShortcutBinding) (*mockBackend, *ui.Tester, func()) {
 	t.Helper()
 	be := &mockBackend{}
 	st := state.NewAppState(be)
 	st.Sound.SetMuted(true)
+	st.Preferences.Shortcuts = shortcuts
 	st.UpsertThread(protocol.Thread{ID: "t", Title: "Ask", Status: protocol.ThreadStatusWaiting, CreatedAt: time.Now(), UpdatedAt: time.Now()})
 	options := []protocol.ClarifyOption{{ID: "o1", Label: "Red"}, {ID: "o2", Label: "Blue"}, {ID: "o3", Label: "Green"}}
 	st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "t", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "Paint", CreatedAt: time.Now(), Questions: []protocol.ClarifyQuestion{
@@ -154,5 +155,22 @@ func TestKeptChoiceIsConfirmedOnceTheCardWasSeen(t *testing.T) {
 				t.Errorf("answered %+v", got)
 			}
 		})
+	}
+}
+
+// An arrow that is the key to allow requests still only chooses here.
+func TestArrowKeySetToAllowConfirmsNoAnswer(t *testing.T) {
+	be, tt, _ := questionCard(t, false, protocol.ShortcutBinding{Action: state.ActionRequestAllow, Keys: "Down"})
+	readCard(tt)
+	for range 2 {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+	}
+	if got := answersOf(be); len(got) != 0 {
+		t.Fatalf("an arrow answered %+v", got)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if got := answersOf(be); len(got) != 1 || !slices.Equal(got[0].Resolution.Answers["q1"], []string{"o2"}) {
+		t.Errorf("answered %+v", got)
 	}
 }

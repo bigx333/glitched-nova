@@ -81,6 +81,9 @@ func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.
 	shown := pending[ts.active(pending)]
 	switch shown.Kind {
 	case protocol.RequestKindClarify:
+		if _, _, ok := confirmKey(st); !ok {
+			return false
+		}
 		questions := clarifyQuestions(shown)
 		draft := st.QuestionDraft(shown)
 		q := questions[min(max(draft.Step.Peek(), 0), len(questions)-1)]
@@ -89,6 +92,13 @@ func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.
 		return false
 	}
 	return shown.ToolName != protocol.ToolCrossThreadSend && shown.Plan() == ""
+}
+
+// confirmKey returns the key of a permission card's Allow if it confirms a question
+// card, too: a key of its own, without Cmd, Ctrl or Alt, chooses or types there.
+func confirmKey(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
+	mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow)
+	return mods, key, ok && mods&^ui.Shift != 0
 }
 
 // clarifyQuestions returns what a question card asks, each with an ID.
@@ -761,7 +771,7 @@ func renderClarifyTakeover(
 				})
 			})
 			// The key of a permission card's Allow, also while typing.
-			if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
+			if mods, key, ok := confirmKey(st); ok {
 				ui.Show(canConfirmFn, func() { guard.Shortcut(mods, key, confirmStep) })
 			}
 
