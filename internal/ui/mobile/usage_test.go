@@ -163,7 +163,7 @@ func TestPhoneShowsUsageOfEachAccount(t *testing.T) {
 	if be.calls != before {
 		t.Errorf("asked the hub %d times after the details closed", be.calls-before)
 	}
-	sh.ActiveTab = TabInbox
+	sh.ActiveTab = TabIssues
 	sh.Sync()
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Usage limits"); ok {

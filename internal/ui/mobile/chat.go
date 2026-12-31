@@ -78,7 +78,9 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return
 				}
 				if th, ok := chatThread(st, threadID); ok && th.Status == protocol.ThreadStatusError {
-					renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
+					if _, inChat := chat.ErrorInChat(st, *th); !inChat {
+						renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
+					}
 				}
 			})
 

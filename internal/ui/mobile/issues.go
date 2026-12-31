@@ -510,7 +510,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return st.TableRev(protocol.TableIssueComments)
 	}, func(_, _ state.TableRev) { is.talk.Fetch(st, id, true) })
 
-	navBar("mobile-issue-header", func() string {
+	navBar("mobile-issue-header", s.mainWidth(), func() string {
 		if iss := issue(); iss != nil {
 			return iss.Code
 		}
