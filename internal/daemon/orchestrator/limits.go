@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -18,8 +19,8 @@ const (
 	limitCheck = time.Minute
 	// lateLimit is how long after a run's end the provider may still say why.
 	lateLimit = 10 * time.Second
-	// limitAgain is how far off the next reset has to be for a run to go on by itself
-	// then if it went on by itself after a limit already.
+	// limitAgain is how far off a reset has to be, so that a run which met the limit
+	// again goes on by itself more than once.
 	limitAgain = 15 * time.Minute
 	// limitGrace is added to a reset, as clocks differ.
 	limitGrace = 90 * time.Second
@@ -43,6 +44,7 @@ func (e *Engine) noteUsage(ctx context.Context, as *activeSession, u *provider.R
 	}
 	now := e.nowFn()
 	as.mu.Lock()
+	as.limits.usage.Windows = slices.Clone(as.limits.usage.Windows)
 	for i, w := range as.limits.usage.Windows { // A new limit doesn't reset when the last one did.
 		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
 			as.limits.usage.Windows[i].ResetsAt = nil
@@ -102,16 +104,28 @@ func (e *Engine) noteRunLimit(ctx context.Context, as *activeSession, runID, err
 	waits := false
 	if resetsAt != nil {
 		left := resetsAt.Sub(now)
-		waits = left > protocol.LimitResumeMaxWait
-		if before, err := e.store.GetRun(ctx, run.Continues); err == nil && before.LimitLogin != "" && left < limitAgain {
-			waits = true
-		}
+		waits = left > protocol.LimitResumeMaxWait || left < limitAgain && e.triedEnough(ctx, run, *resetsAt)
 	}
 	noted, err := e.store.NoteRunLimit(ctx, runID, login, resetsAt, waits)
 	if err != nil {
 		log.Printf("orchestrator: note the usage limit of run %s: %v", runID, err)
 	}
 	return noted
+}
+
+// triedEnough reports whether a run that met a usage limit again, with a reset that is
+// near, has to wait for the user: the reset is the one that it waited for already, or it
+// is the second time in a row.
+func (e *Engine) triedEnough(ctx context.Context, run protocol.Run, resetsAt time.Time) bool {
+	before, err := e.store.GetRun(ctx, run.Continues)
+	if err != nil || before.LimitLogin == "" {
+		return false
+	}
+	if before.LimitResetsAt == nil || !resetsAt.After(*before.LimitResetsAt) {
+		return true
+	}
+	first, err := e.store.GetRun(ctx, before.Continues)
+	return err == nil && first.LimitLogin != ""
 }
 
 // loginOf tells apart the accounts that the thread's agent can have: the account
@@ -178,20 +192,23 @@ func (e *Engine) continueAtLimitResets(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			log.Printf("orchestrator: read the runs that wait for a usage limit: %v", err)
 		}
-		wait, now, tried := limitCheck, e.nowFn(), 0
+		wait, now, started, putOff := limitCheck, e.nowFn(), 0, false
 		for _, run := range runs {
 			if left := run.LimitResetsAt.Add(time.Duration(e.limitGrace.Load())).Sub(now); left > 0 {
 				wait = min(wait, left)
 				break
 			}
-			if tried == continuedAtOnce {
+			if started == continuedAtOnce {
 				break
 			}
-			if e.continueLimited(ctx, run) {
-				tried++
+			switch e.continueLimited(ctx, run) {
+			case limitStarted:
+				started++
+			case limitPutOff:
+				putOff = true
 			}
 		}
-		if tried > 0 {
+		if started > 0 || putOff {
 			e.wait(ctx, continuePause) // Whatever else happens.
 			continue
 		}
@@ -203,51 +220,63 @@ func (e *Engine) continueAtLimitResets(ctx context.Context) {
 	}
 }
 
+// limitOutcome is what became of a run at its reset.
+type limitOutcome int
+
+const (
+	limitSettled limitOutcome = iota // The user has to say so.
+	limitStarted
+	limitPutOff // It is looked at again after a pause.
+)
+
 // continueLimited has a run go on whose limit has reset, unless the user has to say
-// so. It reports whether the run did, or may yet.
-func (e *Engine) continueLimited(ctx context.Context, run protocol.Run) bool {
+// so.
+func (e *Engine) continueLimited(ctx context.Context, run protocol.Run) limitOutcome {
 	adapter, err := e.registry.Get(run.ProviderID)
 	if err != nil {
 		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
-		return false
+		return limitSettled
 	}
 	// On a sandbox it is the hub that knows the accounts and the user's setting.
 	if err := e.waitForAccounts(ctx, adapter, run.ThreadID); err != nil {
-		return true
+		return limitPutOff
 	}
 	if n := e.askHubSettings(ctx, adapter, run.ModelID).Nova; n != nil && n.Old && run.LimitChoice == "" {
-		return true
+		return limitPutOff
 	}
 	thread, err := e.store.GetThread(ctx, run.ThreadID)
 	if err != nil {
-		return true
+		return limitPutOff
 	}
 	if limit := thread.LastRunLimit; limit == nil || limit.RunID != run.ID || limit.Then != protocol.LimitContinues {
 		e.leaveLimited(ctx, run, protocol.LimitWaits, nil)
-		return false
+		return limitSettled
 	}
 	if may, err := e.store.MayContinue(ctx, run.ID); err != nil || !may {
-		return true // As many agents work as the user allows.
+		return limitPutOff // As many agents work as the user allows.
 	}
 	_, err = e.SendMessage(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{
 		ThreadID: run.ThreadID, Text: protocol.LimitContinuePrompt, StartedBy: run.StartedBy, Continues: run.ID,
 	})
-	if err == nil || ctx.Err() != nil {
-		return true
+	if err == nil {
+		return limitStarted
+	}
+	if ctx.Err() != nil {
+		return limitPutOff
 	}
 	if errors.Is(err, errOtherLogin) {
 		e.leaveLimited(ctx, run, protocol.LimitOtherLogin, err)
 	} else if may, still := e.store.MayContinue(ctx, run.ID); still == nil && may { // Nothing else came first.
 		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
 	}
-	return true
+	return limitSettled
 }
 
 func (e *Engine) leaveLimited(ctx context.Context, run protocol.Run, why protocol.LimitThen, err error) {
 	if err != nil {
 		log.Printf("orchestrator: continue thread %s after a usage limit: %v", run.ThreadID, err)
 	}
-	_ = e.store.LeaveLimited(ctx, run.ID, why)
+	_ = e.store.LeaveLimited(ctx, run, why)
 	e.threadChanged(ctx, run.ThreadID)
 }
 

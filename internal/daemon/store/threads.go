@@ -1922,7 +1922,7 @@ const runStopped = "stopped by the user"
 // before the run does. One that was cut off and has yet to go on doesn't then.
 func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
-		{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
+		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
 		// The provider may have yet to say that a limit ended it.
@@ -2055,8 +2055,9 @@ func (s *Store) ChooseAtLimitReset(ctx context.Context, threadID, runID string, 
 
 // LeaveLimited leaves it to the user whether a run goes on whose usage limit has reset.
 // Nothing that changes later starts it.
-func (s *Store) LeaveLimited(ctx context.Context, runID string, why protocol.LimitThen) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET limit_choice = ? WHERE id = ? AND ` + limitRun, Args: []any{string(why), runID}}})
+// The user's choice stays if they made it after run was read.
+func (s *Store) LeaveLimited(ctx context.Context, run protocol.Run, why protocol.LimitThen) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET limit_choice = ? WHERE id = ? AND limit_choice = ? AND ` + limitRun, Args: []any{string(why), run.ID, string(run.LimitChoice)}}})
 	return err
 }
 

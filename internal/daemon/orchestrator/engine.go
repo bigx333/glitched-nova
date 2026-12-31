@@ -3284,7 +3284,7 @@ func (e *Engine) dispatchTurnToSession(
 	alreadyRetried bool,
 ) {
 	unlockThread := e.threadLocks.Lock(thread.ID)
-	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) || e.mayStartAfterLimit(ctx, p.RunID, as.limits.login) != nil {
 		// The session may already be on the message that came after.
 		unlockThread()
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
@@ -4013,6 +4013,14 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if e.loginOf(ctx, thread, adapter.DriverID()) != login { // Which of them has it got?
+		login = protocol.LimitLoginUnknown
+		if err := e.mayStartAfterLimit(ctx, forRun, login); err != nil {
+			ctrl.Cancel()
+			_ = sess.Close()
+			return nil, err
+		}
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
 		// The agent couldn't load the conversation and began another one,

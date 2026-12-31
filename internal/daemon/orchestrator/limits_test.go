@@ -287,37 +287,52 @@ func TestOtherFailureIsNoLimit(t *testing.T) {
 	}
 }
 
-// A run that meets the limit again waits for the next reset, and for the user if that
-// is right away: it must not try in a loop.
+// A run that meets the limit again waits for the next reset. It must not try in a loop:
+// it waits for the user if that isn't later, or near for the second time in a row.
 func TestLimitedAgainWaitsForTheNextReset(t *testing.T) {
+	const near = time.Hour + 5*time.Minute
 	for name, tc := range map[string]struct {
-		next time.Duration
+		next []time.Duration
 		then protocol.LimitThen
-	}{"in hours": {8 * time.Hour, protocol.LimitContinues}, "right away": {time.Hour + 3*limitGrace, protocol.LimitWaits}} {
+	}{
+		"in hours":         {[]time.Duration{8 * time.Hour}, protocol.LimitContinues},
+		"near":             {[]time.Duration{near}, protocol.LimitContinues},
+		"the same":         {[]time.Duration{time.Hour}, protocol.LimitWaits},
+		"near, then again": {[]time.Duration{near, near + 5*time.Minute}, protocol.LimitWaits},
+	} {
 		t.Run(name, func(t *testing.T) {
 			pauseFor(t, 50*time.Millisecond)
-			first, next := time.Now().Add(time.Hour), time.Now().Add(tc.next)
-			r := newLimitRig(t, provider.MockTurnScript{Error: limitError, Limits: usedUp(&first)}, provider.MockTurnScript{Error: limitError, Limits: usedUp(&next)})
+			start := time.Now()
+			var scripts []provider.MockTurnScript
+			for _, d := range append([]time.Duration{time.Hour}, tc.next...) {
+				at := start.Add(d)
+				scripts = append(scripts, provider.MockTurnScript{Error: limitError, Limits: usedUp(&at)})
+			}
+			r := newLimitRig(t, scripts...)
 			r.hit()
-			r.pass()
-			waitUntil(t, 5*time.Second, func() bool {
-				runs := r.runs()
-				return len(runs) == 2 && runs[1].Status == protocol.RunStatusFailed
-			}, "it didn't try again")
-			time.Sleep(250 * time.Millisecond)
-			if limit := r.thread().LastRunLimit; len(r.runs()) != 2 || limit == nil || limit.Then != tc.then {
-				t.Fatalf("%d runs, the limit is %+v", len(r.runs()), limit)
-			}
-			r.clock.move(tc.next)
-			r.eng.wakeAtLimitReset()
-			want := 2
-			if tc.then == protocol.LimitContinues {
-				want = 3
-				waitUntil(t, 5*time.Second, func() bool { return len(r.runs()) == want }, "it didn't go on at the next reset")
-			}
-			time.Sleep(150 * time.Millisecond)
-			if n := len(r.runs()); n != want {
-				t.Errorf("%d runs, want %d", n, want)
+			passed := time.Duration(0)
+			for i, d := range append([]time.Duration{time.Hour}, tc.next...) {
+				last := i == len(tc.next)
+				if last && tc.then != protocol.LimitContinues {
+					time.Sleep(200 * time.Millisecond)
+					if limit := r.thread().LastRunLimit; limit == nil || limit.Then != tc.then {
+						t.Errorf("the limit is %+v, want %q", limit, tc.then)
+					}
+				}
+				r.clock.move(d + limitGrace + time.Second - passed)
+				passed = d + limitGrace + time.Second
+				r.eng.wakeAtLimitReset()
+				if last && tc.then != protocol.LimitContinues {
+					time.Sleep(200 * time.Millisecond)
+					if n := len(r.runs()); n != i+1 {
+						t.Errorf("%d runs, want %d", n, i+1)
+					}
+					return
+				}
+				waitUntil(t, 5*time.Second, func() bool {
+					runs := r.runs()
+					return len(runs) == i+2 && (last || runs[i+1].Status == protocol.RunStatusFailed)
+				}, "it didn't go on at a reset")
 			}
 		})
 	}
@@ -463,7 +478,9 @@ func TestAnotherLoginGetsAnotherProcess(t *testing.T) {
 		if _, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: text}); err != nil {
 			t.Fatal(err)
 		}
-		waitUntil(t, 5*time.Second, func() bool { return r.thread().LastRunStatus == protocol.RunStatusCompleted && r.eng.ActiveRunCount() == 0 }, "the run didn't end")
+		waitUntil(t, 5*time.Second, func() bool {
+			return r.thread().LastRunStatus == protocol.RunStatusCompleted && r.eng.ActiveRunCount() == 0
+		}, "the run didn't end")
 		if n := len(r.mock.Sessions()); n != sessions {
 			t.Errorf("after %q there are %d sessions, want %d", text, n, sessions)
 		}
@@ -510,5 +527,39 @@ func TestContinueButtonOfAnAppThatIsBehind(t *testing.T) {
 	_, err := r.eng.SendMessage(t.Context(), protocol.ContinueID(limit.RunID), protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.LimitContinuePrompt, AfterRun: limit.RunID})
 	if !errors.Is(err, store.ErrConflict) || len(r.runs()) != 2 {
 		t.Errorf("%d runs, %v", len(r.runs()), err)
+	}
+}
+
+// A stop counts also while the run that it stops is about to fail at a limit.
+func TestStoppedAsTheLimitIsMet(t *testing.T) {
+	r := newLimitRig(t, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	run := r.runs()[0]
+	if _, err := r.st.WriteTx(t.Context(), store.StopRuns(r.th.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.NoteRunLimit(t.Context(), run.ID, "login:mock", &r.reset, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := r.st.UpdateRunStatus(t.Context(), run.ID, protocol.RunStatusFailed, "", limitError, nil, &now); err != nil {
+		t.Fatal(err)
+	}
+	if limit := r.thread().LastRunLimit; limit == nil || limit.Then != protocol.LimitWaits {
+		t.Errorf("the limit is %+v", limit)
+	}
+}
+
+// What the user chooses while the reset is dealt with stays.
+func TestChoiceAtTheResetStays(t *testing.T) {
+	r := newLimitRig(t)
+	limit := r.hit()
+	read := r.runs()[0]
+	r.choose(limit, true)
+	if err := r.st.LeaveLimited(t.Context(), read, protocol.LimitWaits); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.runs()[0].LimitChoice; got != protocol.LimitContinues {
+		t.Errorf("the choice is %q", got)
 	}
 }
