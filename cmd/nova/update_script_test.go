@@ -42,6 +42,7 @@ func TestUpdateScript(t *testing.T) {
 	}
 	t.Run("updates", func(t *testing.T) { testUpdates(t, novad) })
 	t.Run("goes back", func(t *testing.T) { testGoesBack(t, novad) })
+	t.Run("database in use", func(t *testing.T) { testDatabaseInUse(t, novad) })
 	t.Run("changes nothing", func(t *testing.T) { testChangesNothing(t, novad) })
 }
 
@@ -121,7 +122,16 @@ func newUpdateTest(t *testing.T, novad string) *updateTest {
 	}
 	u.port = ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	t.Cleanup(func() { _, _ = u.run("start.sh", "--data-dir", u.data, "--stop") })
+	t.Cleanup(func() {
+		_, _ = u.run("start.sh", "--data-dir", u.data, "--stop")
+		// The app that the script opens is a novad here, which waits for its turn.
+		for range 50 {
+			if exec.Command("pkill", "-KILL", "-f", u.bin).Run() != nil {
+				return // none is left
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
 	if out, err := u.run("start.sh", "--hub-only", "--data-dir", u.data, "--remote", "--listen", fmt.Sprintf("127.0.0.1:%d", u.port)); err != nil {
 		t.Fatalf("start.sh: %v\n%s", err, out)
 	}
@@ -333,6 +343,25 @@ func testGoesBack(t *testing.T, novad string) {
 				t.Errorf("hubs that run: %q %v", out, err)
 			}
 		})
+	}
+}
+
+func testDatabaseInUse(t *testing.T, novad string) {
+	t.Parallel()
+	u := newUpdateTest(t, novad)
+	before := u.hub()
+	u.release("good 2")
+	f, err := os.Open(filepath.Join(u.data, "nova.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out, err := u.update()
+	if err == nil || !strings.Contains(lastLine(out), "another program uses") || !strings.Contains(lastLine(out), "Nova still runs") {
+		t.Fatalf("update: %v\n%s", err, out)
+	}
+	if after := u.hub(); after.BuildID != before.BuildID || len(u.backups()) != 0 {
+		t.Errorf("hub %+v, backups %v", after, u.backups())
 	}
 }
 

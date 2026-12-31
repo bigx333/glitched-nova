@@ -186,7 +186,7 @@ replace() {
   runs_this || { go_back "the hub that answers isn't the new version"; return 1; }
 
   # Two copies stay.
-  ls -1 "${DATA}/backups" 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z-' | sort -r | tail -n +3 | while IFS= read -r old; do
+  find "${DATA}/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed "s|.*/||" | grep -E '^[0-9]{8}T[0-9]{6}Z-' | sort -r | tail -n +3 | while IFS= read -r old; do
     rm -rf -- "${DATA}/backups/${old}"
   done || true
   open_app
