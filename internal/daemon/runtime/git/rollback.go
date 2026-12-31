@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -48,6 +49,8 @@ var (
 	ErrRollbackTooBig = errors.New("the files are too big to keep a copy, so this rollback can't be undone")
 	// ErrUndoChanged says that an undo would lose what was done since.
 	ErrUndoChanged = errors.New("the rollback can't be undone any more")
+
+	errKeptChanged = fmt.Errorf("%w, as another program went on writing to the file that Nova kept", ErrUndoChanged)
 )
 
 // pathState is what is at a path of a checkout.
@@ -195,6 +198,9 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 		if err != nil {
 			return err
 		}
+		if !utf8.ValidString(name) || st.Kind == stateLink && !utf8.ValidString(st.Sum) {
+			return fmt.Errorf("the name of %q, or where it links to, isn't UTF-8, so Nova can't keep a copy of it", name)
+		}
 		p.paths[name] = st
 		return nil
 	}
@@ -303,12 +309,11 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 	for name, st := range p.paths {
 		want, inTree := p.inTree[name]
 		entries, committed := p.inIndex[name], p.inHead[name]
-		// What only the index has, and the tree has not.
-		staged := (len(entries) != 1 || entries[0] != want) && (len(entries) > 1 || len(entries) == 1 && entries[0] != committed || len(entries) == 0 && committed.oid != "")
+		staged := p.unstages(name)
 		f := protocol.RollbackFile{Path: name}
 		switch {
 		case (st.Kind == stateDir || st.Kind == stateNone) && (!inTree || want.mode == gitlinkMode || p.skipped[name]):
-			if len(entries) == 0 || !staged { // The files of a folder are named.
+			if !staged { // The files of a folder are named.
 				continue
 			}
 			f.Action = protocol.RollbackUnstages
@@ -318,10 +323,11 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 			f.Action = protocol.RollbackDeletes
 		default:
 			f.Action = protocol.RollbackChanges
-			same := p.after[name] == st
-			if same && !staged {
-				continue
-			} else if same {
+			if p.after[name] == st {
+				// Of what is committed too, or a rollback that stopped couldn't end.
+				if !staged && (len(entries) == 0 || entries[0] == want) {
+					continue
+				}
 				f.Action = protocol.RollbackUnstages
 			}
 		}
@@ -330,6 +336,16 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 			f.Uncommitted = committed.oid != "" // Its deletion is staged.
 		}
 		p.files = append(p.files, f)
+	}
+	// Submodules, of which only the commit in the index changes.
+	names := maps.Clone(p.inTree)
+	for name, entries := range p.inIndex {
+		names[name] = entries[0]
+	}
+	for name := range names {
+		if _, ok := p.paths[name]; !ok && p.unstages(name) {
+			p.files = append(p.files, protocol.RollbackFile{Path: name, Action: protocol.RollbackUnstages, Uncommitted: true})
+		}
 	}
 	slices.SortFunc(p.files, func(a, b protocol.RollbackFile) int {
 		if a.Uncommitted != b.Uncommitted {
@@ -341,6 +357,20 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 		return cmp.Compare(a.Path, b.Path)
 	})
 	return nil
+}
+
+// unstages reports whether the index loses something of name that isn't
+// committed.
+func (p *rollbackPlan) unstages(name string) bool {
+	want, inTree := p.inTree[name]
+	committed, inHead := p.inHead[name]
+	switch entries := p.inIndex[name]; len(entries) {
+	case 0:
+		return inTree && inHead
+	case 1:
+		return entries[0] != want && entries[0] != committed
+	}
+	return true
 }
 
 // outcome has git write the files of the plan to a folder of their own, as only
@@ -765,7 +795,8 @@ func (r *Runner) packInto(ctx context.Context, top, base string, env map[string]
 // the thread's snapshots:
 //
 //	rollback.json  the record
-//	files/         the files as they were, at their paths
+//	files/         the files themselves, at their paths, or copies of them if
+//	               they are on another file system
 //	index          the index as it was
 //	staged-*.pack  the objects that only the index named
 type undoRecord struct {
@@ -813,12 +844,32 @@ func (u *undoRecord) saveTo(name string) error {
 	return os.Rename(own, filepath.Join(u.folder, name))
 }
 
+// linkOrCopy gives the file a second name, so that it is kept with all that
+// belongs to it, such as access lists. Where that isn't possible it copies the
+// text and the mode.
+func linkOrCopy(from, to string, mode fs.FileMode) error {
+	if os.Link(from, to) == nil {
+		return nil
+	}
+	f, _, err := openRegularFileNoFollow(from)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return writeSynced(to, mode, f)
+}
+
 func writeSynced(name string, mode fs.FileMode, from io.Reader) error {
 	f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, from)
+	return fillSynced(f, mode, from)
+}
+
+// fillSynced writes a new file, and closes it.
+func fillSynced(f *os.File, mode fs.FileMode, from io.Reader) error {
+	_, err := io.Copy(f, from)
 	if err == nil {
 		err = f.Chmod(mode)
 	}
@@ -910,13 +961,18 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		// withIndex takes what is there, so it must be complete.
 		own := index["GIT_INDEX_FILE"] + ".new"
 		defer os.Remove(own)
-		mode := fs.FileMode(0o600)
-		if is, err := os.Stat(index["GIT_INDEX_FILE"]); err == nil {
-			mode = is.Mode().Perm()
-		} else if is, err := os.Stat(index["GIT_INDEX_FILE"] + ".lock"); err == nil {
-			mode = is.Mode().Perm()
+		live, err := m.runner.indexPath(ctx, top)
+		if err != nil {
+			return err
 		}
-		if err := writeSynced(own, mode, bytes.NewReader(data)); err != nil {
+		is, err := os.Stat(live)
+		if errors.Is(err, fs.ErrNotExist) {
+			is, err = os.Stat(live + ".lock") // As git makes an index.
+		}
+		if err != nil {
+			return err
+		}
+		if err := writeSynced(own, is.Mode().Perm(), bytes.NewReader(data)); err != nil {
 			return err
 		}
 		if err := os.Chtimes(own, was.ModTime(), was.ModTime()); err != nil { // See copyIndex.
@@ -1022,19 +1078,12 @@ func (m *SnapshotManager) keep(ctx context.Context, plan *rollbackPlan, p Rollba
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return nil, err
 		}
-		read, write := io.Pipe()
-		var sum string
-		go func() {
-			var err error
-			sum, err = copyFile(filepath.Join(plan.top, filepath.FromSlash(name)), write)
-			write.CloseWithError(err)
-		}()
-		err := writeSynced(to, 0o600, read)
-		_ = read.CloseWithError(err)
-		if err != nil {
+		if err := linkOrCopy(filepath.Join(plan.top, filepath.FromSlash(name)), to, st.Mode); err != nil {
 			return nil, err
 		}
-		if sum != st.Sum {
+		if kept, err := stateAt(files, name); err != nil {
+			return nil, err
+		} else if kept != st {
 			return nil, ErrRollbackChanged
 		}
 	}
@@ -1116,6 +1165,16 @@ func (m *SnapshotManager) checkUndo(ctx context.Context, dir string, u *undoReco
 		if now.Kind == stateFile && (now.Size == before.Size || now.Size == after.Size) {
 			if now, err = stateAt(u.Top, name); err != nil {
 				return err
+			}
+		}
+		if kept := filepath.Join(u.folder, "files", filepath.FromSlash(name)); before.Kind == stateFile {
+			// All of them are compared before an undo.
+			if info, err := os.Lstat(kept); err != nil {
+				return err
+			} else if info.ModTime().After(u.At) || info.Size() != before.Size || info.Mode().Perm() != before.Mode {
+				if is, err := stateAt(filepath.Join(u.folder, "files"), name); err != nil || is != before {
+					return fmt.Errorf("%w: %s", errKeptChanged, name)
+				}
 			}
 		}
 		// A rollback or an undo may have stopped half way.
@@ -1263,13 +1322,18 @@ func (m *SnapshotManager) putBack(ctx context.Context, dir string, u *undoRecord
 // ready before it changes the first one, and changes none that is neither as
 // before nor as after the rollback.
 func (u *undoRecord) move(to map[string]pathState, from string) error {
-	names := slices.Sorted(maps.Keys(to))
-	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
+	names, back := slices.Sorted(maps.Keys(to)), maps.Equal(to, u.Before)
+	// It refuses links that lead out of the checkout, also ones that are new.
+	root, err := os.OpenRoot(u.Top)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	// Beside the files, so that they only have to be renamed.
-	ready := place(".nova-undo-" + u.ID)
-	_ = os.RemoveAll(ready) // It may have stopped before.
-	defer os.RemoveAll(ready)
-	if err := os.Mkdir(ready, 0o700); err != nil {
+	ready := ".nova-undo-" + u.ID
+	_ = root.RemoveAll(ready) // It may have stopped before.
+	defer root.RemoveAll(ready)
+	if err := root.Mkdir(ready, 0o700); err != nil {
 		return err
 	}
 	own := map[string]string{}
@@ -1285,16 +1349,30 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		}
 		own[name] = filepath.Join(ready, strconv.Itoa(i))
 		if next.Kind == stateLink {
-			if err := os.Symlink(next.Sum, own[name]); err != nil {
+			if err := root.Symlink(next.Sum, own[name]); err != nil {
 				return err
 			}
 			continue
 		}
-		f, err := os.Open(filepath.Join(from, filepath.FromSlash(name)))
+		source := filepath.Join(from, filepath.FromSlash(name))
+		if back {
+			if kept, err := stateAt(from, name); err != nil {
+				return err
+			} else if kept != next {
+				return fmt.Errorf("%w: %s", errKeptChanged, name)
+			}
+			if os.Link(source, filepath.Join(u.Top, own[name])) == nil {
+				continue
+			}
+		}
+		f, err := os.Open(source)
 		if err != nil {
 			return err
 		}
-		err = writeSynced(own[name], next.Mode, f)
+		to, err := root.OpenFile(own[name], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			err = fillSynced(to, next.Mode, f)
+		}
 		_ = f.Close()
 		if err != nil {
 			return err
@@ -1330,9 +1408,9 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 			continue
 		}
 		if now.Kind == stateDir {
-			pruneDirs(place(name))
+			pruneDirs(root, name)
 		}
-		if err := os.Remove(place(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := root.Remove(filepath.FromSlash(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		removed[name] = true
@@ -1351,30 +1429,28 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 			if c != '/' {
 				continue
 			}
-			if err := makeDir(place(name[:i]), u.Dirs[name[:i]]); err != nil {
+			if err := makeDir(root, name[:i], u.Dirs[name[:i]]); err != nil {
 				return err
 			}
 		}
 		var err error
 		if next.Kind == stateDir {
-			err = makeDir(place(name), next.Mode)
+			err = makeDir(root, name, next.Mode)
 		} else if own[name] == "" {
 			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
 		} else {
-			err = os.Rename(own[name], place(name))
+			err = root.Rename(own[name], filepath.FromSlash(name))
 		}
 		if err != nil {
 			return err
 		}
 	}
-	return u.tidy(to)
+	return u.tidy(root, to, back)
 }
 
 // tidy deletes the folders that move left empty, and for the undo makes those
 // again that there were.
-func (u *undoRecord) tidy(to map[string]pathState) error {
-	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
-	back := maps.Equal(to, u.Before)
+func (u *undoRecord) tidy(root *os.Root, to map[string]pathState, back bool) error {
 	empty := map[string]bool{}
 	for name, st := range to {
 		if st.Kind != stateNone || !back && u.Before[name].Kind == stateNone {
@@ -1390,15 +1466,15 @@ func (u *undoRecord) tidy(to map[string]pathState) error {
 		if obstacle(u.Top, dir) != "" { // A link can lead out of the checkout.
 			continue
 		}
-		if info, err := os.Lstat(place(dir)); err == nil && info.IsDir() {
-			_ = os.Remove(place(dir)) // One that has other files stays.
+		if info, err := root.Lstat(filepath.FromSlash(dir)); err == nil && info.IsDir() {
+			_ = root.Remove(filepath.FromSlash(dir)) // One that has other files stays.
 		}
 	}
 	if !back {
 		return nil
 	}
 	for _, dir := range slices.Sorted(maps.Keys(u.Dirs)) {
-		if err := makeDir(place(dir), u.Dirs[dir]); err != nil {
+		if err := makeDir(root, dir, u.Dirs[dir]); err != nil {
 			return err
 		}
 	}
@@ -1406,31 +1482,32 @@ func (u *undoRecord) tidy(to map[string]pathState) error {
 }
 
 // pruneDirs deletes the empty folders below dir.
-func pruneDirs(dir string) {
+func pruneDirs(root *os.Root, dir string) {
 	var found []string
-	_ = filepath.WalkDir(dir, func(abs string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() && abs != dir {
-			found = append(found, abs)
+	_ = fs.WalkDir(root.FS(), dir, func(name string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && name != dir {
+			found = append(found, name)
 		}
 		return nil
 	})
-	for _, abs := range slices.Backward(found) {
-		_ = os.Remove(abs)
+	for _, name := range slices.Backward(found) {
+		_ = root.Remove(filepath.FromSlash(name))
 	}
 }
 
 // makeDir makes a folder, unless there is one. Without a mode it is as git makes
 // them.
-func makeDir(abs string, mode fs.FileMode) error {
-	if err := os.Mkdir(abs, 0o777); err == nil {
+func makeDir(root *os.Root, name string, mode fs.FileMode) error {
+	name = filepath.FromSlash(name)
+	if err := root.Mkdir(name, 0o777); err == nil {
 		if mode != 0 {
-			return os.Chmod(abs, mode)
+			return root.Chmod(name, mode)
 		}
 		return nil
 	}
-	info, err := os.Lstat(abs)
+	info, err := root.Lstat(name)
 	if err == nil && !info.IsDir() {
-		err = fmt.Errorf("%s isn't a folder", abs)
+		err = fmt.Errorf("%s isn't a folder", name)
 	}
 	return err
 }

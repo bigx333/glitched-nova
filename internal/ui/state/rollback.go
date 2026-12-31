@@ -184,7 +184,7 @@ func RollbackQuestion(p protocol.ThreadRollbackPreview, to string) *ModalState {
 		case protocol.RollbackRestores:
 			what = "comes back"
 		case protocol.RollbackUnstages:
-			what = "stays, but not what is staged of it"
+			what = "stays, but what is staged of it changes"
 		}
 		if f.Uncommitted {
 			what += ", has uncommitted edits"

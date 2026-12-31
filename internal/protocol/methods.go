@@ -879,7 +879,7 @@ const (
 	RollbackChanges  RollbackAction = "changes"
 	RollbackDeletes  RollbackAction = "deletes"
 	RollbackRestores RollbackAction = "restores" // It isn't there now.
-	RollbackUnstages RollbackAction = "unstages" // Only what is staged of it changes.
+	RollbackUnstages RollbackAction = "unstages" // The file stays, and what is staged of it changes.
 )
 
 type RollbackFile struct {
