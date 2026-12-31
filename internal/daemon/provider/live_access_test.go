@@ -275,7 +275,8 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 		{"always", map[string]any{"decision": "always"}, false, false, "once"},
 		{"explicit", map[string]any{"optionId": "session"}, false, false, "once"},
 		{"unknown option", map[string]any{"optionId": "unlisted"}, false, false, ""},
-		{"only session", map[string]any{"decision": "allow_once"}, true, false, ""},
+		{"only session", map[string]any{"decision": "allow"}, true, false, ""},
+		{"always after reduction", map[string]any{"decision": "always"}, true, false, ""},
 		{"granted before", map[string]any{"decision": "always"}, false, true, "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,8 +308,9 @@ func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
 				}
 			})
 			answer := func() {
-				if err := s.RespondRequest(t.Context(), "acp_req_44", tc.resolution); err != nil {
-					t.Fatal(err)
+				err := s.RespondRequest(t.Context(), "acp_req_44", tc.resolution)
+				if (err != nil) != tc.onlyAlways {
+					t.Fatalf("approval result: %v", err)
 				}
 			}
 			if tc.prior {
@@ -346,5 +348,44 @@ func TestACPAutomaticApprovalRecordsSessionExemptions(t *testing.T) {
 	s.observeMode("ask")
 	if !s.granted || s.confirmedMode != protocol.PermissionFullAccess || len(s.events) != 0 {
 		t.Fatal("reported a lower mode despite a full-access session grant")
+	}
+}
+
+func TestACPSupervisedWithoutMatchingMode(t *testing.T) {
+	for _, tc := range []struct {
+		current string
+		ok      bool
+	}{
+		{"", true}, {"interactive", true}, {"plan", true}, {"yolo", false}, {"edit", false}, {"dont_ask", false},
+	} {
+		t.Run(tc.current, func(t *testing.T) {
+			s := &acpSession{ctrl: NewTurnControl(t.Context()), currentModeID: tc.current, req: SessionRequest{PermissionMode: protocol.PermissionSupervised}, serverRequests: map[string]*acpPendingRequest{}, events: make(chan AgentEvent, 1)}
+			if tc.current != "" {
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"currentModeId":%q,"availableModes":[{"id":%q}]}`, tc.current, tc.current)), &s.modesState); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := s.applyPermissionMode(t.Context(), protocol.PermissionSupervised, false)
+			if (err == nil) != tc.ok {
+				t.Fatalf("start %q: %v", tc.current, err)
+			}
+			if !tc.ok {
+				return
+			}
+			if tc.current == "interactive" {
+				s.observeMode(tc.current)
+				if s.ctrl.StopRequested() {
+					t.Fatal("agent repeated its startup mode")
+				}
+			}
+			s.handleMessage([]byte(`{"jsonrpc":"2.0","id":14,"method":"session/request_permission","params":{"toolCall":{"kind":"edit"},"options":[{"optionId":"yes","kind":"allow_once"}]}}`))
+			requireAccessQuestion(t, s.events)
+			if err := lower(t, s); err == nil {
+				t.Fatal("startup fallback confirmed a live change")
+			}
+		})
+	}
+	if err := (&acpSession{}).applyPermissionMode(t.Context(), protocol.PermissionPlan, false); err == nil {
+		t.Fatal("allowed unverified read-only access")
 	}
 }

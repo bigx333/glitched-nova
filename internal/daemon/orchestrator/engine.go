@@ -892,7 +892,7 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("read lost secret answers: %w", err)
 	}
 	for _, r := range lost {
-		e.closeUnusedSecret(ctx, r, e.nowFn())
+		e.closeUnusedAnswer(ctx, r, e.nowFn())
 	}
 
 	cut, err := e.store.ThreadsWithRuns(ctx)
@@ -2408,14 +2408,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	ctx = context.WithoutCancel(ctx) // Nobody else gives the agent the answer.
 	if secret {
 		e.hideAnswers(existing, p.Resolution)
-		if unused = !own || !e.giveOwnAnswer(ctx, resolved, p.Resolution); unused {
-			// Only the call that asked takes a secret: any other way would store it.
-			resolved = e.closeUnusedSecret(ctx, resolved, now)
-			p.Resolution = *resolved.Resolution
-			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
-		}
+		// Only the call that asked takes a secret: any other way would store it.
+		unused = !own || !e.giveOwnAnswer(ctx, resolved, p.Resolution)
 	} else if own {
-		e.giveOwnAnswer(ctx, resolved, resCopy)
+		took := e.giveOwnAnswer(ctx, resolved, resCopy)
+		// A permission cannot be delivered later. For example, ACP may
+		// have cancelled a stale card with no one-time approval option.
+		unused = !took && resolved.Kind == protocol.RequestKindPermission && protocol.Allows(resCopy.Decision)
+	}
+	if unused {
+		resolved = e.closeUnusedAnswer(ctx, resolved, now)
+		p.Resolution = *resolved.Resolution
+		e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
 	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)

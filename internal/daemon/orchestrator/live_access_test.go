@@ -127,3 +127,19 @@ func TestRunStartReportsLiveAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestUnappliedPermissionIsDismissed(t *testing.T) {
+	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true})
+	waitUntil(t, 5*time.Second, func() bool { return eng.hasLiveSession(th.ID) }, "no agent")
+	// The card reached the app, but the agent cannot take the approval.
+	req := protocol.RuntimeRequest{ID: "unavailable", Kind: protocol.RequestKindPermission, ToolName: "Edit", Title: "Edit file"}
+	eng.handleAgentRequest(ctx, sessionFor(t, eng, th.ID), req, time.Now())
+	got, used, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "always"}})
+	if err != nil || used || got.Status != protocol.RequestStatusDismissed {
+		t.Fatalf("answer used %t, status %s, err %v", used, got.Status, err)
+	}
+	saved, err := st.GetRuntimeRequest(ctx, req.ID)
+	if err != nil || saved.Status != protocol.RequestStatusDismissed || saved.Resolution == nil || saved.Resolution.Decision != "dismiss" {
+		t.Fatalf("stored %+v, err %v", saved, err)
+	}
+}

@@ -1600,7 +1600,10 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		}
 	}()
 	if want == "" {
-		if !live && cur != "" && !mode.AllowsLess(acpAccess(cur, vals)) {
+		// Modes are optional in ACP. At startup Nova can still ask for
+		// each action unless the agent advertises a wider default. This
+		// cannot establish read-only access or confirm a live reduction.
+		if !live && !mode.AllowsLess(cmp.Or(acpAccess(cur, vals), protocol.PermissionSupervised)) {
 			want = cur
 			return nil
 		}
@@ -1641,7 +1644,7 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 	return nil
 }
 
-// Unknown modes are unsafe for any restricted turn.
+// acpAccess leaves an unrecognized mode unclassified.
 func acpAccess(id string, values []acpConfigSelectValue) protocol.PermissionMode {
 	v := acpConfigSelectValue{Value: id}
 	for _, opt := range values {
@@ -1655,13 +1658,14 @@ func acpAccess(id string, values []acpConfigSelectValue) protocol.PermissionMode
 			return mode
 		}
 	}
-	return protocol.PermissionFullAccess
+	return ""
 }
 
 // An ACP agent can leave a mode on its own. Revoke the process at the
 // reader, before another tool can run, and notify the engine of the change.
 func (s *acpSession) observeMode(id string) {
 	s.stateMu.Lock()
+	previous := s.currentModeID
 	s.currentModeID = id
 	if s.switchingMode {
 		s.modeDuringSwitch = id
@@ -1679,6 +1683,11 @@ func (s *acpSession) observeMode(id string) {
 		}
 	}
 	mode := acpAccess(id, values)
+	if mode == "" && previous == id {
+		s.stateMu.Unlock()
+		return // The same unnamed startup policy, reported again.
+	}
+	mode = cmp.Or(mode, protocol.PermissionFullAccess) // A new unknown mode may be wider.
 	lost := s.confirmedMode.AllowsLess(mode)
 	if mode == s.confirmedMode || s.switchingMode && !lost {
 		s.stateMu.Unlock()
@@ -2093,6 +2102,10 @@ func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolutio
 	s.stateMu.Unlock()
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
+	}
+	if outcome["outcome"] == "cancelled" && protocol.Allows(asString(resolution["decision"])) {
+		// The cancellation reached ACP, but the user's approval didn't.
+		return ErrUnsupported
 	}
 	return nil
 }
