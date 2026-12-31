@@ -23,29 +23,49 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
 
-// sshBox is a hub that is connected to a machine over SSH.
+// sshBox is a hub with a machine reached over SSH.
 type sshBox struct {
 	id      string
+	novad   *server.Server
 	mgr     *hosts.Manager
 	tunnels *hosts.SSHTunnelManager
 	peer    *client.Client
 	dir     string // has a file for each ssh process, named by its PID
 	hints   atomic.Int32
+	silent  atomic.Bool // ssh works, but novad doesn't answer
 }
 
 // newSSHBox connects to a machine that says who it is, unless it is legacy.
 func newSSHBox(t *testing.T, legacy bool) *sshBox {
+	b := addSSHBox(t, legacy)
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if b.peer, err = b.mgr.PeerClient(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func addSSHBox(t *testing.T, legacy bool) *sshBox {
 	novad := startTestDaemon(t, "box")
+	b := &sshBox{id: novad.HostID(), novad: novad, dir: t.TempDir()}
 	target, err := url.Parse(novad.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if b.silent.Load() {
+			panic(http.ErrAbortHandler)
+		}
 		if legacy && req.URL.Path == "/healthz" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true})
 			return
@@ -65,7 +85,6 @@ func newSSHBox(t *testing.T, legacy bool) *sshBox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &sshBox{id: novad.HostID(), dir: t.TempDir()}
 	ssh := filepath.Join(t.TempDir(), "ssh.sh")
 	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\n[ -e %[1]q/fail ] && { cat %[1]q/fail >&2; exit 255; }\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
 	b.tunnels = hosts.NewSSHTunnelManager(hosts.WithSSHBinary(ssh), hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
@@ -79,12 +98,6 @@ func newSSHBox(t *testing.T, legacy bool) *sshBox {
 	t.Cleanup(func() { _ = b.mgr.Close() })
 	if _, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{ID: b.id, Name: "Box", Transport: protocol.HostTransportSSH, Token: novad.Tokens().Full,
 		SSH: &protocol.HostSSHConfig{Target: "me@box.test", RemotePort: remote}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
-		t.Fatal(err)
-	}
-	if b.peer, err = b.mgr.PeerClient(t.Context(), b.id); err != nil {
 		t.Fatal(err)
 	}
 	return b
@@ -330,6 +343,202 @@ func TestTheBackgroundsPauseDoubles(t *testing.T) {
 		if tried, err := open(background); !tried || err != nil {
 			t.Errorf("after a connection: %v, %v", tried, err)
 		}
+	}
+}
+
+// Before the first connection there is no peer to redial. Each watched child
+// asks for one, even when the previous child's ssh just found no novad.
+func TestSubagentPollsShareThePauseWhenOnlySSHAnswers(t *testing.T) {
+	b := addSSHBox(t, false)
+	b.silent.Store(true)
+	background := hosts.Unasked(t.Context())
+	poll := func(host, child string, want int) {
+		t.Helper()
+		before, _ := b.ssh(t)
+		_, err := b.mgr.ProxyRPC(background, host, "subagent.peer", protocol.IDParams{ID: child})
+		if !errors.Is(err, client.ErrNotSent) {
+			t.Fatalf("poll %s: %v", child, err)
+		}
+		if started, running := b.ssh(t); started-before != want || running != 0 {
+			t.Fatalf("poll %s: %d new ssh starts, want %d, and %d still running", child, started-before, want, running)
+		}
+	}
+	poll(b.id, "one", 1)
+	const slack = 5 * time.Second // for the real time that passes meanwhile
+	for _, seconds := range []time.Duration{10, 20, 40, 80, 160, 300, 300} {
+		hints := b.hints.Load()
+		poll(b.id, "two", 0)
+		b.tunnels.PassTime(seconds*time.Second - slack)
+		poll(b.id, "one", 0)
+		if b.hints.Load() != hints {
+			t.Fatal("polls during the pause changed the machine's status")
+		}
+		b.tunnels.PassTime(slack)
+		poll(b.id, "two", 1)
+	}
+
+	// Another machine gets its own try even with the same ssh settings.
+	box, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{Name: "Other", SSH: box.SSH})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll(other.ID, "three", 1)
+	poll(b.id, "one", 0)
+
+	// A request can connect right away. Its success clears the long pause.
+	b.silent.Store(false)
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.mgr.Disconnect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	b.silent.Store(true)
+	poll(b.id, "one", 1)
+	b.silent.Store(false)
+	b.tunnels.PassTime(10 * time.Second)
+	before, _ := b.ssh(t)
+	for range 2 {
+		if _, err := b.mgr.ProxyRPC(background, b.id, protocol.MethodDaemonInfo, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started, running := b.ssh(t); started != before+1 || running != 1 {
+		t.Errorf("after recovery: %d new ssh starts and %d still running", started-before, running)
+	}
+}
+
+// Returning to an old address or reusing a host ID must not revive a long
+// pause, even when the next attempt also finds no novad.
+func TestSSHPauseBelongsToTheCurrentMachine(t *testing.T) {
+	for _, change := range []string{"change address", "remove and add again"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			b := addSSHBox(t, false)
+			b.silent.Store(true)
+			box, err := b.mgr.GetHost(ctx, protocol.HostGetParams{ID: b.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			poll := func(want int) {
+				t.Helper()
+				before, _ := b.ssh(t)
+				if _, err := b.mgr.Connect(hosts.Unasked(ctx), b.id); err == nil {
+					t.Fatal("connected to a silent machine")
+				}
+				if after, _ := b.ssh(t); after-before != want {
+					t.Fatalf("got %d new ssh starts, want %d", after-before, want)
+				}
+			}
+			for range 6 {
+				b.tunnels.PassTime(5 * time.Minute)
+				poll(1)
+			}
+			poll(0)
+			switch change {
+			case "change address":
+				edit := func(ssh protocol.HostSSHConfig) {
+					t.Helper()
+					if _, err := b.mgr.UpdateHost(ctx, protocol.HostUpdateParams{ID: b.id, SSH: &ssh}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				edit(*box.SSH)
+				poll(0) // Saving the same settings keeps the pause.
+				other := *box.SSH
+				other.Target = "me@other.test"
+				edit(other)
+				poll(1)
+				b.tunnels.PassTime(5 * time.Minute)
+				edit(*box.SSH)
+				poll(1)
+				b.tunnels.PassTime(10 * time.Second)
+				poll(1) // The old address starts again at ten seconds.
+				// Even two edits between polls discard the previous pause.
+				edit(other)
+				edit(*box.SSH)
+			case "remove and add again":
+				if err := b.mgr.RemoveHost(ctx, b.id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := b.mgr.AddHost(ctx, protocol.HostAddParams{ID: b.id, Name: box.Name, SSH: box.SSH}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			poll(1)
+			poll(0)
+			b.tunnels.PassTime(10 * time.Second)
+			poll(1)
+		})
+	}
+}
+
+// The hub starts with a watch for a child on another machine. While the
+// background waits to retry, opening that thread can bring the machine back.
+func TestWatchReceivesResultAfterSSHPause(t *testing.T) {
+	ctx := t.Context()
+	b := addSSHBox(t, false)
+	hub, err := server.New(server.Config{DataDir: t.TempDir(), Hosts: b.mgr, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	parent, err := hub.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := hub.Engine().DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, HostID: b.id, Prompt: "report from box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := draft.Thread
+	if _, err := b.novad.Store().ImportSubagentDraft(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	peer := b.novad.Engine()
+	parent.WorktreeMode, parent.WorktreePath = "scratch", t.TempDir()
+	if _, err := peer.StartSubagent(peer.PeerParentContext(ctx, parent), protocol.SubagentStartParams{
+		ParentThreadID: parent.ID, Ref: child.ID, Placement: protocol.SubagentPlacementShared,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.Store().SetPeerActive(ctx, child.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	b.silent.Store(true)
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first unsuccessful poll", func() bool {
+		h, err := b.mgr.GetHost(ctx, protocol.HostGetParams{ID: b.id})
+		return err == nil && h.Status == protocol.HostStatusError
+	})
+	b.silent.Store(false)
+	if _, err := b.mgr.Connect(hosts.Unasked(ctx), b.id); err == nil {
+		t.Fatal("the watcher's failure didn't pause background connections")
+	}
+	if _, err := b.mgr.ProxyRPC(ctx, b.id, protocol.MethodThreadGet, protocol.IDParams{ID: child.ID}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child's result", func() bool {
+		items, _ := hub.Store().ListTurnItems(ctx, parent.ID, "")
+		for _, item := range items {
+			if item.Kind == protocol.TurnItemKindNotification && strings.Contains(item.OutputPreview, "mock reply: "+child.Subagent.Prompt) {
+				return true
+			}
+		}
+		return false
+	})
+	if ids, err := hub.Store().ActivePeerSubagents(ctx); err != nil || len(ids) != 0 {
+		t.Errorf("after the report, still watching %v: %v", ids, err)
+	}
+	if started, running := b.ssh(t); started != 2 || running != 1 {
+		t.Errorf("ssh started %d times, %d still running", started, running)
 	}
 }
 
