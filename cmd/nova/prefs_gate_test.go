@@ -103,6 +103,18 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 		t.Fatalf("send after load: captainPrompt=%q userName=%q, want \"\" and Ada", got.CaptainPrompt, got.UserName)
 	}
 
+	// Another window chose a new size. An unrelated save must not undo it.
+	prefs.SandboxDefaultSizes = map[protocol.SandboxProviderID]string{protocol.SandboxProviderBoat: "small"}
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"sandboxDefaultSizes":{"boat":"large"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.UpdateSettings(ctx, prefs); err != nil {
+		t.Fatal(err)
+	}
+	if got := hubPrefs().SandboxDefaultSizes[protocol.SandboxProviderBoat]; got != "large" {
+		t.Fatalf("unrelated save changed the other window's size to %q", got)
+	}
+
 	// The worktree folder is saved alone; the others don't put the old one back.
 	folder := t.TempDir()
 	if err := backend.SetWorktreeFolder(ctx, folder); err != nil {

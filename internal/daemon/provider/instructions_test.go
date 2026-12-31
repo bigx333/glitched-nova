@@ -335,7 +335,7 @@ func TestImportLeavesOutInstructions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Messages) != 1 || got.Messages[0].Text != want || got.Thread.Title != cleanTitle(want) {
+			if len(got.Messages) != 1 || got.Messages[0].Text != want || got.Thread.Title != want {
 				t.Errorf("%s: imported %+v titled %q, want %q", record["type"], got.Messages, got.Thread.Title, want)
 			}
 		}

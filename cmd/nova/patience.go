@@ -25,6 +25,10 @@ func callPatience(method string, params any) time.Duration {
 		if p, ok := params.(protocol.ThreadUpdateParams); ok && (p.ProjectID != nil || p.WorktreeMode != nil) {
 			return work
 		}
+	case protocol.MethodMessageEdit:
+		if p, ok := params.(protocol.MessageEditParams); ok && p.Rollback != nil {
+			return work
+		}
 	case protocol.MethodProjectClone, protocol.MethodProjectCreate, protocol.MethodProjectSetFolder, protocol.MethodProjectSetupRun,
 		protocol.MethodProjectFindCheckout, protocol.MethodProjectBrowseDirs,
 		protocol.MethodGitCheckout, protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush, protocol.MethodGitDiff,
