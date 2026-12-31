@@ -2797,3 +2797,36 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)
 	}
 }
+
+func TestAntigravitySignIn(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Kind: protocol.HostKindLocal, IsLocal: true},
+		{ID: "sb", Name: "Box", Kind: protocol.HostKindSandbox},
+		{ID: "mac", Name: "Studio", Kind: protocol.HostKindMachine},
+	}
+	agy := func(signedIn bool) []protocol.ProviderInfo {
+		return []protocol.ProviderInfo{{ID: "antigravity", Available: true, Authenticated: signedIn}}
+	}
+	for _, tc := range []struct {
+		host     string
+		signedIn bool
+		want     string
+	}{
+		{"", true, ""},
+		{"", false, "Antigravity isn't signed in on the hub"},
+		{"sb", true, ""},
+		{"sb", false, "Antigravity isn't signed in on this sandbox"},
+		{"mac", false, "Antigravity isn't signed in on Studio"},
+		{"cloud:boat", true, "A new sandbox isn't signed in to Antigravity"}, // The hub is.
+		{"cloud:docker", false, ""}, // Its sandboxes share a sign-in of their own.
+	} {
+		st.Providers = agy(tc.signedIn)
+		st.SetHostProviders("sb", agy(tc.signedIn))
+		st.SetHostProviders("mac", agy(tc.signedIn))
+		title, body, missing := st.AntigravitySignIn(tc.host)
+		if title != tc.want || missing != (tc.want != "") || missing != (body != "") {
+			t.Errorf("AntigravitySignIn(%q), signed in %v = %q, %q, %v; want %q", tc.host, tc.signedIn, title, body, missing, tc.want)
+		}
+	}
+}

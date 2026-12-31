@@ -234,6 +234,9 @@ func runHelperACP(args []string) {
 					"sse":  false,
 				},
 			}
+			if mode == "turn_usage" {
+				caps["_meta"] = map[string]any{"antigravity": map[string]any{"turnUsage": true}}
+			}
 			result := map[string]any{
 				"protocolVersion":   1,
 				"agentCapabilities": caps,
@@ -554,6 +557,14 @@ func runHelperACP(args []string) {
 							},
 						},
 					})
+
+				case strings.HasPrefix(userText, "updates:"):
+					var updates []json.RawMessage
+					_ = json.Unmarshal([]byte(strings.TrimPrefix(userText, "updates:")), &updates)
+					for _, u := range updates {
+						writeFrame(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": p.SessionID, "update": u}})
+					}
+					writeFrame(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": map[string]any{"stopReason": "end_turn"}})
 
 				case strings.HasPrefix(userText, "ask_permission"):
 					permResp := sendClientRequest("session/request_permission", map[string]any{
