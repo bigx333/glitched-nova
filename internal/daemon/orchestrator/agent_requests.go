@@ -34,6 +34,13 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	if name == "" {
 		name = uuid.NewString()
 	}
+	if req.EndsPlan() && e.staysInPlan(ctx, as.threadID) {
+		as.mu.Lock()
+		as.requestNames[name] = name
+		as.mu.Unlock()
+		e.deliverRequestResolution(ctx, as.threadID, name, protocol.RuntimeRequestResolution{Decision: "allow", AfterPlan: protocol.PermissionPlan})
+		return
+	}
 	// Another process, this thread's last one or one on another machine may have
 	// used the number. The app has the requests of all machines.
 	req.ID = name
@@ -62,6 +69,7 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 		return
 	}
 	req = created
+	e.keepPlan(ctx, as, req)
 	e.ClearPromptSuggestion(as.threadID)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
 	e.publishRequest(ctx, req, protocol.HintInsert, now)

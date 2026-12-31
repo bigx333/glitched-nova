@@ -2122,6 +2122,12 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
+	resCopy.AfterPlan = "" // The hub's to say.
+	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
+		if resCopy.AfterPlan, err = e.leavePlan(ctx, thread); err != nil {
+			return protocol.RuntimeRequest{}, false, err
+		}
+	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
@@ -2222,6 +2228,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	e.answerAsk(resolved, dec == "allow")
+	e.planAnswered(ctx, resolved)
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
@@ -4703,6 +4710,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			item.Error = tc.Error
 		}
 		item.UpdatedAt = now
+		if len(tc.Meta) > 0 {
+			item.Meta = tc.Meta
+		}
 		itemCopy := *item
 		if item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed {
 			delete(as.openItems, tc.ItemID)
@@ -4714,29 +4724,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaToolActivity,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			ToolActivity: &protocol.ToolActivityDelta{
-				ItemID:      itemCopy.ID,
-				ToolCallID:  itemCopy.ToolCallID,
-				Kind:        itemCopy.Kind,
-				Phase:       itemCopy.Phase,
-				Title:       itemCopy.Title,
-				ToolName:    itemCopy.ToolName,
-				Input:       itemCopy.InputSummary,
-				Preview:     itemCopy.OutputPreview,
-				Error:       itemCopy.Error,
-				DurationMs:  itemCopy.DurationMs,
-				TouchedPath: itemCopy.TouchedPaths,
-			},
-		})
-		e.EmitHint(ctx, protocol.TableTurnItems, protocol.HintUpdate, itemCopy.ID, protocol.HintScopes{
-			ThreadID: as.threadID,
-			RunID:    runID,
-		})
+		e.publishToolActivity(ctx, runID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {
@@ -6147,6 +6135,12 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
 	sess := as.session
+	if ok && resolution.AfterPlan != "" {
+		as.permissionMode = resolution.AfterPlan
+		if _, runs := e.turnModes.Load(as.activeRunID); runs {
+			e.turnModes.Store(as.activeRunID, resolution.AfterPlan)
+		}
+	}
 	as.mu.Unlock()
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already

@@ -2429,6 +2429,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 			req := pending[0]
 			title := s.PendingRequestTitle(th.ID)
 			desc := strings.TrimSpace(req.Description)
+			if req.Plan() != "" {
+				desc = "" // It is as long as a page.
+			}
 			if title != "" && desc != "" && !strings.EqualFold(title, desc) {
 				return title + "\n" + desc
 			}
@@ -4024,6 +4027,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if len(ta.TouchedPath) > 0 {
 				it.TouchedPaths = ta.TouchedPath
 			}
+			if len(ta.Meta) > 0 {
+				it.Meta = ta.Meta
+			}
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
@@ -4047,6 +4053,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				TouchedPaths:  ta.TouchedPath,
 				DurationMs:    ta.DurationMs,
 				Error:         ta.Error,
+				Meta:          ta.Meta,
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			})

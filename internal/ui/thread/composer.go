@@ -1709,7 +1709,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
 				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
 				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+					st != nil && cs.takeovers.showsPermission(st.CardsAboveComposer(opts.ThreadID))
 				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true

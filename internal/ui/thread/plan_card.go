@@ -1,0 +1,89 @@
+package thread
+
+import (
+	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"glitched-nova/internal/ui/markdown"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// renderPlanCard renders the plan that the call itemID handed in, whole, with
+// what answers it while it waits and what the user said to it afterwards.
+func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID string) {
+	card := ui.NewMemoFunc(func() state.PlanCard {
+		st.Track(state.DomainThreads, state.DomainData)
+		st.TrackThreadMessages(threadID)
+		c, _ := st.PlanCard(threadID, itemID)
+		return c
+	}, func(a, b state.PlanCard) bool {
+		return a.PlanCall == b.PlanCall && a.Waits == b.Waits && a.Request.ID == b.Request.ID
+	})
+	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16), mygostyle.Gap(theme.Space12)).
+		Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+				theme.Icon("doc.text", theme.IconRow, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				theme.Label(theme.Title, chat.PlanTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+				ui.Dynamic(func() {
+					label, tone := chat.PlanStatus(card.Get())
+					theme.TonalChip(tone, label)
+				})
+			})
+			chatMarkdown(ts, false, func(o *markdown.Options) {
+				markdown.View(func() string { return card.Get().Plan }, o).Key(key + "-md").Style(mygostyle.Width(mygostyle.Fill))
+			})
+			ui.DynamicOn(func() string { return card.Get().Note }, func(note string) {
+				if note == "" {
+					return
+				}
+				ui.Column().Key(key+"-note").
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space4), mygostyle.Padding(theme.Space8, theme.Space12), mygostyle.Radius(theme.ControlRadius),
+						mygostyle.Background(func() mygostyle.Color { return theme.Current().Hover })).
+					Children(func() {
+						theme.Label(theme.Small, chat.PlanYouAsked, mygostyle.Palette.TextMuted)
+						theme.Label(theme.Body, note, mygostyle.Palette.Text)
+					})
+			})
+			ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
+				if id != "" {
+					renderPlanAnswer(st, ui.Untrack(card.Get).Request)
+				}
+			})
+		})
+}
+
+// renderPlanAnswer renders the field for changes and the button that sends them
+// or has the plan carried out.
+func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
+	key, changes := req.Key(), chat.PlanChanges(st, req)
+	ui.Column().Key("plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
+		field := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint).Label(chat.PlanAskChanges)
+		theme.Body.Apply(theme.FieldFrame(field.Key("plan-changes-"+key), theme.Palette{}, theme.SizeDefault)).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
+			ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
+				theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}).
+					OnClick(func() { st.AnswerPlan(req, changes.Peek()) })
+			})
+		})
+	})
+}
+
+// renderPlanTakeover renders the plan of a crew thread in its Captain's chat.
+func renderPlanTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+	c := ui.Current()
+	takeoverCard(st, "plan-card-"+req.Key(), threadID, req, func() {
+		takeoverHeader(ts, req.Key(), "doc.text", chat.PlanTitle, nil)
+		takeoverBody(st, threadID, "plan-scroll-"+req.Key(), 60, func() {
+			ui.DynamicOn(func() theme.Palette { return threadPaletteCtx(c, st) }, func(p theme.Palette) {
+				markdown.View(req.Plan(), buildMarkdownOptions(st, req.ThreadID, p, c, false)).
+					Key("plan-md-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill))
+			})
+		})
+		renderPlanAnswer(st, req)
+	})
+}

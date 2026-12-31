@@ -686,6 +686,9 @@ type RuntimeRequestResolution struct {
 	// Outcome is what came of an allowed ToolCrossThreadSend, set by the hub.
 	// It is empty while the message is on its way.
 	Outcome string `json:"outcome,omitempty"`
+	// AfterPlan is the access that the agent goes on with after its plan was
+	// allowed, set by the hub. Plan says that it may still only read.
+	AfterPlan PermissionMode `json:"afterPlan,omitempty"`
 }
 
 // ToolCrossThreadSend is the ToolName of a card on which the user allows an
