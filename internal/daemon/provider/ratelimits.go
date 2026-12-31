@@ -35,7 +35,10 @@ const (
 type RateLimitUpdate struct {
 	ProviderID string
 	// AccountKey identifies the account Windows belong to; empty is unknown.
-	AccountKey  string
+	AccountKey string
+	// Pooled marks usage of a session that the account pool serves. It is kept
+	// apart from that of the CLI's own login.
+	Pooled      bool
 	PlanLabel   string
 	Windows     []protocol.RateLimitWindow
 	Replace     bool
@@ -56,12 +59,30 @@ type RateLimitProber interface {
 	ProbeRateLimits(ctx context.Context, spawn bool) error
 }
 
+// loginKeyer is a RateLimitProber that can identify the account that its CLI is
+// signed in to. The key is empty if it can't tell.
+type loginKeyer interface{ loginKey() string }
+
+func loginKeyOf(p RateLimitProber) string {
+	if k, ok := p.(loginKeyer); ok {
+		return k.loginKey()
+	}
+	return ""
+}
+
+// limitsKey tells apart the two reports that a provider can have.
+type limitsKey struct {
+	providerID string
+	pooled     bool
+}
+
 // RateLimitStore keeps the latest subscription usage per provider, notifies
 // listeners when it changes, and persists it so the UI can show a "last seen"
 // time after a hub restart.
 type RateLimitStore struct {
 	mu        sync.Mutex
-	byID      map[string]protocol.ProviderRateLimits
+	byID      map[limitsKey]protocol.ProviderRateLimits
+	latest    map[string]limitsKey // which report of a provider had usage last
 	listeners []func(protocol.ProviderRateLimits)
 	path      string
 	now       func() time.Time
@@ -74,16 +95,17 @@ type RateLimitStore struct {
 	seq          uint64
 	outMu        sync.Mutex
 	persistedSeq uint64
-	publishedSeq map[string]uint64
+	publishedSeq map[limitsKey]uint64
 }
 
 // NewRateLimitStore returns an empty store.
 func NewRateLimitStore() *RateLimitStore {
 	return &RateLimitStore{
-		byID:         make(map[string]protocol.ProviderRateLimits),
+		byID:         make(map[limitsKey]protocol.ProviderRateLimits),
+		latest:       make(map[string]limitsKey),
 		now:          time.Now,
 		rejectedAt:   make(map[string]time.Time),
-		publishedSeq: make(map[string]uint64),
+		publishedSeq: make(map[limitsKey]uint64),
 	}
 }
 
@@ -135,11 +157,15 @@ func (s *RateLimitStore) Load() {
 		if id == "" {
 			continue
 		}
-		if _, ok := s.byID[id]; ok {
+		key := limitsKey{id, rl.Pooled}
+		if _, ok := s.byID[key]; ok {
 			continue
 		}
 		rl.Stale = true
-		s.byID[id] = rl
+		s.byID[key] = rl
+		if last, ok := s.latest[id]; !ok || rl.UpdatedAt != nil && (s.byID[last].UpdatedAt == nil || rl.UpdatedAt.After(*s.byID[last].UpdatedAt)) {
+			s.latest[id] = key
+		}
 	}
 }
 
@@ -153,7 +179,8 @@ func (s *RateLimitStore) OnChange(fn func(protocol.ProviderRateLimits)) {
 	s.mu.Unlock()
 }
 
-// Get returns the latest snapshot for providerID.
+// Get returns the latest snapshot for providerID, be it of the CLI's own login
+// or of the account pool's sessions.
 func (s *RateLimitStore) Get(providerID string) (protocol.ProviderRateLimits, bool) {
 	return s.GetAsOf(providerID, s.now())
 }
@@ -163,7 +190,7 @@ func (s *RateLimitStore) Get(providerID string) (protocol.ProviderRateLimits, bo
 func (s *RateLimitStore) GetAsOf(providerID string, at time.Time) (protocol.ProviderRateLimits, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rl, ok := s.byID[providerID]
+	rl, ok := s.byID[s.latest[providerID]]
 	return expireWindows(cloneRateLimits(rl), at), ok
 }
 
@@ -188,7 +215,8 @@ func expireWindows(rl protocol.ProviderRateLimits, now time.Time) protocol.Provi
 	return rl
 }
 
-// Snapshot returns all known providers sorted by ID.
+// Snapshot returns the reports of all known providers sorted by ID. The one of
+// the CLI's own login comes before that of the account pool's sessions.
 func (s *RateLimitStore) Snapshot() []protocol.ProviderRateLimits {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -197,7 +225,7 @@ func (s *RateLimitStore) Snapshot() []protocol.ProviderRateLimits {
 	for _, rl := range s.byID {
 		out = append(out, expireWindows(cloneRateLimits(rl), now))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ProviderID < out[j].ProviderID })
+	sortReports(out)
 	return out
 }
 
@@ -208,7 +236,8 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 	}
 	s.mu.Lock()
 	now := s.now().UTC()
-	prev, had := s.byID[u.ProviderID]
+	key := limitsKey{u.ProviderID, u.Pooled}
+	prev, had := s.byID[key]
 	next := mergeRateLimits(prev, u, now)
 	changed := !had || !rateLimitsEquivalent(prev, next)
 	if !changed {
@@ -225,7 +254,10 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 			break
 		}
 	}
-	s.byID[u.ProviderID] = next
+	s.byID[key] = next
+	if _, any := s.latest[u.ProviderID]; !any || len(u.Windows) > 0 {
+		s.latest[u.ProviderID] = key
+	}
 	s.seq++
 	seq := s.seq
 	listeners := append([]func(protocol.ProviderRateLimits){}, s.listeners...)
@@ -248,22 +280,31 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 	// holds everything this one would write, and its push supersedes this.
 	if persist != nil && seq > s.persistedSeq {
 		s.persistedSeq = seq
-		sort.Slice(persist, func(i, j int) bool { return persist[i].ProviderID < persist[j].ProviderID })
+		sortReports(persist)
 		_ = writeRateLimitsAtomic(path, persist)
 	}
-	if seq <= s.publishedSeq[u.ProviderID] {
+	if seq <= s.publishedSeq[key] {
 		return true
 	}
-	s.publishedSeq[u.ProviderID] = seq
+	s.publishedSeq[key] = seq
 	for _, fn := range listeners {
 		fn(cloneRateLimits(next))
 	}
 	return true
 }
 
+func sortReports(list []protocol.ProviderRateLimits) {
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].ProviderID != list[j].ProviderID {
+			return list[i].ProviderID < list[j].ProviderID
+		}
+		return !list[i].Pooled && list[j].Pooled
+	})
+}
+
 func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now time.Time) protocol.ProviderRateLimits {
 	next := cloneRateLimits(prev)
-	next.ProviderID = u.ProviderID
+	next.ProviderID, next.Pooled = u.ProviderID, u.Pooled
 	if plan := strings.TrimSpace(u.PlanLabel); plan != "" {
 		next.PlanLabel = plan
 	}
@@ -277,7 +318,16 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 	}
 	if u.Probe && u.Unavailable != "" && len(u.Windows) == 0 {
 		// Keep last good windows after a failed probe; the UI shows them with
-		// their last-seen time.
+		// their last-seen time. Not those of an account signed out since.
+		if u.AccountKey != "" && u.AccountKey != next.AccountKey {
+			if next.AccountKey != "" {
+				next.Windows, next.UpdatedAt, next.Stale = nil, nil, false
+				next.PlanLabel = strings.TrimSpace(u.PlanLabel)
+			}
+			if len(next.Windows) == 0 {
+				next.AccountKey = u.AccountKey
+			}
+		}
 		return next
 	}
 	if len(u.Windows) == 0 && !u.Replace {
@@ -508,24 +558,6 @@ func titleWord(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-func windowLabel(kind protocol.RateLimitWindowKind, scope string) string {
-	var base string
-	switch kind {
-	case protocol.RateLimitSession:
-		base = "Session (5h)"
-	case protocol.RateLimitWeekly:
-		base = "Weekly"
-	case protocol.RateLimitMonthly:
-		base = "Monthly"
-	default:
-		base = "Other"
-	}
-	if scope != "" {
-		return base + " · " + scope
-	}
-	return base
-}
-
 // --- Claude ---
 
 // claudeRateLimitFrame is the stream-json `rate_limit_event`. All fields are
@@ -539,6 +571,13 @@ type claudeRateLimitFrame struct {
 		ResetsAt       *float64 `json:"resetsAt"`
 		OverageStatus  string   `json:"overageStatus"`
 		IsUsingOverage *bool    `json:"isUsingOverage"`
+		// UnifiedWindows has every window, also with a login that get_usage
+		// doesn't answer for (CLAUDE_CODE_OAUTH_TOKEN).
+		UnifiedWindows map[string]struct {
+			Utilization *float64 `json:"utilization"`
+			ResetsAt    *float64 `json:"resetsAt"`
+			Status      string   `json:"status"`
+		} `json:"unifiedWindows"`
 	} `json:"rate_limit_info"`
 }
 
@@ -563,7 +602,7 @@ func claudeWindow(bucket string, used *float64, resets *time.Time, status string
 	if !ok {
 		return protocol.RateLimitWindow{}, false
 	}
-	label := windowLabel(kind, scope)
+	label := protocol.RateLimitWindowLabel(kind, scope)
 	if bucket == "overage" {
 		label = "Extra usage"
 	}
@@ -593,23 +632,39 @@ func parseClaudeRateLimitEvent(line []byte) (u RateLimitUpdate, status string, o
 		status = strings.ToLower(strings.TrimSpace(frame.Status))
 	}
 	u = RateLimitUpdate{ProviderID: ClaudeDriverID}
-	var used *float64
-	if info.Utilization != nil {
-		// Stream utilization is a 0–1 fraction.
-		used = percentPtr(*info.Utilization * 100)
+	add := func(bucket string, utilization, resetsAt *float64, status string) {
+		var used *float64
+		if utilization != nil {
+			// Stream utilization is a 0–1 fraction.
+			used = percentPtr(*utilization * 100)
+		}
+		if status == protocol.RateLimitStatusRejected && claudeOverageCovers(info.OverageStatus, info.IsUsingOverage) {
+			// The window is exhausted but extra usage pays for requests, so
+			// they still go through: a warning, not a refusal.
+			status = protocol.RateLimitStatusWarning
+		}
+		if w, ok := claudeWindow(bucket, used, epochSecondsPtr(resetsAt), status); ok {
+			u.Windows = append(u.Windows, w)
+		}
 	}
-	windowStatus := status
-	if windowStatus == protocol.RateLimitStatusRejected && claudeOverageCovers(info.OverageStatus, info.IsUsingOverage) {
-		// The window is exhausted but extra usage pays for requests, so
-		// they still go through: a warning, not a refusal.
-		windowStatus = protocol.RateLimitStatusWarning
+	named := strings.ToLower(strings.TrimSpace(info.RateLimitType))
+	utilization, resetsAt := info.Utilization, info.ResetsAt
+	if w, ok := info.UnifiedWindows[named]; ok {
+		if utilization == nil {
+			utilization = w.Utilization
+		}
+		if resetsAt == nil {
+			resetsAt = w.ResetsAt
+		}
 	}
-	w, wok := claudeWindow(info.RateLimitType, used, epochSecondsPtr(info.ResetsAt), windowStatus)
-	if !wok {
-		return u, status, false
+	add(named, utilization, resetsAt, status)
+	for bucket, w := range info.UnifiedWindows {
+		if bucket != named {
+			add(bucket, w.Utilization, w.ResetsAt, strings.ToLower(strings.TrimSpace(w.Status)))
+		}
 	}
-	u.Windows = []protocol.RateLimitWindow{w}
-	return u, status, true
+	sortWindows(u.Windows)
+	return u, status, len(u.Windows) > 0
 }
 
 // claudeOverageCovers reports whether extra usage (overage) is serving
@@ -681,7 +736,7 @@ func parseClaudeUsageResponse(raw json.RawMessage) RateLimitUpdate {
 				u.Windows = append(u.Windows, protocol.RateLimitWindow{
 					ID:                 id,
 					Kind:               protocol.RateLimitWeekly,
-					Label:              windowLabel(protocol.RateLimitWeekly, name),
+					Label:              protocol.RateLimitWindowLabel(protocol.RateLimitWeekly, name),
 					Scope:              name,
 					UsedPercent:        percentPtr(*e.Utilization),
 					ResetsAt:           isoTimePtr(e.ResetsAt),
@@ -765,30 +820,6 @@ type codexRateLimitSnapshotWire struct {
 	Secondary            *codexRateLimitWindowWire `json:"secondary"`
 }
 
-func codexKindForMins(mins int) protocol.RateLimitWindowKind {
-	switch {
-	case mins >= monthWindowMins:
-		return protocol.RateLimitMonthly
-	case mins >= weekWindowMins:
-		return protocol.RateLimitWeekly
-	default:
-		return protocol.RateLimitSession
-	}
-}
-
-func codexLabelForMins(mins int) string {
-	switch codexKindForMins(mins) {
-	case protocol.RateLimitMonthly:
-		return "Monthly"
-	case protocol.RateLimitWeekly:
-		return "Weekly"
-	}
-	if mins > 0 && mins%60 == 0 {
-		return "Session (" + protocol.RateLimitWindow{WindowDurationMins: mins}.ShortLabel() + ")"
-	}
-	return "Session"
-}
-
 // codexSnapshotUpdate normalizes a Codex RateLimitSnapshot. Model-specific
 // snapshots (limitId other than "codex") are ignored so they never overwrite
 // the main allowance.
@@ -820,13 +851,8 @@ func codexSnapshotUpdate(snap codexRateLimitSnapshotWire) (RateLimitUpdate, bool
 		if p.w.WindowDurationMins != nil && *p.w.WindowDurationMins > 0 {
 			mins = int(*p.w.WindowDurationMins)
 		}
-		w := protocol.RateLimitWindow{
-			ID:                 p.id,
-			Kind:               codexKindForMins(mins),
-			Label:              codexLabelForMins(mins),
-			ResetsAt:           epochSecondsPtr(p.w.ResetsAt),
-			WindowDurationMins: mins,
-		}
+		w := protocol.CodexRateLimitWindow(p.id, mins)
+		w.ResetsAt = epochSecondsPtr(p.w.ResetsAt)
 		if p.w.UsedPercent != nil {
 			w.UsedPercent = percentPtr(*p.w.UsedPercent)
 			// 100% alone is not a refusal (credits may cover it): only
@@ -903,6 +929,9 @@ type rateLimitSession interface {
 	comparable
 	probeRateLimits(ctx context.Context) (RateLimitUpdate, error)
 	idleForProbe() bool
+	// answersUsage reports whether the CLI can know the usage: not with a login
+	// that isn't a subscription's own.
+	answersUsage() bool
 }
 
 // rateLimitTracker routes an adapter's observations into the store and keeps
@@ -954,12 +983,15 @@ func (t *rateLimitTracker[S]) removeSession(s S) {
 	t.mu.Unlock()
 }
 
-// pick returns a live session, preferring one without an active turn.
+// pick returns a live session that can tell the usage, preferring one without
+// an active turn.
 func (t *rateLimitTracker[S]) pick() (S, bool) {
 	t.mu.Lock()
 	sessions := make([]S, 0, len(t.live))
 	for s := range t.live {
-		sessions = append(sessions, s)
+		if s.answersUsage() {
+			sessions = append(sessions, s)
+		}
 	}
 	t.mu.Unlock()
 	var zero S
@@ -999,6 +1031,9 @@ func (t *rateLimitTracker[S]) probeLive(ctx context.Context) (ok bool, err error
 // probeAfterTurn refreshes usage over s once its turn ended, at most every
 // turnEndProbeMinInterval per adapter.
 func (t *rateLimitTracker[S]) probeAfterTurn(s S) {
+	if !s.answersUsage() {
+		return
+	}
 	t.mu.Lock()
 	if t.st == nil || time.Since(t.lastTurnProbe) < turnEndProbeMinInterval {
 		t.mu.Unlock()

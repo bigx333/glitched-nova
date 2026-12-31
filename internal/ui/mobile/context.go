@@ -41,7 +41,7 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 }
 
 // renderDiffStatButton shows how many lines a thread changed, below the composer
-// as on the desktop. A tap opens Diffs.
+// as on the desktop, if it changed any. A tap opens Diffs.
 func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
 	ui.DynamicOn(func() [2]int {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -51,6 +51,9 @@ func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
 		}
 		return [2]int{}
 	}, func(n [2]int) {
+		if n == [2]int{} {
+			return
+		}
 		btn := ui.Column().Key("mobile-diffstat-btn").
 			Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 6), style.Align(style.End), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
 			Role(ui.RoleButton).

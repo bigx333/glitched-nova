@@ -351,7 +351,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"todos_set",
-		"Replace the current thread's agent todo list.",
+		"Replace the current thread's agent todo list. Not for agents with `TodoWrite`, `update_plan` or an ACP plan, whose list Nova shows by itself.",
 		objSchema(map[string]any{
 			"todos": map[string]any{
 				"type":        "array",

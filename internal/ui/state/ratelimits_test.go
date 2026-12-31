@@ -15,12 +15,13 @@ type rateLimitBackend struct {
 	BaseBackend
 	calls  []protocol.ProviderRateLimitsParams
 	result []protocol.ProviderRateLimits
+	hosts  []string
 }
 
 func (b *rateLimitBackend) Call(_ context.Context, method string, params any, result any) error {
 	if method == protocol.MethodProviderRateLimits {
 		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
-		result.(*protocol.ProviderRateLimitsResult).Providers = b.result
+		*result.(*protocol.ProviderRateLimitsResult) = protocol.ProviderRateLimitsResult{Providers: b.result, Hosts: b.hosts}
 	}
 	return nil
 }
@@ -454,5 +455,74 @@ func TestRateLimitRetryInOnlyWhenFetchable(t *testing.T) {
 		if _, due := s.RateLimitRetryIn(now); due {
 			t.Fatalf("no retry is due on permanent RPC error %s", code)
 		}
+	}
+}
+
+func TestHubAnswerReplacesAccounts(t *testing.T) {
+	pool := func(id string) protocol.ProviderRateLimits {
+		return protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", PoolAccountID: id, AccountName: id}
+	}
+	remote := protocol.ProviderRateLimits{ProviderID: "codex", HostID: "vps-1"}
+	own := protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local"}
+	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{own, pool("p1"), pool("p2")}, hosts: []string{"local"}}
+	s := NewAppState(b)
+	s.UpsertRateLimits(remote)
+	s.ReloadRateLimits(time.Now())
+	if len(s.RateLimits) != 4 {
+		t.Fatalf("limits = %+v", s.RateLimits)
+	}
+	// An event without usage says that the pool's accounts changed.
+	b.result = []protocol.ProviderRateLimits{pool("p2")}
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits}})
+	if _, gone := s.RateLimits[UsageKey(pool("p1"))]; gone || len(s.RateLimits) != 2 {
+		t.Errorf("limits = %+v, want p2 and those of the host that didn't answer", s.RateLimits)
+	}
+	b.result, b.hosts = nil, []string{"local", "vps-1"}
+	s.ReloadRateLimits(time.Now())
+	if len(s.RateLimits) != 0 {
+		t.Errorf("limits = %+v after both hosts said that they have none", s.RateLimits)
+	}
+}
+
+// An event can be newer than the answer, which waits for the slowest host.
+func TestEventWhileLoadingLoadsAgain(t *testing.T) {
+	b := &rateLimitBackend{hosts: []string{"local"}}
+	s := NewAppState(b)
+	answers := make(chan func(), 2)
+	s.asyncDispatch = func(fn func()) { answers <- fn }
+	s.ReloadRateLimits(time.Now())
+	first := <-answers
+	event := protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", AccountKey: "a"}
+	b.result = []protocol.ProviderRateLimits{event}
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, RateLimits: &event}})
+	first()
+	(<-answers)()
+	if rl, ok := s.RateLimitsFor("", "claude"); !ok || rl.AccountKey != "a" || s.RateLimitsLoading() || len(b.calls) != 2 {
+		t.Errorf("limits = %+v after %d calls", s.RateLimits, len(b.calls))
+	}
+}
+
+func TestReloadWhileLoadingLoadsAgain(t *testing.T) {
+	b := &rateLimitBackend{}
+	s := NewAppState(b)
+	s.rateLimitsLoading = true
+	s.ReloadRateLimits(time.Now())
+	if len(b.calls) != 0 {
+		t.Fatal("asked while an answer was on its way")
+	}
+	s.rateLimitsLoading = false
+	s.ReloadRateLimits(time.Now())
+	if len(b.calls) != 2 || s.rateLimitsAgain {
+		t.Errorf("asked %d times, want once more after the answer", len(b.calls))
+	}
+}
+
+func TestRateLimitsForPrefersTheLatestSessions(t *testing.T) {
+	s := NewAppState(nil)
+	older, newer := time.Now().Add(-time.Hour), time.Now()
+	s.UpsertRateLimits(protocol.ProviderRateLimits{ProviderID: "codex", AccountKey: "own", UpdatedAt: &older})
+	s.UpsertRateLimits(protocol.ProviderRateLimits{ProviderID: "codex", AccountKey: "pool", Pooled: true, UpdatedAt: &newer})
+	if rl, ok := s.RateLimitsFor("", "codex"); !ok || rl.AccountKey != "pool" {
+		t.Errorf("got %+v", rl)
 	}
 }
