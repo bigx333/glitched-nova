@@ -16,6 +16,7 @@ var Roles = struct {
 	Text, TextSecondary, TextMuted, TextFaint, TextLink Role
 	AccentInk, AccentText, DangerInk, DiffAdd, DiffDel  Role
 	Accent, Hover                                       Role
+	Chrome, Panel, Card, Popover                        Role
 }{
 	Text:          func(p Palette) style.Color { return p.Text },
 	TextSecondary: func(p Palette) style.Color { return p.TextSecondary },
@@ -29,6 +30,17 @@ var Roles = struct {
 	DiffDel:       func(p Palette) style.Color { return p.DiffDel },
 	Accent:        func(p Palette) style.Color { return p.Accent },
 	Hover:         func(p Palette) style.Color { return p.Hover },
+	Chrome:        func(p Palette) style.Color { return p.Chrome },
+	Panel:         func(p Palette) style.Color { return p.Panel },
+	Card:          func(p Palette) style.Color { return p.Card },
+	Popover:       func(p Palette) style.Color { return p.Popover },
+}
+
+// OnPopover keeps a text role legible on the current popover surface.
+func OnPopover(ink Role) Role {
+	return func(p Palette) style.Color {
+		return ensureContrast(ink(p), p.Popover, ContrastText)
+	}
 }
 
 // ToneInk is the ink of a tone, and ToneSolid its solid color.
