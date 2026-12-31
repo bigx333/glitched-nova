@@ -378,6 +378,7 @@ type AppState struct {
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
 	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
+	textPieces     map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
 	ArtifactsSeq uint64
@@ -2639,7 +2640,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 					merged[idx].Text = cur.Text
 				}
 				if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
-					merged[idx].Reasoning = cur.Reasoning
+					merged[idx].Reasoning, merged[idx].Thoughts = cur.Reasoning, cur.Thoughts
 				}
 			} else if !have[cur.ID] {
 				merged = append(merged, cur)
@@ -4083,7 +4084,14 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		// A late copy of text it has doesn't change how a turn ended.
 		late := s.turnEndedMessages[tid][msg.ID] && msg.Status != "streaming" &&
 			d.Text.Offset != nil && *d.Text.Offset+len(d.Text.Delta) <= len(msg.Text)
+		had := len(msg.Text)
 		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
+		if len(msg.Text) > had {
+			if s.textPieces == nil {
+				s.textPieces = make(map[string]uint64)
+			}
+			s.textPieces[tid]++
+		}
 		if d.Text.Done && !late {
 			msg.Status = "complete"
 		} else if !late {
@@ -4096,6 +4104,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
+		if t := d.Reasoning.Thought; t != nil && (len(msg.Thoughts) == 0 || msg.Thoughts[len(msg.Thoughts)-1].At < t.At) {
+			msg.Thoughts = append(slices.Clip(msg.Thoughts), *t)
+		}
 		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
 		msg.UpdatedAt = time.Now()
 
@@ -4157,6 +4168,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				TouchedPaths:  ta.TouchedPath,
 				DurationMs:    ta.DurationMs,
 				Error:         ta.Error,
+				MessageID:     ta.MessageID,
+				Place:         ta.Place,
+				ParentID:      ta.ParentID,
 				Meta:          ta.Meta,
 				CreatedAt:     now,
 				UpdatedAt:     now,

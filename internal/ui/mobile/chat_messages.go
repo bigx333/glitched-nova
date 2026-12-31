@@ -489,7 +489,8 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 	}
 }
 
-func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
+// renderMessageItem shows a message, or the part of a reply that entry says.
+func renderMessageItem(st *state.AppState, s *Shell, threadID, key string, entry func() timeline.Entry) {
 	msg, ok := findMessageByKey(st, threadID, key)
 	if !ok {
 		return
@@ -499,7 +500,12 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 		m, _ := findMessageByKey(st, threadID, key)
 		return m
 	}
-	ui.DynamicOn(func() timeline.Kind { return timeline.MessageKind(msgFn()) }, func(kind timeline.Kind) {
+	ui.DynamicOn(func() timeline.Kind {
+		if kind := timeline.MessageKind(msgFn()); kind != timeline.KindAgentMessage {
+			return kind
+		}
+		return entry().Kind
+	}, func(kind timeline.Kind) {
 		switch kind {
 		case timeline.KindErrorRow:
 			renderMobileErrorBubble(st, s, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
@@ -509,8 +515,16 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			renderMobileCaptainBootstrap(s, key, msg)
 		case timeline.KindUserMessage:
 			renderMobileUserMessage(st, s, threadID, key, msgFn)
+		case timeline.KindThinking:
+			e := ui.Untrack(entry)
+			ui.Column().Key("a-"+e.Key).
+				OnLongPress(func() { s.openMessage(st, threadID, key) }).
+				Style(mygostyle.Width(mygostyle.Fill)).
+				Children(func() {
+					renderThought(s, "reasoning-"+e.Key, func() string { return entry().Part.Thinking(msgFn()) }, key, chat.FindReply(e))
+				})
 		default:
-			renderMobileAgentMessage(st, s, threadID, key, msgFn)
+			renderMobileAgentMessage(st, s, threadID, key, msgFn, entry)
 		}
 	})
 }
@@ -548,29 +562,35 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 		})
 }
 
-func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message) {
-	mounted := ui.Untrack(msgFn).Text
-	src := func() string { return msgFn().Text }
+func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message, entry func() timeline.Entry) {
+	e := ui.Untrack(entry)
+	src := func() string { return entry().Part.Text(msgFn()) }
+	mounted := ui.Untrack(src)
 	done := func() bool {
 		m := msgFn()
 		// What came before the row was made, as when it scrolls back into
 		// view, shows at once rather than word by word again.
-		return m.Status != "streaming" || m.Text == mounted
+		return m.Status != "streaming" || !entry().Part.Open() || src() == mounted
 	}
-	ui.Column().Key("a-"+key).
+	ui.Column().Key("a-"+e.Key).
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
 		Children(func() {
-			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
-				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() {
-					s.find.Mark(LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{}), key, chat.FindThinking)
-				})
-			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
 				s.messageMarkdown(false, func(o *markdown.Options) {
-					s.find.Mark(markdown.Stream(src, done, o).Key("md-"+key), key, chat.FindText)
+					s.find.Mark(markdown.Stream(src, done, o).Key("md-"+e.Key), key, chat.FindReply(e))
 				})
 			})
+			ui.Show(func() bool { return entry().Part.End }, func() { renderMobileMessageEnd(st, s, threadID, key, msgFn) })
+		})
+}
+
+// renderMobileMessageEnd shows what belongs to all of a reply: its files, its
+// buttons, and once it is written, who wrote it and when.
+func renderMobileMessageEnd(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message) {
+	written := func() bool { return !timeline.Writes(st, threadID, msgFn()) }
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
+		Children(func() {
 			ui.Dynamic(func() {
 				files := thread.MessageFiles(msgFn())
 				if len(files) == 0 {
@@ -591,7 +611,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 				}
 			})
 			// Reasoning alone, or only that it was stopped, has none.
-			answered := func() bool { return timeline.HasAnswer(st, threadID, msgFn()) }
+			answered := func() bool { return written() && timeline.HasAnswer(st, threadID, msgFn()) }
 			renderMessageFoot(st, mygostyle.Start, key, func() bool { return false }, func() string {
 				if id := msgFn().ModelID; id != "" && answered() {
 					return thread.ModelName(st, id)
@@ -664,6 +684,27 @@ func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 				s.find.Mark(markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-"+key), key, chat.FindText)
 			})
 		})
+	})
+}
+
+// renderThought is a thought: its first lines, which a tap opens to all of it.
+func renderThought(s *Shell, key string, text func() string, of, in string) {
+	isOpen := func() bool {
+		_ = s.track()
+		return s.ExpandedItems[key]
+	}
+	renderDisclosure(s, mygostyle.Start, key, "Thinking", func() {
+		s.find.Mark(LabelBind(Body, text, mygostyle.Color{}), of, in)
+	})
+	ui.Show(func() bool { return !isOpen() }, func() {
+		LabelBind(Meta, func() string { return chat.FirstLines(text()) }, mygostyle.Color{}).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.MaxLines(chat.ThoughtLines)).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.holdChat()
+				s.ExpandedItems[key] = true
+				s.touch()
+			})
 	})
 }
 

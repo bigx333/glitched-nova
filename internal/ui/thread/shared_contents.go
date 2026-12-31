@@ -58,6 +58,7 @@ func (l contentsLabels) contents(entries []timelineEntry, msgs []protocol.Messag
 		clear(l) // most are of messages that are gone
 	}
 	var items []ContentsItem
+	last := -1 // A reply can have a row for each of its texts.
 	for i, e := range entries {
 		if e.Kind != entryUserMessage && e.Kind != entryAgentMessage {
 			continue
@@ -65,6 +66,10 @@ func (l contentsLabels) contents(entries []timelineEntry, msgs []protocol.Messag
 		if e.MessageIdx < 0 || e.MessageIdx >= len(msgs) {
 			continue
 		}
+		if e.MessageIdx == last {
+			continue
+		}
+		last = e.MessageIdx
 		m := msgs[e.MessageIdx]
 		label := l.of(m)
 		role := ContentsUser

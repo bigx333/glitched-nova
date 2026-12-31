@@ -220,7 +220,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.CommandOutputs = make(map[ItemKey]CommandOutput)
 	s.ToolInputs = nil
 	s.commandOrder = nil
-	s.heldText, s.textGaps = nil, nil
+	s.heldText, s.textGaps, s.textPieces = nil, nil, nil
 	s.PreviewURLs = make(map[string]string)
 	s.VisualArtifacts = make(map[string]protocol.VisualArtifact)
 	if rt := s.VisualRuntime; rt != nil && rt.Lightbox != nil {

@@ -672,6 +672,10 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	}
 
 	// 4. Click Copy on assistant message and verify clipboard populated.
+	msgs := st.ActiveMessages[tid]
+	msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == "m-asst-1" })].Status = "complete"
+	st.Touch(state.DomainMessages)
+	tt.Frame()
 	if err := tt.Click("Copy message"); err != nil {
 		t.Fatalf("click Copy failed: %v", err)
 	}
@@ -4861,6 +4865,7 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 
 	const (
 		bootBody      = "You have been launched as a Nova Captain. Initialize workspace drive documents."
+		reasoningHead = "**Rows**\n\nTheir keys come first."
 		reasoningBody = "Comparing layout keys and state bindings across timeline rows."
 		toolTitle     = "go test ./internal/ui/thread"
 		toolOutput    = "PASS: all timeline checks green"
@@ -4893,7 +4898,7 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 			RunID:     runID,
 			Role:      protocol.RoleAssistant,
 			Status:    "streaming",
-			Reasoning: reasoningBody,
+			Reasoning: reasoningHead + "\n" + reasoningBody,
 			Text:      "Standing by with audit results.",
 			CreatedAt: now.Add(time.Second),
 			UpdatedAt: now.Add(time.Second),
@@ -5683,8 +5688,15 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 	st.ActiveMessages[tid][1].Text = "Answer started"
 	st.Touch(state.DomainMessages)
 	tt.Frame()
+	if _, ok := tt.Find("Copy message"); ok || !tt.HasText("Answer started") {
+		t.Fatalf("expected the text without a Copy button while it streams; texts=%q", tt.Texts())
+	}
+
+	st.ActiveMessages[tid][1].Status = "complete"
+	st.Touch(state.DomainMessages)
+	tt.Frame()
 	if _, ok := tt.Find("Copy message"); !ok {
-		t.Fatalf("expected Copy button visible once text streams; texts=%q", tt.Texts())
+		t.Fatalf("expected Copy button visible once the reply is written; texts=%q", tt.Texts())
 	}
 }
 

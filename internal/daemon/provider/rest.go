@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"glitched-nova/internal/protocol"
 )
 
 // SessionRights is what the user allowed for the rest of a session, as far as
@@ -171,9 +173,21 @@ func (s *claudeSession) followTask(raw []byte) {
 			delete(s.tasks, f.TaskID)
 		}
 	}
+	var left []*claudeOpenTool // Of subagents that ended without the result, as when stopped.
+	if len(s.tasks) == 0 {
+		for id, t := range s.openTools {
+			if t.OutlivesTurn {
+				left = append(left, t)
+				delete(s.openTools, id)
+			}
+		}
+	}
 	changed := !maps.Equal(before, s.tasks)
 	now := slices.SortedFunc(maps.Values(s.tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
 	s.stateMu.Unlock()
+	for _, t := range left {
+		s.settleTool(t, protocol.TurnPhaseDone)
+	}
 	if changed {
 		s.emit(AgentEvent{Kind: EventBackgroundWork, BackgroundWork: now})
 	}
