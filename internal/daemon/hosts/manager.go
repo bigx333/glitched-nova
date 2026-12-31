@@ -1890,100 +1890,101 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 	return health, nil
 }
 
-// MethodCrewCollect asks a machine what its crew has to tell Captains elsewhere.
-// Only the hub calls it, all the time, so it must not keep a sandbox awake.
-const MethodCrewCollect = "crew.collect"
+// Private peer calls share the same wake policy as public RPCs.
+const (
+	MethodCrewCollect  = "crew.collect"
+	MethodCrewPeer     = "crew.peer"
+	MethodSubagentPeer = "subagent.peer"
+)
 
-// IsPassiveRemoteMethod reports whether a call should neither wake a sleeping
-// sandbox nor extend its idle deadline.
+// IsPassiveRemoteMethod reports whether a call may neither wake a sandbox nor
+// extend its idle deadline. New RPCs are passive until explicitly admitted.
 func IsPassiveRemoteMethod(method string) bool {
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return true
-	}
-	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
-		return true
-	}
-	switch method {
-	case MethodCrewCollect,
-		protocol.MethodThreadList,
-		protocol.MethodThreadGet,
-		protocol.MethodThreadChildren,
-		protocol.MethodThreadDeletePreview,
-		protocol.MethodSubagentRead,
-		protocol.MethodSubagentList,
-		protocol.MethodSubagentDiff,
-		protocol.MethodArtifactList,
-		protocol.MethodArtifactGet,
-		protocol.MethodCaptainList,
-		protocol.MethodCaptainCrewList,
-		protocol.MethodMessageList,
-		protocol.MethodMessageQueueList,
-		protocol.MethodReplyActionList,
-		protocol.MethodThreadPromptSuggestion,
-		protocol.MethodThreadReadToolOutput,
-		protocol.MethodThreadReadToolInput,
-		protocol.MethodThreadContextPreview,
-		protocol.MethodThreadRollbackState,
-		protocol.MethodThreadRollbackPreview,
-		protocol.MethodVisualList,
-		protocol.MethodVisualGet,
-		protocol.MethodGitBranches,
-		protocol.MethodGitStatus,
-		protocol.MethodGitDiff,
-		protocol.MethodGitTurns,
-		protocol.MethodGitCheckpoints,
-		protocol.MethodGitLog,
-		protocol.MethodFSList,
-		protocol.MethodFSRead,
-		protocol.MethodFSStat,
-		protocol.MethodSearchFiles,
-		protocol.MethodSearchContent,
-		protocol.MethodSearchGlobal,
-		protocol.MethodPRAutopilotGet,
-		protocol.MethodPRAutopilotList,
-		protocol.MethodPRList,
-		protocol.MethodPRGet,
-		protocol.MethodPRDiff,
-		protocol.MethodPRChecks,
-		protocol.MethodPRComments,
-		protocol.MethodDaemonInfo,
-		protocol.MethodDaemonHealth,
-		protocol.MethodProjectList,
-		protocol.MethodProjectGet,
-		protocol.MethodProjectFindCheckout,
-		protocol.MethodProjectSearchGitHub,
-		protocol.MethodProjectBrowseDirs,
-		protocol.MethodProjectInspectDir,
-		protocol.MethodProjectEnvList,
-		protocol.MethodProjectSetupGet,
-		protocol.MethodWorktreeList,
-		protocol.MethodWorktreeDeletePreview,
-		protocol.MethodDriveVolumeList,
-		protocol.MethodDriveTree,
-		protocol.MethodDriveRead,
-		protocol.MethodDriveVersions,
-		protocol.MethodTerminalList,
-		protocol.MethodRequestList,
-		protocol.MethodRequestGet,
-		protocol.MethodProviderList,
-		protocol.MethodProviderModels,
-		protocol.MethodProviderCapabilities,
-		protocol.MethodProviderProbe,
-		protocol.MethodProviderPrewarm,
-		protocol.MethodProviderCheckUpdates,
-		protocol.MethodProviderRateLimits,
-		protocol.MethodPortsList,
-		protocol.MethodPortsProbe,
-		protocol.MethodSubscribeEvents,
-		protocol.MethodSubscribeThread,
-		protocol.MethodSubscribeCommandOutput,
-		protocol.MethodSubscribeGit,
-		protocol.MethodSubscribeFS,
-		string(protocol.EventCLIUpdatesAvailable):
-		return true
-	default:
+	switch strings.TrimSpace(method) {
+	case MethodCrewPeer, MethodSubagentPeer,
+		protocol.MethodProjectCreate,
+		protocol.MethodProjectUpdate,
+		protocol.MethodProjectSetFolder,
+		protocol.MethodProjectDelete,
+		protocol.MethodProjectRestore,
+		protocol.MethodProjectClone,
+		protocol.MethodProjectSetupUpdate,
+		protocol.MethodProjectSetupRun,
+		protocol.MethodWorktreeEnsure,
+		protocol.MethodWorktreeArchive,
+		protocol.MethodWorktreeRestore,
+		protocol.MethodWorktreeDelete,
+		protocol.MethodWorktreeInstallRift,
+		protocol.MethodThreadCreate,
+		protocol.MethodThreadUpdate,
+		protocol.MethodThreadDelete,
+		protocol.MethodThreadArchive,
+		protocol.MethodThreadPin,
+		protocol.MethodThreadSettle,
+		protocol.MethodThreadFork,
+		protocol.MethodThreadCreateSide,
+		protocol.MethodThreadStop,
+		protocol.MethodThreadCompact,
+		protocol.MethodThreadAtLimitReset,
+		protocol.MethodThreadRegenerateTitle,
+		protocol.MethodThreadRollback,
+		protocol.MethodThreadRollbackUndo,
+		protocol.MethodThreadNotify,
+		protocol.MethodSubagentDraft,
+		protocol.MethodSubagentStart,
+		protocol.MethodSubagentMessage,
+		protocol.MethodSubagentStop,
+		protocol.MethodSubagentOpenPR,
+		protocol.MethodMessageSend,
+		protocol.MethodMessageSteer,
+		protocol.MethodMessageEdit,
+		protocol.MethodMessageRetry,
+		protocol.MethodMessageSwitchVer,
+		protocol.MethodMessageQueueCancel,
+		protocol.MethodMessageQueueNow,
+		protocol.MethodMessageQueueEdit,
+		protocol.MethodMessageInterruptSteer,
+		protocol.MethodReplyActionPress,
+		protocol.MethodRequestCreate,
+		protocol.MethodRequestResolve,
+		protocol.MethodRequestDismiss,
+		protocol.MethodCaptainCreate,
+		protocol.MethodCaptainUpdate,
+		protocol.MethodCaptainPromoteThread,
+		protocol.MethodCaptainDemote,
+		protocol.MethodCaptainCrewAdd,
+		protocol.MethodCaptainCrewRemove,
+		protocol.MethodCaptainCrewMove,
+		protocol.MethodCaptainCrewStart,
+		protocol.MethodProviderUpdateCLI,
+		protocol.MethodTerminalCreate,
+		protocol.MethodTerminalWrite,
+		protocol.MethodTerminalClose,
+		protocol.MethodGitCheckout,
+		protocol.MethodGitCommit,
+		protocol.MethodGitCommitFiles,
+		protocol.MethodGitPush,
+		protocol.MethodGitRevert,
+		protocol.MethodFSWrite,
+		protocol.MethodFSDelete,
+		protocol.MethodFSMkdir,
+		protocol.MethodFSRename,
+		protocol.MethodPRAutopilotSet,
+		protocol.MethodPRAutopilotTrigger,
+		protocol.MethodPRCreate,
+		protocol.MethodPRPushCreate,
+		protocol.MethodPRDraft,
+		protocol.MethodDriveSyncMount,
+		protocol.MethodDriveVolumeCreate,
+		protocol.MethodDriveWrite,
+		protocol.MethodDriveDelete,
+		protocol.MethodDriveRestore,
+		protocol.MethodArtifactSave,
+		protocol.MethodArtifactDelete,
+		protocol.MethodArtifactAttachPR:
 		return false
+	default:
+		return true
 	}
 }
 

@@ -35,6 +35,11 @@ func (s *Server) RecordOldCopiesForTest(ctx context.Context, hostID string, ther
 	s.recordOldCopies(ctx, hostID, there)
 }
 
+// AcknowledgeSubagentForTest sends a receipt after the peer has gone to sleep.
+func (s *Server) AcknowledgeSubagentForTest(ctx context.Context, hostID, parentID, id string, at time.Time) error {
+	return s.callSubagentPeer(ctx, hostID, peerSubagentRequest{ID: id, ParentID: parentID, Acknowledge: &at}, nil)
+}
+
 // ReapIdleSandboxesOnceForTest renews Boat machines and then runs a single idle
 // sandbox reap pass, both at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {

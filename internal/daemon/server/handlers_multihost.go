@@ -1450,6 +1450,14 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if surface == "" {
 			surface = "desktop"
 		}
+		adapter, err := s.sandboxes.Adapter(providerID)
+		if err != nil {
+			return nil, err
+		}
+		caps := adapter.Info().Capabilities
+		if !(surface == "desktop" && caps.SupportsDesktopURL || surface == "browser" && caps.SupportsBrowserURL) {
+			return nil, fmt.Errorf("%w: %s does not support %s streams", sandbox.ErrNotSupported, providerID, surface)
+		}
 		if strings.EqualFold(strings.TrimSpace(existing.State), sandbox.StateStopped) {
 			var hostMeta *protocol.HostSandboxMeta
 			if existing.HostID != "" {
