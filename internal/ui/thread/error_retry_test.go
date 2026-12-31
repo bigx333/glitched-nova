@@ -46,3 +46,30 @@ func TestErrorRowRetriesOnlyAtRest(t *testing.T) {
 		t.Error("it does nothing at rest")
 	}
 }
+
+// Retry comes under the user's message when its turn ends badly, and goes with the next.
+func TestRetryFollowsTheTurn(t *testing.T) {
+	st, open := newHistoryChat(t, &pagedBackend{msgs: []protocol.Message{
+		{ID: "m1", ThreadID: "t", RunID: "r", Role: protocol.RoleUser, Status: "complete", Text: "Paint the shed", CreatedAt: time.Now()},
+	}})
+	tt := open()
+	for _, c := range []struct {
+		status protocol.ThreadStatus
+		run    protocol.RunStatus
+		want   bool
+	}{
+		{protocol.ThreadStatusWorking, protocol.RunStatusRunning, false},
+		{protocol.ThreadStatusIdle, protocol.RunStatusInterrupted, true},
+		{protocol.ThreadStatusWorking, protocol.RunStatusRunning, false},
+		{protocol.ThreadStatusIdle, protocol.RunStatusCompleted, false},
+	} {
+		st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Status, th.LastRunStatus = c.status, c.run })
+		st.Touch(state.DomainThreads)
+		for range 20 {
+			tt.Frame()
+		}
+		if got := tt.HasText("Retry"); got != c.want || !tt.HasText("Edit") {
+			t.Errorf("%s, %s: Retry %v; texts=%q", c.status, c.run, got, tt.Texts())
+		}
+	}
+}

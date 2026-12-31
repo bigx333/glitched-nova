@@ -1408,7 +1408,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	offers := func(a chat.Action) func() bool {
 		return func() bool {
 			m := msgFn()
-			return m != nil && slices.Contains(chat.Actions(threadID, *m), a)
+			return m != nil && slices.Contains(chat.Actions(st, threadID, *m), a)
 		}
 	}
 
@@ -1648,9 +1648,14 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								chat.BeginEdit(st, threadID, *m)
 								st.MessageEdits(threadID).Open.Set(state.MessageEditor{Pane: ts, MessageID: msgID})
 							}), revealFn)
-							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
-								retryMessage(st, threadID, msgID)
-							}), revealFn)
+							ui.Show(func() bool {
+								st.Track(state.DomainThreads)
+								return offers(chat.Retry)()
+							}, func() {
+								hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
+									retryMessage(st, threadID, msgID)
+								}), revealFn)
+							})
 							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, string(chat.Fork), "", nil, func() {
 								forkThread(st, threadID, msgID)
 							}), revealFn).Tooltip("Fork thread from this message")
@@ -1992,7 +1997,7 @@ func renderAgentMessage(
 
 					ui.Show(func() bool {
 						m := msgFn()
-						return m != nil && slices.Contains(chat.Actions(threadID, *m), chat.Copy)
+						return m != nil && slices.Contains(chat.Actions(st, threadID, *m), chat.Copy)
 					}, func() {
 						copyFn := func() {
 							m := ui.Untrack(msgFn)
