@@ -41,10 +41,8 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 		return none, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Choose a folder by its full path.", false)
 	}
 	to = filepath.Clean(to)
-	if fi, err := os.Stat(to); err != nil {
-		return none, folderRefused("%s can't be opened on %s: %v", to, s.machineName(ctx, ""), errors.Unwrap(err))
-	} else if !fi.IsDir() {
-		return none, folderRefused("%s isn't a folder.", to)
+	if err := s.openableFolder(ctx, to); err != nil {
+		return none, err
 	}
 	if _, err := s.freeFolder(ctx, proj.ID, to); err != nil {
 		return none, err
@@ -119,6 +117,42 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 	s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintUpdate, "", of)
 	s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintUpdate, proj.ID, of)
 	return s.store.GetProject(ctx, proj.ID)
+}
+
+// openableFolder refuses a path that isn't a folder on this machine.
+func (s *Server) openableFolder(ctx context.Context, path string) error {
+	fi, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return folderRefused("There is no folder %s on %s.", path, s.machineName(ctx, ""))
+	case err != nil:
+		return folderRefused("%s can't be opened on %s: %v", path, s.machineName(ctx, ""), errors.Unwrap(err))
+	case !fi.IsDir():
+		return folderRefused("%s isn't a folder.", path)
+	}
+	return nil
+}
+
+// usableFolder refuses a path that a new project of this machine can't have as
+// its folder.
+func (s *Server) usableFolder(ctx context.Context, path string) error {
+	if err := s.openableFolder(ctx, path); err != nil {
+		return err
+	}
+	all, err := s.store.ListProjects(ctx, true)
+	if err != nil {
+		return err
+	}
+	for _, other := range all {
+		if s.isRemoteHost(other.HostID) || other.RootPath != path {
+			continue
+		}
+		if other.ArchivedAt != nil {
+			return folderRefused("%s belongs to %s, a project that was removed.", path, other.Name)
+		}
+		return folderRefused("The project %s already uses %s.", other.Name, path)
+	}
+	return nil
 }
 
 // freeFolder refuses a folder that another project has. It returns the removed

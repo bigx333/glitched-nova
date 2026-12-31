@@ -149,7 +149,12 @@ func Archive(st *state.AppState, ids []string, archived bool) {
 			return hub.ArchiveThread(ctx, id, archived)
 		},
 		done: func(n int) {
-			st.PushToast(state.ToastInfo, title, fmt.Sprintf("%s %d threads", what, n))
+			said := fmt.Sprintf("%s %d threads", what, n)
+			if !archived {
+				st.PushToast(state.ToastInfo, title, said)
+				return
+			}
+			st.PushToastAction(state.ToastInfo, title, said, "Undo", func() { Archive(st, ids, false) })
 		},
 		failed: failed,
 	}.run(st, ids)

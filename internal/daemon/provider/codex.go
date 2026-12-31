@@ -1689,7 +1689,7 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 		default:
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
-				msg = "Denied by user"
+				msg = protocol.DeniedByUser
 			}
 			result = map[string]any{
 				"decision": map[string]any{

@@ -285,10 +285,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 			}
 		})
 		if ds := th.DiffStat; !isCaptainThread(th) && ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
-			label := fmt.Sprintf("%d files", ds.FilesChanged)
-			if ds.FilesChanged == 1 {
-				label = "1 file"
-			}
+			label := filesCount(ds.FilesChanged)
 			theme.Divider()
 			ui.ButtonBase().Key("ov-diff-"+key).
 				Label("View diff for "+label).Tooltip("Open Diffs").Style(
@@ -626,7 +623,7 @@ func renderOverviewDriveSection(st *state.AppState, threadID, leafID, key string
 					row.Children(func() {
 						theme.Icon("externaldrive", theme.IconControl, style.Palette.TextMuted)
 						dynLabel(theme.Body, v.Name, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-						theme.Tabular(theme.Label(theme.Readout, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), style.Color{})).Style(style.SingleLine(true))
+						theme.Tabular(theme.Label(theme.Readout, fmt.Sprintf("v%d · %s", v.CurrentVersion, filesCount(v.FileCount)), style.Color{})).Style(style.SingleLine(true))
 					})
 				}
 			}
@@ -760,4 +757,11 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 		})
 	}()
 	return true
+}
+
+func filesCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
 }
