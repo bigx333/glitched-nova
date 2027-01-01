@@ -693,14 +693,15 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 	return OutboxStatus(asString(rows.Values[0][0])), nil
 }
 
-// neverBegan are the starts of a thread's runs that a restart ended before their turns
-// began.
-const neverBegan = ` FROM effect_outbox WHERE thread_id = ? AND kind = '` + EffectTurnStart + `' AND json_extract(payload_json, '$.neverBegan') = 1`
+// unsent are the starts of a thread's runs whose agents haven't taken their turns, see
+// StartSent. Those from before that was noted are among them only if a restart ended
+// them before their turns began.
+const unsent = ` FROM effect_outbox WHERE thread_id = ? AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
 
-// StartsThatNeverBegan returns the starts of the thread's runs that a restart ended
-// before their turns began, by run ID.
-func (s *Store) StartsThatNeverBegan(ctx context.Context, threadID string) (map[string]json.RawMessage, error) {
-	rows, err := s.readQuery(ctx, `SELECT json_extract(payload_json, '$.runId'), payload_json`+neverBegan, threadID)
+// UnsentStarts returns the starts of the thread's runs whose agents haven't taken their
+// turns, by run ID.
+func (s *Store) UnsentStarts(ctx context.Context, threadID string) (map[string]json.RawMessage, error) {
+	rows, err := s.readQuery(ctx, `SELECT json_extract(payload_json, '$.runId'), payload_json`+unsent, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -709,6 +710,22 @@ func (s *Store) StartsThatNeverBegan(ctx context.Context, threadID string) (map[
 		starts[asString(r[0])] = json.RawMessage(asString(r[1]))
 	}
 	return starts, nil
+}
+
+// StartSent notes that the agent has taken the turn of a start.
+func (s *Store) StartSent(ctx context.Context, startID int64) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE effect_outbox SET payload_json = json_remove(payload_json, '$.unsent') WHERE id = ?`, Args: []any{startID},
+	}})
+	return err
+}
+
+// StartTaken notes that the run by is to send what the run runID was to send.
+func StartTaken(threadID, runID, by string) sqlite.Statement {
+	return sqlite.Statement{
+		SQL:  `UPDATE effect_outbox SET payload_json = json_set(payload_json, '$.takenBy', ?) WHERE thread_id = ? AND kind = ? AND json_extract(payload_json, '$.runId') = ?`,
+		Args: []any{by, threadID, EffectTurnStart, runID},
+	}
 }
 
 // HasUnfinishedEffect checks both states in one read so a claim or a retry

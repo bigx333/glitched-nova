@@ -704,6 +704,7 @@ func (e *Engine) startNotificationTurnAsLocked(
 		CwdOverride:   as.cwd,
 		News:          as.news,
 		InPlaceOf:     as.inPlaceOf,
+		Unsent:        true,
 	})
 
 	threadHint := protocol.HintEvent{
@@ -737,6 +738,9 @@ func (e *Engine) startNotificationTurnAsLocked(
 	var admit []sqlite.Statement
 	if run.Continues != "" {
 		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
+	if as.inPlaceOf != "" {
+		projections = append(projections, store.StartTaken(thread.ID, as.inPlaceOf, run.ID))
 	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   as.commandID,

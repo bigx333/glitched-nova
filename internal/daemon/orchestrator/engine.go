@@ -1347,6 +1347,8 @@ type turnStartEffectPayload struct {
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
 	News          bool     `json:"news,omitempty"`      // Crew news, see carryNews.
 	Limited       bool     `json:"limited,omitempty"`   // Permission is less than the thread's.
+	Unsent        bool     `json:"unsent,omitempty"`    // Until the agent has taken the turn.
+	TakenBy       string   `json:"takenBy,omitempty"`   // The run that is to send this instead.
 	InPlaceOf     string   `json:"inPlaceOf,omitempty"` // The run whose content this is again, see neverSent.
 
 	startID int64 // Of the effect.
@@ -1670,7 +1672,7 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 			notificationStart{commandID: commandID, continues: p.Continues, startedBy: p.StartedBy, news: again.News, inPlaceOf: inPlaceOf})
 	}
 	var also []sqlite.Statement
-	if again != nil {
+	if existingUserMsg != nil {
 		also = append(also, answerSent(thread.ID, existingUserMsg.ID))
 	}
 	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf, also...)
@@ -2061,6 +2063,7 @@ func (e *Engine) startTurnAsLocked(
 		Limited:       permMode.AllowsLess(e.cappedAccess(ctx, thread.ID, "")),
 		RunOrdinal:    ordinal,
 		InPlaceOf:     inPlaceOf,
+		Unsent:        true,
 	})
 
 	effects := []store.EffectInput{
@@ -3907,6 +3910,10 @@ func (e *Engine) dispatchTurnToSession(
 			return
 		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
+		return
+	}
+	if err := e.store.StartSent(context.WithoutCancel(ctx), p.startID); err != nil {
+		log.Printf("orchestrator: note that the agent has run %s: %v", p.RunID, err)
 	}
 }
 
