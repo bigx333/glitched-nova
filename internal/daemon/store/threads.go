@@ -1799,6 +1799,16 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 	return out, nil
 }
 
+// RunOfShownMessage returns the run that a message belongs to, or "" if its chat doesn't
+// show it, such as another version of it.
+func (s *Store) RunOfShownMessage(ctx context.Context, id string) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT run_id FROM messages WHERE id = ? AND is_active = 1`, id)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
 // RunIsByUser notes that the user's words have come into a run.
 func RunIsByUser(runID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE runs SET started_by = ? WHERE id = ?`, Args: []any{string(protocol.RunByUser), runID}}
@@ -2129,16 +2139,23 @@ func (s *Store) StoppedRunsLeft(ctx context.Context, threadID string) (bool, err
 }
 
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
-// before the run does. One that was cut off and has yet to go on doesn't then.
+// before the run does. One that was cut off and has yet to go on doesn't then, and what
+// the agent never got isn't sent, also if the thread has gone on since.
 func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
 		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `'
+			AND id IN (SELECT json_extract(payload_json, '$.runId')` + neverBegan + `)`, Args: []any{threadID, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
 		// The provider may have yet to say that a limit ended it.
 		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
 	}
 }
+
+// GoesOnWithin is how long after it was cut off a run may still go on by itself, see
+// cutLongAgo.
+const GoesOnWithin = 12 * time.Hour
 
 const (
 	// A run that was cut off goes on by itself while its continues is empty. That is

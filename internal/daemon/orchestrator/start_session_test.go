@@ -254,11 +254,50 @@ func TestStopEndsTheWaitForAnUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitUntil(t, 5*time.Second, func() bool { return !waits() }, "the turn still waits")
+			if name == "shutdown" { // The next start goes on with it.
+				f.goesOnAfterRestart("Go on")
+				return
+			}
 			waitUntil(t, 5*time.Second, func() bool {
 				runs, err := f.st.ListRuns(context.Background(), f.thread.ID)
 				return err == nil && len(runs) == 2 && runs[1].CompletedAt != nil && runs[1].Status == protocol.RunStatusInterrupted && runs[1].Error == ""
 			}, "the waiting run didn't end as interrupted")
 		})
+	}
+}
+
+// goesOnAfterRestart checks that the thread's second run, which a shutdown kept from its
+// turn, is still to begin, and that Codex gets its text once from the next Nova.
+func (f *fakeCodex) goesOnAfterRestart(text string) {
+	f.t.Helper()
+	ctx := context.Background()
+	runs, err := f.st.ListRuns(ctx, f.thread.ID)
+	if err != nil || len(runs) != 2 || runs[1].Status != protocol.RunStatusStarting {
+		f.t.Fatalf("runs after the shutdown: %+v, %v", runs, err)
+	}
+	next := provider.NewMockAdapter()
+	next.SetDriverID("codex")
+	eng, err := NewEngine(Config{Store: f.st, Registry: provider.NewRegistry(next), EffectPollInterval: 15 * time.Millisecond})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = eng.Shutdown(ctx) })
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	eng.StartEffectWorkers(ctx)
+	got := func() (n int) {
+		for _, s := range next.Sessions() {
+			for _, turn := range s.SentTurns() {
+				n += strings.Count(turn.Text, text)
+			}
+		}
+		return n
+	}
+	waitUntil(f.t, 10*time.Second, func() bool { return got() > 0 }, "the next Nova doesn't send it")
+	time.Sleep(200 * time.Millisecond)
+	if n := got(); n != 1 {
+		f.t.Errorf("Codex got it %d times", n)
 	}
 }
 
