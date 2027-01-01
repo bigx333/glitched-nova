@@ -459,6 +459,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	wtIdent, err := m.runner.CheckoutIdentity(ctx, targetPath)
 	if err == nil {
 		err = markMade(ident.CommonGitDir, targetPath)
+		_ = os.Remove(m.deletionPath(targetPath)) // of an earlier one here
 	}
 	if err != nil {
 		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "remove", "--force", "--", targetPath)
@@ -633,8 +634,10 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if canonWT == ident.Path {
 		return errors.New("git worktree: refusing to delete primary repository checkout")
 	}
+	halfGone := false
 	if isThere(canonWT) {
-		if !wasMadeHere(canonWT) {
+		made := wasMadeHere(canonWT)
+		if halfGone = !made && m.isHalfDeleted(canonWT); !made && !halfGone {
 			return fmt.Errorf("git worktree: %s wasn't made by Nova, so it stays", canonWT)
 		}
 	} else if !force {
@@ -660,7 +663,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	if hasRiftMarker(canonWT) {
-		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood); err != nil {
+		if err := m.runner.folders.alone(ctx, canonWT, func() error { return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood) }); err != nil {
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))
@@ -668,7 +671,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	var branchToDelete string
-	if deleteBranch {
+	if deleteBranch && !halfGone { // Git would look in the folders above for a repository.
 		if wtIdent, idErr := m.runner.CheckoutIdentity(ctx, canonWT); idErr == nil {
 			branchToDelete = wtIdent.Branch
 		}
@@ -680,7 +683,23 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 	args = append(args, "--", canonWT)
 
-	if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); err != nil {
+	remove := func() error {
+		return m.runner.folders.alone(ctx, canonWT, func() error {
+			first := m.noteDeletion
+			if halfGone {
+				first = os.RemoveAll // Git may still have its entry, or else isGone is true.
+			}
+			if err := first(canonWT); err != nil {
+				return err
+			}
+			_, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...)
+			if wasMadeHere(canonWT) { // It can be deleted as before.
+				_ = os.Remove(m.deletionPath(canonWT))
+			}
+			return err
+		})
+	}
+	if err := remove(); err != nil && !m.isGone(ctx, ident.Path, canonWT) {
 		if force || !m.legacyMarkerOnlyObstruction(ctx, canonWT) {
 			return err
 		}
@@ -697,7 +716,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		if renameErr := os.Rename(markerPath, backupPath); renameErr != nil {
 			return err
 		}
-		if _, _, retryErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); retryErr != nil {
+		if retryErr := remove(); retryErr != nil {
 			if _, statErr := os.Lstat(markerPath); os.IsNotExist(statErr) {
 				_ = os.Rename(backupPath, markerPath)
 			}
@@ -708,6 +727,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
+	_ = os.Remove(m.deletionPath(canonWT))
 
 	if deleteBranch && branchToDelete != "" {
 		validBranch, berr := validateGitRef("branch", branchToDelete)
