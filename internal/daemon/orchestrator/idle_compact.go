@@ -603,7 +603,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	var out compactOutcome
 	cwd := e.resolveThreadCwd(ctx, thread)
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
-	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread, false)
+	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread)
 
 	sections := e.threadInstructions(ctx, thread, cwd, false)
 	// Codex then has these, though it may not say so. Not knowing has the next start

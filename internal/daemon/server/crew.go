@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -83,7 +82,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 				project.CloneURL = s.cloneAddress(ctx, known)
 			}
 			inheritModel(&p, parent)
-			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project, rpcScopeFromContext(ctx) == protocol.ScopeFull)
+			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project)
 		}
 		// Crew of a Captain elsewhere: on this machine it can only share.
 		if _, cerr := s.store.CrewCaptain(ctx, p.ParentThreadID); cerr == nil {
@@ -96,12 +95,12 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	if err != nil {
 		return nil, err
 	}
-	return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), nil, rpcScopeFromContext(ctx) == protocol.ScopeFull)
+	return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), nil)
 }
 
 // startCrew starts crew of a Captain on the hub, or on a sandbox of the hub,
 // with at most ceiling. project is the one to work on if the hub has none.
-func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, captain protocol.Thread, ceiling protocol.PermissionMode, project *protocol.LaunchProject, userSelected bool) (_ any, err error) {
+func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, captain protocol.Thread, ceiling protocol.PermissionMode, project *protocol.LaunchProject) (_ any, err error) {
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return nil, refuse(protocol.ErrCodeInvalidRequest, "thread %q isn't an active Captain", p.CaptainID)
 	}
@@ -117,16 +116,6 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	target, err := s.placeCrew(ctx, p, captain)
 	if err != nil {
 		return nil, err
-	}
-	instaBox, err := s.checkInstaBoxPlacement(ctx, captain, target, userSelected)
-	if err != nil {
-		return nil, err
-	}
-	if instaBox {
-		if p.WorktreeMode != "" && p.WorktreeMode != "worktree" {
-			return nil, refuse(protocol.ErrCodeInvalidRequest, "InstaBox crew require a separate Git worktree. Leave the worktree option unset.")
-		}
-		p.WorktreeMode = "worktree"
 	}
 	if err := s.haveAttachments(ctx, p.AttachmentIDs); err != nil {
 		return nil, err
@@ -271,18 +260,6 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 
 	if hostID == "" {
 		provider, ok := s.crewSandboxProvider()
-		if provider != protocol.SandboxProviderInstaBox {
-			linked, err := s.hasInstaBoxCrew(ctx, captain.ID)
-			if err != nil {
-				return crewTarget{}, err
-			}
-			if linked {
-				if s.sandboxes == nil || !s.sandboxes.Secrets().Status(protocol.SandboxProviderInstaBox).Configured {
-					return crewTarget{}, refuse(protocol.ErrCodePrecondition, "Configure the InstaBox account to provision another crew VM.")
-				}
-				provider, ok = protocol.SandboxProviderInstaBox, true
-			}
-		}
 		if ok {
 			return crewTarget{provider: provider}, s.checkCheckout(p, "a new VM", true)
 		}
@@ -319,7 +296,7 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 		return crewTarget{}, err
 	}
-	if s.sandboxGate.settingUp(hostID) && (host.Sandbox == nil || host.Sandbox.ProviderID != protocol.SandboxProviderInstaBox) {
+	if s.sandboxGate.settingUp(hostID) {
 		return crewTarget{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("VM %s is still being set up for something else. %s", s.machineName(ctx, hostID), useShareWith), true)
 	}
 	links, err := s.store.CrewLinksOn(ctx, hostID)
@@ -704,15 +681,6 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 // machine. This machine can't reach the hub by itself yet, so the new thread
 // has to share one that is here.
 func (s *Server) startCrewBeside(ctx context.Context, p protocol.CrewStartParams) (any, error) {
-	if os.Getenv(sandbox.EnvCrewSandboxProvider) == string(protocol.SandboxProviderInstaBox) {
-		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
-			return nil, forbidden("Ask your Captain to start a dedicated InstaBox VM. Only the user can select an existing VM.")
-		}
-		if p.WorktreeMode != "" && p.WorktreeMode != "worktree" {
-			return nil, refuse(protocol.ErrCodeInvalidRequest, "InstaBox crew require a separate Git worktree.")
-		}
-		p.WorktreeMode = "worktree"
-	}
 	if p.ShareWith == "" || p.HostID != "" {
 		return nil, refuse(protocol.ErrCodeUnsupported, "Crew on another machine than their Captain can't get a new VM yet. Pass share_with with your own thread ID (%s), or ask your Captain to start the thread.", p.ParentThreadID)
 	}

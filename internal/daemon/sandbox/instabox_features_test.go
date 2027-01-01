@@ -1,9 +1,13 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,77 +15,36 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-func TestInstaBoxSnapshotLifecycleAndFork(t *testing.T) {
-	const src = "/v1/machines/" + ibTestID
-	const snap = `{"id":"sn_abc","name":"base","status":"ready","sourceMachineId":"` + ibTestID + `","rootSizeBytes":12,"dataSizeBytes":34}`
-	var deleted bool
+func TestInstaBoxFork(t *testing.T) {
+	const forkID = "m_yyyyyyyyyyyyyyyyyyyyyyyyyy"
+	answer := forkID
 	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" && r.Header.Get("Idempotency-Key") == "" {
-			t.Error("missing idempotency key")
+		var body struct {
+			Name     string
+			Metadata map[string]string
 		}
-		var body map[string]any
-		if r.Method == "POST" {
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.URL.Path != "/v1/machines/"+ibTestID+"/fork" || r.Header.Get("Idempotency-Key") == "" || body.Name != "fork" || body.Metadata[LabelManaged] != "true" {
+			t.Errorf("%s %s %+v", r.Method, r.URL, body)
 		}
-		switch r.Method + " " + r.URL.Path {
-		case "POST " + src + "/snapshots":
-			if body["name"] != "base" {
-				t.Error(body)
-			}
-			w.WriteHeader(202)
-			fmt.Fprint(w, strings.Replace(snap, "ready", "pending", 1))
-		case "GET /v1/snapshots":
-			fmt.Fprint(w, `{"snapshots":[`+snap+`]}`)
-		case "POST /v1/machines":
-			if body["snapshotId"] != "sn_abc" || body["templateId"] != nil {
-				t.Error(body)
-			}
-			fmt.Fprint(w, `{"machineId":"m_zzzzzzzzzzzzzzzzzzzzzzzzzz"}`)
-		case "POST " + src + "/fork":
-			if body["name"] != "fork" || body["metadata"].(map[string]any)[LabelManaged] != "true" {
-				t.Error(body)
-			}
-			fmt.Fprint(w, `{"machineId":"m_yyyyyyyyyyyyyyyyyyyyyyyyyy"}`)
-		case "DELETE /v1/snapshots/sn_abc":
-			deleted = r.Header.Get("X-Confirm-Delete") == "sn_abc"
-			w.WriteHeader(204)
-		default:
-			t.Errorf("unexpected %s %s", r.Method, r.URL)
-			w.WriteHeader(400)
-		}
+		fmt.Fprintf(w, `{"machineId":%q}`, answer)
 	})
-	ctx := t.Context()
-	s, err := a.CreateSnapshot(ctx, c, ibTestID, "base")
-	if err != nil || s.Status != "pending" {
-		t.Fatal(s, err)
-	}
-	list, err := a.ListSnapshots(ctx, c)
-	if err != nil || len(list) != 1 || list[0].SizeBytes != 46 || list[0].Status != "ready" {
-		t.Fatal(list, err)
-	}
-	restored, err := a.Create(ctx, c, protocol.SandboxCreateParams{SnapshotID: list[0].ID})
-	if err != nil || restored.SnapshotID != s.ID || restored.ID == ibTestID {
-		t.Fatal(restored, err)
-	}
-	fork, err := a.Fork(ctx, c, ibTestID, "Fork")
-	if err != nil || fork.ID == ibTestID || fork.State != StateStarting {
+	if fork, err := a.Fork(t.Context(), c, ibTestID, "Fork"); err != nil || fork.ID != forkID || fork.State != StateStarting {
 		t.Fatal(fork, err)
 	}
-	if err := a.DeleteSnapshot(ctx, c, s.ID); err != nil || !deleted {
-		t.Fatal("missing deletion confirmation", err)
+	answer = ibTestID // Deleting a failed fork must never hit the source.
+	if _, err := a.Fork(t.Context(), c, ibTestID, "Fork"); err == nil {
+		t.Fatal("took the source for its fork")
 	}
-	if a.DeleteSnapshot(ctx, c, "../foo") == nil {
-		t.Fatal("unsafe snapshot ID")
+	if _, err := a.Create(t.Context(), c, protocol.SandboxCreateParams{SnapshotID: "sn_abc"}); !errors.Is(err, ErrNotSupported) {
+		t.Fatal(err)
 	}
 }
 
-func TestInstaBoxViewerAndSSH(t *testing.T) {
-	for _, surface := range []string{"watch", "desktop", "browser", "unsafe"} {
+func TestInstaBoxViewer(t *testing.T) {
+	for _, surface := range []string{"desktop", "browser", "elsewhere"} {
 		t.Run(surface, func(t *testing.T) {
 			const path = "/v1/machines/" + ibTestID
-			expiry := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
 			a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -99,37 +62,214 @@ func TestInstaBoxViewerAndSSH(t *testing.T) {
 					}
 					fmt.Fprint(w, `{"exitCode":0}`)
 				case path + "/desktop/stream":
-					if body["viewOnly"] != (surface == "watch" || surface == "unsafe") || body["ttlSeconds"] != float64(60) {
+					if body["viewOnly"] != false || body["ttlSeconds"] != float64(60) {
 						t.Error(body)
 					}
 					host := "dashboard.instabox.sh"
-					if surface == "unsafe" {
+					if surface == "elsewhere" {
 						host += ".invalid"
 					}
-					fmt.Fprintf(w, `{"url":"https://%s/desktop/%s#token=test","expiresAt":"%s"}`, host, ibTestID, expiry)
-				case path + "/ssh-tokens":
-					if body["ttlSeconds"] != float64(300) {
-						t.Error(body)
-					}
-					fmt.Fprintf(w, `{"machineId":"%s","token":"ibssh_abcdefghijklmnopqrstuvwxyz","host":"ssh.instabox.sh","port":2222,"command":"untrusted","expiresAt":"%s"}`, ibTestID, expiry)
+					fmt.Fprintf(w, `{"url":"https://%s/desktop/%s#token=test","expiresAt":"%s"}`, host, ibTestID, time.Now().Add(time.Minute).UTC().Format(time.RFC3339))
 				default:
 					t.Error(r.URL)
 					w.WriteHeader(404)
 				}
 			})
-			if surface == "unsafe" {
-				if link, err := a.StreamURL(t.Context(), c, ibTestID, "watch"); err == nil || link != "" {
-					t.Fatal("accepted external link")
-				}
-				return
+			ask, wantLink := surface, true
+			if surface == "elsewhere" {
+				ask, wantLink = "desktop", false
 			}
-			if link, err := a.StreamURL(t.Context(), c, ibTestID, surface); err != nil || link == "" {
-				t.Fatal(err)
-			}
-			cmd, err := a.SSHCommand(t.Context(), c, ibTestID)
-			if err != nil || cmd != "ssh -p 2222 ibssh_abcdefghijklmnopqrstuvwxyz@ssh.instabox.sh" {
-				t.Fatal("invalid command", err)
+			if link, err := a.StreamURL(t.Context(), c, ibTestID, ask); (err == nil && link != "") != wantLink {
+				t.Fatal(link, err)
 			}
 		})
+	}
+	a, c := testInstaBox(t, func(http.ResponseWriter, *http.Request) { t.Error("asked InstaBox") })
+	if _, err := a.StreamURL(t.Context(), c, ibTestID, "watch"); err == nil {
+		t.Fatal("watch isn't offered")
+	}
+}
+
+// ibMachine is a machine at a fake InstaBox. It notes each change that is asked for.
+type ibMachine struct {
+	state string
+	fail  map[string]string // error code by action, once
+	slow  map[string]string // state in which an action leaves the machine
+	asked []string
+}
+
+func (m *ibMachine) serve(w http.ResponseWriter, r *http.Request) {
+	machine := func() string { return fmt.Sprintf(`{"id":%q,"state":%q}`, ibTestID, m.state) }
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/operations/") {
+		fmt.Fprintf(w, `{"id":"op","machineId":%q,"state":"running"}`, ibTestID)
+		return
+	}
+	if r.Method == http.MethodGet {
+		fmt.Fprint(w, machine())
+		if m.state == "suspending" {
+			m.state = "suspended"
+		}
+		return
+	}
+	action := path.Base(r.URL.Path)
+	m.asked = append(m.asked, action)
+	after := map[string]string{"start": "running", "suspend": "suspended", "stop": "stopped"}[action]
+	if (action == "stop" || action == "suspend") && m.state != "running" {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"error":{"code":"invalid_state","message":"The machine is not running."}}`)
+		return
+	}
+	if code := m.fail[action]; code != "" {
+		delete(m.fail, action)
+		m.state = "stopped"
+		fmt.Fprintf(w, `{"id":"op","machineId":%q,"state":"failed","error":{"code":%q}}`, ibTestID, code)
+		return
+	}
+	if state := m.slow[action]; state != "" {
+		m.state = state
+		fmt.Fprintf(w, `{"id":"op","machineId":%q,"state":"running"}`, ibTestID)
+		return
+	}
+	if after != "" {
+		m.state = after
+	}
+	fmt.Fprintf(w, `{"id":"op","machineId":%q,"state":"succeeded","machine":%s}`, ibTestID, machine())
+}
+
+func TestInstaBoxStates(t *testing.T) {
+	was := instaBoxPoll
+	instaBoxPoll = time.Millisecond
+	t.Cleanup(func() { instaBoxPoll = was })
+	start := func(a *InstaBoxAdapter, c map[string]string) (protocol.SandboxInstance, error) {
+		return a.Start(t.Context(), c, ibTestID)
+	}
+	stop := func(a *InstaBoxAdapter, c map[string]string) (protocol.SandboxInstance, error) {
+		return a.Stop(t.Context(), c, ibTestID)
+	}
+	fresh := func(a *InstaBoxAdapter, c map[string]string) (protocol.SandboxInstance, error) {
+		return a.StartFresh(t.Context(), c, ibTestID, 0)
+	}
+	lease := func(a *InstaBoxAdapter, c map[string]string) (protocol.SandboxInstance, error) {
+		return protocol.SandboxInstance{}, a.KeepAlive(t.Context(), c, ibTestID, 300)
+	}
+	for _, tt := range []struct {
+		name  string
+		m     ibMachine
+		do    func(*InstaBoxAdapter, map[string]string) (protocol.SandboxInstance, error)
+		asked []string
+		state string // "" for an error
+	}{
+		{"a pause keeps the programs", ibMachine{state: "running"}, stop, []string{"suspend"}, StateStopped},
+		{"already paused", ibMachine{state: "suspended"}, stop, []string{"suspend"}, StateStopped},
+		{"can't pause while it starts", ibMachine{state: "starting"}, stop, []string{"suspend"}, ""},
+		{"resume", ibMachine{state: "suspended"}, start, []string{"start"}, StateRunning},
+		{"start while it runs", ibMachine{state: "running"}, start, nil, StateRunning},
+		{"start while it pauses", ibMachine{state: "suspending"}, start, []string{"start"}, StateRunning},
+		{"the memory is lost", ibMachine{state: "suspended", fail: map[string]string{"start": "restore_failed"}}, start, []string{"start", "start"}, StateRunning},
+		{"no room", ibMachine{state: "suspended", fail: map[string]string{"start": "capacity_exceeded"}}, start, []string{"start"}, ""},
+		{"fresh from a pause", ibMachine{state: "suspended"}, fresh, []string{"start", "stop", "start"}, StateRunning},
+		{"fresh while it runs", ibMachine{state: "running"}, fresh, []string{"stop", "start"}, StateRunning},
+		{"fresh from a stop", ibMachine{state: "stopped"}, fresh, []string{"start"}, StateRunning},
+		{"no lease for a paused one", ibMachine{state: "suspended"}, lease, nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, c := testInstaBox(t, tt.m.serve)
+			inst, err := tt.do(a, c)
+			if (err != nil) != (tt.state == "") || err == nil && inst.State != tt.state || !slices.Equal(tt.m.asked, tt.asked) {
+				t.Fatalf("state %q, asked %q, err %v; want %q, %q", inst.State, tt.m.asked, err, tt.state, tt.asked)
+			}
+		})
+	}
+}
+
+func TestInstaBoxSlowPause(t *testing.T) {
+	m := ibMachine{state: "running", slow: map[string]string{"suspend": "stopping"}}
+	a, c := testInstaBox(t, m.serve)
+	_, err := a.act(t.Context(), c, ibTestID, "suspend", 0)
+	if !errors.Is(err, errInstaBoxPending) || m.state != "stopping" {
+		t.Fatal(m.state, err)
+	}
+	// Another stop meets the one that is under way.
+	if inst, err := a.Stop(t.Context(), c, ibTestID); err != nil || inst.State != StateStopping {
+		t.Fatal(inst.State, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := a.Start(ctx, c, ibTestID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestInstaBoxLease(t *testing.T) {
+	var ttl int
+	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"id":%q,"state":"running"}`, ibTestID)
+			return
+		}
+		var body struct{ TTLSeconds int }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Method != http.MethodPut || r.URL.Path != "/v1/machines/"+ibTestID+"/activity-leases/nova" {
+			t.Error(r.Method, r.URL)
+		}
+		ttl = body.TTLSeconds
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for asked, want := range map[int]int{1: 30, 600: 600, 86400: 3600} {
+		if err := a.KeepAlive(t.Context(), c, ibTestID, asked); err != nil || ttl != want {
+			t.Errorf("asked for %d s: lease of %d s, %v; want %d", asked, ttl, err, want)
+		}
+	}
+}
+
+func TestInstaBoxSaysWhy(t *testing.T) {
+	var status int
+	var body string
+	a, c := testInstaBox(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	})
+	list := func() error { _, err := a.List(t.Context(), c); return err }
+	exec := func() error {
+		_, err := a.Exec(t.Context(), c, ibTestID, protocol.SandboxExecParams{Command: "true"})
+		return err
+	}
+	for _, tt := range []struct {
+		name   string
+		do     func() error
+		status int
+		body   string
+		want   string
+		hidden string
+	}{
+		{"a limit", list, 429, `{"error":{"code":"rate_limited","message":"200 new machines an hour is the limit."}}`, "200 new machines an hour", "\x00"},
+		{"a scope", list, 403, `{"error":{"code":"missing_scope","message":"Forbidden","requiredScopes":["machines:delete"]}}`, "machines:delete", "\x00"},
+		{"the key", list, 403, `{"error":{"code":"forbidden","message":"Key ` + ibTestKey + ` is blocked"}}`, "is blocked", ibTestKey},
+		{"a command", exec, 400, `{"error":{"code":"bad_request","message":"can't run TOKEN=hunter2"}}`, "Bad Request", "hunter2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body = tt.status, tt.body
+			if err := tt.do(); err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), tt.hidden) {
+				t.Fatalf("%v; want %q without %q", err, tt.want, tt.hidden)
+			}
+		})
+	}
+}
+
+func TestInstaBoxLogin(t *testing.T) {
+	orgs := `[{"id":"org_1","name":"Nova"}]`
+	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/orgs" {
+			t.Error(r.URL)
+		}
+		fmt.Fprintf(w, `{"orgs":%s}`, orgs)
+	})
+	if id, name, err := a.Login(t.Context(), c); err != nil || id != "org_1" || !strings.Contains(name, "Nova") {
+		t.Fatal(id, name, err)
+	}
+	for _, orgs = range []string{`[]`, `[{"id":"org_1"},{"id":"org_2"}]`} {
+		if id, _, err := a.Login(t.Context(), c); err == nil {
+			t.Fatal("took a workspace from", orgs, id)
+		}
 	}
 }

@@ -49,12 +49,9 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 	wantCaptain := []string{
 		"tool_search",
 		"tool_call",
-		"todos_get",
 		"todos_set",
 		"crew_list",
 		"crew_spawn",
-		"crew_read",
-		"crew_wait",
 		"clarify_questions",
 		"message_agent",
 		"captain_status",
@@ -306,7 +303,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		t.Fatalf("multi-word query 'memory save' returned %+v, want memory_save first", mwGot.Tools)
 	}
 
-	// 5. deferred_only differs between normal thread (64 deferred) and Captain thread (57 deferred).
+	// 5. deferred_only differs between normal thread (64 deferred) and Captain thread (60 deferred).
 	normDefRes, _ := h.callTool("tool_search", map[string]any{
 		"deferred_only":  true,
 		"include_schema": false,
@@ -330,8 +327,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"max_chars":      24000,
 	})
 	capDef := decodeToolJSON[searchResp](t, capDefRes)
-	if capDef.TotalMatches != 57 {
-		t.Fatalf("captain thread deferred count = %d, want 57", capDef.TotalMatches)
+	if capDef.TotalMatches != 60 {
+		t.Fatalf("captain thread deferred count = %d, want 60", capDef.TotalMatches)
 	}
 
 	// 6. Pagination with tight max_chars budget traverses full catalog cleanly with no duplicates.

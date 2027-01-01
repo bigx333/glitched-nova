@@ -1019,9 +1019,6 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		args = append(args, "--append-system-prompt", sp)
 	}
 	args = append(args, req.ExtraArgs...)
-	if req.CrewOnly {
-		args = append(args, "--disallowedTools", "Agent,Task,Bash,Edit,Write,NotebookEdit")
-	}
 
 	cmd := exec.Command(bin, args...)
 	ConfigureProcessGroup(cmd)

@@ -15,26 +15,14 @@ type SandboxAction struct {
 	host    protocol.Host
 }
 
-// Provisioning an InstaBox VM includes uploading the Linux daemon bundle.
-// Allow the same time as a fresh cloud thread launch.
-func ProvisionTimeoutFor(id protocol.SandboxProviderID) time.Duration {
-	if id == protocol.SandboxProviderInstaBox {
-		return 15 * time.Minute
-	}
-	return SandboxProvisionTimeout
-}
-
 func (a *SandboxAction) Timeout() time.Duration {
 	if !a.Start {
-		if a.Sandbox.ProviderID == protocol.SandboxProviderInstaBox {
-			return 30 * time.Second
-		}
 		return 15 * time.Second
 	}
 	if a.Sandbox.ProviderID == protocol.SandboxProviderBoat {
 		return BoatWakeTimeout
 	}
-	return ProvisionTimeoutFor(a.Sandbox.ProviderID)
+	return SandboxProvisionTimeout
 }
 
 func (a *SandboxAction) Run(ctx context.Context, backend Backend) error {

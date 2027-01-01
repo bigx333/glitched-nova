@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -26,7 +25,6 @@ type sandboxCredDraft struct {
 var canonicalSandboxOrder = []protocol.SandboxProviderID{
 	protocol.SandboxProviderBoat,
 	protocol.SandboxProviderDocker,
-	protocol.SandboxProviderInstaBox,
 }
 
 // Keep the choices short enough for a phone. The provider's label gives the
@@ -147,7 +145,7 @@ func mergedSandboxProviders(st *state.AppState) []protocol.SandboxProviderInfo {
 			}
 			live.Name = sandboxProviderDisplayName(id, live.Name)
 			out = append(out, live)
-		} else if id != protocol.SandboxProviderInstaBox {
+		} else {
 			out = append(out, def)
 		}
 	}
@@ -330,8 +328,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-auto-sleep",
 			"Sandbox auto-sleep",
-			"Sleep idle Docker, Boat and InstaBox sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
-			"sandbox docker boat instabox auto sleep idle vm container captain wake",
+			"Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			"sandbox docker boat auto sleep idle vm container captain wake",
 			q,
 			pal,
 			func() {
@@ -544,7 +542,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 								if sp.Capabilities.RequiresAPIKey {
 									setField(draft.APIKey).
 										Password(true).
-										Placeholder("API key").
+										Placeholder("API key (stored in 0600 secrets file)").
 										Key("sb-key-" + string(pid)).
 										Label(dispName + " API key").
 										Style(style.Width(style.Fill))
@@ -740,10 +738,10 @@ func linkedCaptainsForSandbox(st *state.AppState, sb protocol.SandboxInstance) [
 	return linkedCaptainsForHost(st, sb.HostID)
 }
 
-// Keep sleeping cloud machines visible so their state and Wake action remain
+// Keep sleeping Boat machines visible so their state and Wake action remain
 // discoverable even when the stopped-container filter is collapsed.
 func showSandboxByDefault(st *state.AppState, sb protocol.SandboxInstance) bool {
-	if (sb.ProviderID == protocol.SandboxProviderBoat || sb.ProviderID == protocol.SandboxProviderInstaBox) && sb.State != "deleted" {
+	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State != "deleted" {
 		return true
 	}
 	if st != nil && st.SandboxInstanceStatus(sb).Label == "Waking" {
@@ -852,7 +850,6 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 	})
 
 	setCard("set-sandboxes-card", func() {
-		renderInstaBoxSnapshots(st, ss)
 		ui.Show(ss.ShowNewSandbox.Get, func() {
 			p.renderNewSandboxForm(st, pal)
 		})
@@ -1015,20 +1012,12 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 				sbStatus := st.SandboxInstanceStatus(sb)
 				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
 				streamBusyKey := ss.SandboxStreamBusy.Get()
-				openStream := func(surface, label string) {
+				openBoatStream := func(surface, label string) {
 					busyKey := sbID + ":" + surface
 					if ss.SandboxStreamBusy.Peek() == busyKey {
 						return
 					}
 					ss.SandboxStreamBusy.Set(busyKey)
-					if sbProv == protocol.SandboxProviderInstaBox {
-						hostplace.OpenDesktop(st, sbHostID, sbID, surface, func() {
-							if ss.SandboxStreamBusy.Peek() == busyKey {
-								ss.SandboxStreamBusy.Set("")
-							}
-						})
-						return
-					}
 					var res protocol.SandboxStreamURLResult
 					hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
 						return hub.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
@@ -1054,7 +1043,7 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 					wakeKey := nonEmpty(sbHostID, sbID)
-					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker || sbProv == protocol.SandboxProviderInstaBox
+					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
 					transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
 						sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
 					start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
@@ -1109,51 +1098,25 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						}).Label(access + " " + sbName)
 					}
 
-					caps := sandboxCapabilities(st, sbProv)
-					if caps.SupportsDesktopURL {
-						if sbProv == protocol.SandboxProviderInstaBox {
-							setButton("sb-watch-"+sbID, "eye", "Watch", false, func() { openStream("watch", "Watch") }).Label("Watch " + sbName)
-						}
+					if sbProv == protocol.SandboxProviderBoat {
 						deskLbl := "Desktop"
 						if streamBusyKey == sbID+":desktop" {
 							deskLbl = "Opening…"
 						}
 						setButton("sb-desktop-"+sbID, "macwindow", deskLbl, false, func() {
-							openStream("desktop", "Desktop")
+							openBoatStream("desktop", "Desktop")
 						}).Label("Desktop " + sbName)
-					}
-					if caps.SupportsBrowserURL {
+
 						browserLbl := "Browser"
 						if streamBusyKey == sbID+":browser" {
 							browserLbl = "Opening…"
 						}
 						setButton("sb-browser-"+sbID, "globe", browserLbl, false, func() {
-							openStream("browser", "Browser")
+							openBoatStream("browser", "Browser")
 						}).Label("Browser " + sbName)
 					}
 
-					if sbProv == protocol.SandboxProviderInstaBox && caps.SupportsSSH {
-						setButton("sb-ssh-"+sbID, "terminal", "Copy SSH", false, func() {
-							st.Confirm("Copy SSH command?", "The command includes a credential valid for five minutes. Anyone with the command can access this machine.", "Copy command", func() {
-								var res protocol.SandboxSSHCommandResult
-								hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
-									return hub.Call(ctx, protocol.MethodSandboxSSHCommand, protocol.SandboxActionParams{ProviderID: sbProv, SandboxID: sbID, HostID: sbHostID}, &res)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "SSH unavailable", err.Error())
-										return
-									}
-									c.WriteClipboardThen(res.Command, func(err error) {
-										if err != nil {
-											st.PushToast(state.ToastError, "Copy failed", err.Error())
-											return
-										}
-										st.PushToast(state.ToastSuccess, "SSH command copied", "Use it within five minutes.")
-									})
-								})
-							})
-						}).Label("Copy SSH command for " + sbName)
-					}
+					caps := sandboxCapabilities(st, sbProv)
 					if caps.SupportsFork {
 						setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 							var res protocol.SandboxCreateResult
@@ -1196,10 +1159,6 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 							}, func(err error) {
 								if err != nil {
 									st.PushToast(state.ToastError, "Snapshot failed", err.Error())
-									return
-								}
-								if snap.Status == "pending" {
-									st.PushToast(state.ToastInfo, "Saving snapshot", "Keep the machine running until the snapshot is ready.")
 									return
 								}
 								st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
@@ -1334,9 +1293,9 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 				})
 				setLine(theme.Space8).Children(func() {
 					setField(ss.NewSandboxImage).
-						Placeholder("Snapshot, image or template").
+						Placeholder("Snapshot or image (optional)").
 						Key("sb-new-image").
-						Label("Snapshot, image or template").
+						Label("Snapshot or image").
 						Style(style.Width(220))
 					setField(ss.NewSandboxRepoURL).
 						Placeholder("Git repo URL to clone (optional)").
@@ -1365,7 +1324,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 								Size:       pickedSize,
 								RepoURL:    strings.TrimSpace(ss.NewSandboxRepoURL.Peek()),
 							}
-							if sp.ID == protocol.SandboxProviderBoat || sp.ID == protocol.SandboxProviderInstaBox && (strings.HasPrefix(imgOrSnap, "sn_") || strings.HasPrefix(imgOrSnap, "im_")) {
+							if sp.ID == protocol.SandboxProviderBoat {
 								params.SnapshotID = imgOrSnap
 							} else {
 								params.Image = imgOrSnap
@@ -1373,7 +1332,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 							ss.SandboxCreating.Set(true)
 							var res protocol.SandboxCreateResult
-							hubRPC(st, state.ProvisionTimeoutFor(sp.ID), func(ctx context.Context, hub state.Backend) error {
+							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
 								return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 							}, func(err error) {
 								ss.SandboxCreating.Set(false)

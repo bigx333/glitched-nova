@@ -531,7 +531,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, "", p.AttachmentIDs, call.Files); err != nil {
 			return nil, err
 		}
-		return s.startCrew(ctx, p, captain, ceiling, call.Project, false)
+		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodHostList:
 		p, err := decodeParams[protocol.HostListParams](call.Params)
 		if err != nil {

@@ -63,13 +63,7 @@ type launchFixture struct {
 func (f *launchFixture) start(t *testing.T) {
 	t.Helper()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: f.dir, DisableKeychain: true, DisableEnv: true})
-	if f.adapter.ID() == protocol.SandboxProviderInstaBox {
-		if err := secrets.Set(f.adapter.ID(), map[string]string{sandbox.CredAPIKey: "ibk_fixture"}); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		seedMockBoatOAuth(t, secrets, "boat_live_launch_1234")
-	}
+	seedMockBoatOAuth(t, secrets, "boat_live_launch_1234")
 	hub, err := server.New(server.Config{
 		DataDir: f.dir, ListenAddr: "127.0.0.1:0", Version: "hub",
 		Registry:        provider.NewRegistry(provider.NewMockAdapter()),
@@ -88,9 +82,6 @@ func (f *launchFixture) start(t *testing.T) {
 
 func newLaunchFixture(t *testing.T, agents ...provider.ProviderAdapter) *launchFixture {
 	t.Helper()
-	return launchFixtureFor(t, protocol.SandboxProviderBoat, agents...)
-}
-func launchFixtureFor(t *testing.T, id protocol.SandboxProviderID, agents ...provider.ProviderAdapter) *launchFixture {
 	base := t.TempDir()
 	f := &launchFixture{dir: t.TempDir(), repo: filepath.Join(base, "app"), remote: filepath.Join(base, "remote.git")}
 	git := func(args ...string) {
@@ -111,7 +102,7 @@ func launchFixtureFor(t *testing.T, id protocol.SandboxProviderID, agents ...pro
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
 	f.peer = startTestSandbox(t, agents...)
 	f.adapter = &gatedSandboxAdapter{
-		mockSandboxAdapter: newMockSandboxAdapter(t, id, f.peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, f.peer),
 		creating:           make(chan struct{}, 8), gate: make(chan struct{}),
 	}
 	f.start(t)

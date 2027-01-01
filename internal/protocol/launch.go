@@ -32,11 +32,10 @@ const (
 // Keys of the steps a launch is planned with. The hub inserts finer sandbox
 // steps as they happen.
 const (
-	LaunchStepCrewQueue = "crew_queue"
-	LaunchStepSandbox   = "sandbox"
-	LaunchStepClone     = "clone_repo"
-	LaunchStepWorktree  = "create_worktree"
-	LaunchStepThread    = "create_thread"
+	LaunchStepSandbox  = "sandbox"
+	LaunchStepClone    = "clone_repo"
+	LaunchStepWorktree = "create_worktree"
+	LaunchStepThread   = "create_thread"
 )
 
 // LaunchStep is one visible step of a launch.
@@ -218,7 +217,7 @@ func (s *LaunchStep) finish(now time.Time) {
 }
 
 func isPlannedLaunchStep(key string) bool {
-	return key == LaunchStepCrewQueue || key == LaunchStepSandbox || key == LaunchStepClone || key == LaunchStepWorktree || key == LaunchStepThread
+	return key == LaunchStepSandbox || key == LaunchStepClone || key == LaunchStepWorktree || key == LaunchStepThread
 }
 
 // CloudProviderHostPrefix prefixes virtual host IDs that stand for a new

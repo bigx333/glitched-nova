@@ -188,14 +188,7 @@ func (m *launchManager) retry(id string) (protocol.Launch, error) {
 	if it.Launch.Status != protocol.LaunchFailed {
 		return copyLaunch(it.Launch), nil
 	}
-	params := it.Params
-	if c := params.Crew; c != nil && c.LegacyInstaBoxQueue && c.ShareWith == "" {
-		// An old queue could have replaced the requested provider with a linked host.
-		thread := *params.Thread
-		thread.HostID = protocol.CloudProviderHostPrefix + string(protocol.SandboxProviderInstaBox)
-		params.Thread = &thread
-	}
-	return m.acceptLocked(params, it.Launch.Rev+1)
+	return m.acceptLocked(it.Params, it.Launch.Rev+1)
 }
 
 // dismiss hides a launch, stopping it if it is still running. One whose start
@@ -476,13 +469,11 @@ func (m *launchManager) runLocked(it *launchItem) {
 	if _, ok := protocol.ParseCloudProviderHostID(it.Launch.HostID); ok {
 		timeout = sandboxLaunchTimeout
 	}
-	ctx, cancel := context.WithCancel(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID))
+	ctx, cancel := context.WithTimeout(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID), timeout)
 	it.cancel, it.until = cancel, time.Now().Add(timeout+sandboxCleanupLimit)
 	params := it.Params
 	m.s.goCleanup(func() {
 		defer cancel()
-		ctx, stop := context.WithTimeout(ctx, timeout)
-		defer stop()
 		th, err := m.s.runLaunch(ctx, params)
 		m.finish(it, th, err, ctx.Err())
 	})

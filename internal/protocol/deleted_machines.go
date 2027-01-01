@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,11 +208,12 @@ func (p SandboxDeletePreview) RemovalConsequences() string {
 	if p.Copy == SandboxCopyGone {
 		return strings.TrimSpace(p.Consequences())
 	}
-	out := []string{"Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it, or the sandbox is already gone there."}
+	at := SandboxProviderShortName(cmp.Or(p.ProviderID, SandboxProviderBoat))
+	out := []string{"Nova can't delete this sandbox at " + at + ", because it isn't signed in to the account that made it, or the sandbox is already gone there."}
 	if p.MadeWith != "" {
-		out[0] = fmt.Sprintf("Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it. To delete it, sign in as %s first.", p.MadeWith)
+		out[0] = fmt.Sprintf("Nova can't delete this sandbox at %s, because it isn't signed in to the account that made it. To delete it, %s first.", at, p.ProviderID.HowToSignIn(p.MadeWith))
 	}
-	out = append(out, "This only removes it from Nova. The machine isn't deleted at boat.dev: if it still exists there, it keeps running and may cost money.")
+	out = append(out, "This only removes it from Nova. The machine isn't deleted at "+at+": if it still exists there, it keeps running and may cost money.")
 	kept := p.kept()
 	if p.MayLoseMessages() {
 		kept += " Messages that Nova has no copy of stay only on the machine."

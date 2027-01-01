@@ -112,6 +112,9 @@ type Config struct {
 	NotReached func(ctx context.Context, hostID, method string, err error) error
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
+	// AskedWakes reports whether a request to a machine that should be running would
+	// wake it, as it has paused by itself. Optional.
+	AskedWakes func(ctx context.Context, host protocol.Host) bool
 	OnProxyActivity func(hostID, method string)
 	// EnterHost admits non-passive calls. Call leave even on a failed
 	// connection, and only after a sent call has returned.
@@ -922,11 +925,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if !host.Enabled {
 		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostDisabled, hostID)
 	}
-	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
-		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	if host.Sandbox != nil && host.Sandbox.ProviderID.IsCloudVM() && host.Sandbox.SandboxState == "deleted" {
+		return protocol.Host{}, fmt.Errorf("hosts: %s machine was deleted", host.Sandbox.ProviderID.CloudName())
 	}
 	// A stop can finish while a read waits for this host lock.
-	wake := NeedsWake(host)
+	wake := NeedsWake(host) || m.askedWakes(ctx, host)
 	if wake && ctx.Value(withoutWakingKey{}) == hostID {
 		return protocol.Host{}, ErrAsleep
 	}
@@ -1326,7 +1329,7 @@ func (m *Manager) redialConfig(ctx context.Context, pc *peerConn) (protocol.Boot
 	if err != nil {
 		return pc.first, err
 	}
-	cfg, err := m.route(host)
+	cfg, err := m.route(ctx, host)
 	if err != nil {
 		return cfg, err
 	}
@@ -1783,9 +1786,16 @@ func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
 	return pc.client
 }
 
+func (m *Manager) askedWakes(ctx context.Context, host protocol.Host) bool {
+	return m.cfg.AskedWakes != nil && host.Sandbox != nil && !isStoppedSandbox(host) && m.cfg.AskedWakes(ctx, host)
+}
+
 // route is how the hub's records say to reach host, without opening a tunnel. It has
 // no token: see clearLogin.
-func (m *Manager) route(host protocol.Host) (protocol.BootstrapConfig, error) {
+func (m *Manager) route(ctx context.Context, host protocol.Host) (protocol.BootstrapConfig, error) {
+	if m.askedWakes(ctx, host) {
+		return protocol.BootstrapConfig{}, ErrAsleep
+	}
 	cfg := protocol.BootstrapConfig{Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}
 	var err error
 	if host.Transport != protocol.HostTransportSSH {
@@ -1804,14 +1814,17 @@ func (m *Manager) route(host protocol.Host) (protocol.BootstrapConfig, error) {
 }
 
 // currentRoute is the route of host's connection, or else the one of its records.
-func (m *Manager) currentRoute(host protocol.Host) (protocol.BootstrapConfig, *peerConn, error) {
+func (m *Manager) currentRoute(ctx context.Context, host protocol.Host) (protocol.BootstrapConfig, *peerConn, error) {
 	m.mu.RLock()
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
 	if pc != nil && pc.client.State() == client.StateConnected {
+		if m.askedWakes(ctx, host) { // The connection doesn't know that yet.
+			return protocol.BootstrapConfig{}, pc, ErrAsleep
+		}
 		return pc.client.BootstrapConfig(), pc, nil
 	}
-	cfg, err := m.route(host)
+	cfg, err := m.route(ctx, host)
 	return cfg, pc, err
 }
 
@@ -1826,7 +1839,7 @@ func (m *Manager) CheckLogin(ctx context.Context, hostID string) error {
 	m.mu.RLock()
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
-	cfg, err := m.route(host) // An open connection can still use an older one.
+	cfg, err := m.route(ctx, host) // An open connection can still use an older one.
 	if err == nil {
 		var login clearedLogin
 		if login, err = m.clearLogin(ctx, pc, host, host, cfg, "", true); err == nil && login.how == NoLogin {
@@ -1871,7 +1884,7 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, errors.New("hosts: sandbox host is stopped")
 	}
 
-	cfg, pc, err := m.currentRoute(host)
+	cfg, pc, err := m.currentRoute(probeCtx, host)
 	if err == nil && pc.unsure(cfg) {
 		err = errMoved
 	}
@@ -2758,7 +2771,7 @@ func (m *Manager) lockHostContext(ctx context.Context, hostID string) (func(), e
 // for the former and joins the latter before setting up the remote daemon.
 func BoatNeedsWake(h protocol.Host) bool {
 	sb := h.Sandbox
-	return sb != nil && sb.ProviderID == protocol.SandboxProviderBoat &&
+	return sb != nil && sb.ProviderID.IsCloudVM() &&
 		(isStoppedSandbox(h) || sb.NeedsBootstrap || sb.SandboxState == "stopping" || sb.SandboxState == "starting")
 }
 

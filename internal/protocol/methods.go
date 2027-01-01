@@ -122,7 +122,6 @@ const (
 	MethodSandboxSnapshotCreate    = "sandbox.snapshotCreate"
 	MethodSandboxSnapshotList      = "sandbox.snapshotList"
 	MethodSandboxSnapshotDelete    = "sandbox.snapshotDelete"
-	MethodSandboxSSHCommand        = "sandbox.sshCommand"
 	MethodSandboxStreamURL         = "sandbox.streamUrl"
 	MethodSandboxOAuthStart        = "sandbox.oauthStart"
 	MethodSandboxOAuthComplete     = "sandbox.oauthComplete"
@@ -2560,15 +2559,11 @@ type SandboxSnapshotDeleteParams struct {
 	Name       string            `json:"name"`
 }
 
-type SandboxSSHCommandResult struct {
-	Command string `json:"command"`
-}
-
 type SandboxStreamURLParams struct {
 	ProviderID SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID  string            `json:"sandboxId,omitempty"`
 	HostID     string            `json:"hostId,omitempty"`
-	Surface    string            `json:"surface,omitempty"` // "desktop" | "browser" | "watch"
+	Surface    string            `json:"surface,omitempty"` // "desktop" | "browser"
 }
 
 type SandboxStreamURLResult struct {

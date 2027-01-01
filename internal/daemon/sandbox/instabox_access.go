@@ -3,11 +3,12 @@ package sandbox
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 )
@@ -17,7 +18,7 @@ func (a *InstaBoxAdapter) StreamURL(ctx context.Context, creds map[string]string
 	if !instaBoxID.MatchString(id) {
 		return "", errors.New("invalid InstaBox machine ID")
 	}
-	if surface != "" && surface != "desktop" && surface != "watch" && surface != "browser" {
+	if surface != "" && surface != "desktop" && surface != "browser" {
 		return "", errors.New("InstaBox does not support this desktop surface")
 	}
 	path := "/machines/" + id + "/desktop"
@@ -49,7 +50,7 @@ nohup chromium --no-first-run --new-window about:blank </dev/null >/dev/null 2>&
 		URL       string
 		ExpiresAt time.Time
 	}
-	body := map[string]any{"ttlSeconds": 60, "viewOnly": surface == "watch"}
+	body := map[string]any{"ttlSeconds": 60, "viewOnly": false}
 	if err := a.request(ctx, creds, http.MethodPost, path+"/stream", nil, body, &stream); err != nil {
 		return "", err
 	}
@@ -64,38 +65,27 @@ nohup chromium --no-first-run --new-window about:blank </dev/null >/dev/null 2>&
 	return stream.URL, nil
 }
 
-var ibSSHUser = regexp.MustCompile(`^ibssh_[a-z2-7]{26}$`)
-
-// SSHCommand mints a short-lived SSH username on explicit user request.
-// Never execute or return a provider-supplied shell command.
-func (a *InstaBoxAdapter) SSHCommand(ctx context.Context, creds map[string]string, id string) (string, error) {
+// Fork implements Forker.
+func (a *InstaBoxAdapter) Fork(ctx context.Context, creds map[string]string, id, name string) (protocol.SandboxInstance, error) {
 	if !instaBoxID.MatchString(id) {
-		return "", errors.New("invalid InstaBox machine ID")
+		return protocol.SandboxInstance{}, errors.New("invalid InstaBox machine ID")
 	}
-	var token struct {
-		MachineID, Host, Token string
-		Port                   int
-		ExpiresAt              time.Time
+	name = strings.Trim(instaBoxNameSeparator.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if len(name) > 63 {
+		return protocol.SandboxInstance{}, errors.New("InstaBox fork name exceeds 63 characters")
 	}
-	if err := a.request(ctx, creds, http.MethodPost, "/machines/"+id+"/ssh-tokens", nil, map[string]any{"name": "Nova", "ttlSeconds": 300}, &token); err != nil {
-		return "", err
+	labels := mergeLabels(nil)
+	body := map[string]any{"metadata": labels}
+	if name != "" {
+		body["name"] = name
 	}
-	if token.MachineID != id || token.Host != "ssh.instabox.sh" || token.Port < 1 || token.Port > 65535 || !ibSSHUser.MatchString(token.Token) || !time.Now().Before(token.ExpiresAt) || token.ExpiresAt.After(time.Now().Add(6*time.Minute)) {
-		return "", errors.New("invalid InstaBox SSH connection details")
-	}
-	return fmt.Sprintf("ssh -p %d %s@%s", token.Port, token.Token, token.Host), nil
-}
-
-func (r *Registry) SSHCommand(ctx context.Context, providerID protocol.SandboxProviderID, id string) (string, error) {
-	a, creds, err := r.forSandbox(ctx, providerID, id)
+	inst, err := a.createMachine(ctx, creds, "/machines/"+id+"/fork", uuid.NewString(), body)
 	if err != nil {
-		return "", err
+		return protocol.SandboxInstance{}, err
 	}
-	ssh, ok := a.(interface {
-		SSHCommand(context.Context, map[string]string, string) (string, error)
-	})
-	if !ok {
-		return "", ErrNotSupported
+	if inst.ID == id {
+		return protocol.SandboxInstance{}, errors.New("InstaBox returned source machine as fork")
 	}
-	return ssh.SSHCommand(ctx, creds, id)
+	inst.Name, inst.Labels = name, labels
+	return inst, nil
 }

@@ -36,6 +36,7 @@ func testInstaBox(t *testing.T, handler http.HandlerFunc) (*InstaBoxAdapter, map
 
 func TestInstaBoxLifecycle(t *testing.T) {
 	const machinePath = "/v1/machines/" + ibTestID
+	state := "running"
 	a, creds := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Header.Get("Idempotency-Key") == "" {
 			t.Error("mutation missing idempotency key")
@@ -56,15 +57,17 @@ func TestInstaBoxLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprintf(w, `{"id":"create","machineId":%q,"state":"queued"}`, ibTestID)
 		case "GET " + machinePath:
-			fmt.Fprintf(w, `{"id":%q,"name":"test","state":"running","template":{"id":"agent-browser"},"spec":{"vcpus":2,"memMiB":4096},"runtime":{"ready":true},"metadata":{"project":"nova"}}`, ibTestID)
-		case "POST " + machinePath + "/stop":
+			fmt.Fprintf(w, `{"id":%q,"name":"test","state":%q,"template":{"id":"agent-browser"},"spec":{"vcpus":2,"memMiB":4096},"runtime":{"ready":true},"metadata":{"project":"nova"}}`, ibTestID, state)
+		case "POST " + machinePath + "/suspend":
+			state = "suspended"
 			fmt.Fprintf(w, `{"id":"stop","machineId":%q,"state":"running"}`, ibTestID)
 		case "GET /v1/operations/stop":
 			if r.URL.Query().Get("wait") == "" {
 				t.Error("missing wait")
 			}
-			fmt.Fprintf(w, `{"id":"stop","machineId":%[1]q,"state":"succeeded","machine":{"id":%[1]q,"state":"stopped"}}`, ibTestID)
+			fmt.Fprintf(w, `{"id":"stop","machineId":%[1]q,"state":"succeeded","machine":{"id":%[1]q,"state":"suspended"}}`, ibTestID)
 		case "POST " + machinePath + "/start":
+			state = "running"
 			fmt.Fprintf(w, `{"id":"start","machineId":%q,"state":"succeeded"}`, ibTestID)
 		case "DELETE " + machinePath:
 			if r.Header.Get("X-Confirm-Delete") != ibTestID {

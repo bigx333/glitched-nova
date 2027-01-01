@@ -12,8 +12,6 @@ import (
 // MCPServerSpec is the unified transport-agnostic MCP server configuration
 // consumed by both Codex CLI (`-c mcp_servers.*`) and Claude Code (`--mcp-config`).
 type MCPServerSpec struct {
-	crewCoordination bool
-
 	Transport protocol.MCPTransport `json:"transport,omitempty"`
 	Command   string                `json:"command,omitempty"`
 	Args      []string              `json:"args,omitempty"`
@@ -41,13 +39,6 @@ func BuiltinNovaServerSpec(novaBinary, dataDir, threadID, projectID string) MCPS
 		Command:   strings.TrimSpace(novaBinary),
 		Args:      args,
 	}
-}
-
-// WithCrewCoordination lets a full-access Captain use the hub's scoped crew
-// tools while Codex itself runs read-only. Never grant the generic dispatcher.
-func (s MCPServerSpec) WithCrewCoordination() MCPServerSpec {
-	s.crewCoordination = true
-	return s
 }
 
 // BuiltinBrowserServerSpec builds the stdio MCPServerSpec for Nova's built-in
@@ -152,11 +143,6 @@ func CodexMCPConfigArgs(servers map[string]MCPServerSpec) []string {
 		}
 
 		prefix := "mcp_servers." + safeName + "."
-		if spec.crewCoordination {
-			for _, name := range []string{"captain_status", "crew_list", "crew_spawn", "crew_read", "crew_wait", "message_agent", "thread_get", "thread_read_item", "tool_search", "todos_get", "todos_set"} {
-				out = append(out, "-c", prefix+"tools."+name+`.approval_mode="approve"`)
-			}
-		}
 		switch spec.effectiveTransport() {
 		case protocol.MCPTransportHTTP, protocol.MCPTransportSSE:
 			out = append(out, "-c", prefix+"url="+formatTOMLString(strings.TrimSpace(spec.URL)))

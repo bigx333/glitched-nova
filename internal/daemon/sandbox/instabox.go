@@ -2,7 +2,9 @@ package sandbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -51,11 +53,11 @@ func (a *InstaBoxAdapter) Info() protocol.SandboxProviderInfo {
 		DocsURL:     "https://instabox.sh/docs",
 		Capabilities: protocol.SandboxCapabilities{
 			RequiresAPIKey: true, SupportsStopResume: true, SupportsPortProxy: true,
-			SupportsSnapshots: true, SupportsFork: true, SupportsDesktopURL: true, SupportsBrowserURL: true, SupportsSSH: true,
+			SupportsFork: true, SupportsDesktopURL: true, SupportsBrowserURL: true,
 			Sizes: instaBoxSizes(),
 		},
 		CredentialFields: []protocol.SandboxCredentialField{
-			{Key: CredAPIKey, Label: "API key", EnvVar: "INSTABOX_API_KEY", Secret: true, Required: true, Placeholder: "ibk_…"},
+			{Key: CredAPIKey, Label: "API key", Description: "Needs the scopes machines:read, machines:write and machines:delete.", EnvVar: "INSTABOX_API_KEY", Secret: true, Required: true, Placeholder: "ibk_…"},
 		},
 	}
 }
@@ -77,17 +79,51 @@ func (a *InstaBoxAdapter) request(ctx context.Context, creds map[string]string, 
 	_, raw, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), method, a.BaseURL+path, headers, body, out)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
-		// A provider response may echo a command, credentials or environment.
-		apiErr.Body = ""
-		apiErr.Message = http.StatusText(apiErr.StatusCode)
-		if strings.Contains(apiErr.Code, key) || strings.ContainsAny(apiErr.Code, " \r\n") {
-			apiErr.Code = ""
-		}
+		explainInstaBoxError(apiErr, raw, key, path)
 	}
 	if err == nil && out != nil && len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("empty InstaBox response")
 	}
 	return err
+}
+
+// explainInstaBoxError keeps InstaBox's own words, as they say which limit or setting
+// is in the way. Those about a command, a file or a port could repeat its secrets.
+func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
+	var body struct{ Error struct{ RequiredScopes []string } }
+	_ = json.Unmarshal(raw, &body)
+	e.Body = ""
+	clean := func(text string) string {
+		text = strings.Join(strings.Fields(strings.ReplaceAll(text, key, "…")), " ")
+		if r := []rune(text); len(r) > 400 {
+			text = string(r[:400]) + "…"
+		}
+		return text
+	}
+	if e.Code = clean(e.Code); strings.Contains(e.Code, " ") || strings.Contains(e.Code, "…") {
+		e.Code = ""
+	}
+	path, _, _ = strings.Cut(path, "?")
+	secret := strings.HasSuffix(path, "/exec") || strings.HasSuffix(path, "/files") || strings.HasSuffix(path, "/ports") || strings.Contains(path, "/desktop")
+	switch e.Message = clean(e.Message); {
+	case e.Code == "missing_scope" && len(body.Error.RequiredScopes) > 0:
+		e.Message = "The InstaBox API key may not do this. Save a key that also has the scope " + clean(strings.Join(body.Error.RequiredScopes, " or ")) + " in Settings > Machines & sandboxes."
+	case secret || e.Message == "":
+		e.Message = http.StatusText(e.StatusCode)
+	}
+}
+
+// Login implements loginNamer. Each key belongs to one workspace, and InstaBox says
+// "not found" about the machines of any other.
+func (a *InstaBoxAdapter) Login(ctx context.Context, creds map[string]string) (account, name string, err error) {
+	var list struct{ Orgs []struct{ ID, Name string } }
+	if err := a.request(ctx, creds, http.MethodGet, "/orgs", nil, nil, &list); err != nil {
+		return "", "", err
+	}
+	if len(list.Orgs) != 1 || list.Orgs[0].ID == "" {
+		return "", "", errors.New("the answer doesn't name the one workspace of the API key")
+	}
+	return list.Orgs[0].ID, cmp.Or(list.Orgs[0].Name, list.Orgs[0].ID), nil
 }
 
 func (a *InstaBoxAdapter) ValidateCredentials(ctx context.Context, creds map[string]string) (protocol.SandboxCredentialStatus, error) {
@@ -112,6 +148,7 @@ type instaBoxMachine struct {
 	Runtime              *struct{ Ready bool }
 	Metadata             map[string]string
 	LastError            struct{ Code string }
+	OperationID          string
 	CreatedAt, UpdatedAt time.Time
 }
 
@@ -123,6 +160,8 @@ func (m instaBoxMachine) instance() (protocol.SandboxInstance, error) {
 		ID: m.ID, Name: m.Name, ProviderID: protocol.SandboxProviderInstaBox,
 		Platform: "linux", WorkDir: "/data/home", Labels: m.Metadata, Image: m.Template.ID,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, LastError: m.LastError.Code,
+		// A key only sees the machines of its own workspace.
+		ProviderMeta: map[string]string{"access": "owner", instaBoxState: m.State},
 	}
 	for _, size := range instaBoxSizes() {
 		if m.Spec.VCPUs == size.VCPU && m.Spec.MemMiB == size.MemoryMB {
@@ -150,6 +189,9 @@ func (m instaBoxMachine) instance() (protocol.SandboxInstance, error) {
 	}
 	return inst, nil
 }
+
+// instaBoxState is the key in ProviderMeta of the state as InstaBox calls it.
+const instaBoxState = "rawState"
 
 type instaBoxPage struct {
 	Machines   []instaBoxMachine
@@ -221,20 +263,9 @@ func (a *InstaBoxAdapter) Create(ctx context.Context, creds map[string]string, p
 	labels := mergeLabels(p.Labels)
 	body := map[string]any{"name": name, "metadata": labels}
 	if p.SnapshotID != "" {
-		if !ibSnapshotID.MatchString(p.SnapshotID) {
-			return protocol.SandboxInstance{}, errors.New("invalid InstaBox snapshot ID")
-		}
-		if p.Image != "" {
-			return protocol.SandboxInstance{}, errors.New("choose an InstaBox template or snapshot")
-		}
-		body["snapshotId"] = p.SnapshotID
-	} else {
-		template := strings.TrimSpace(p.Image)
-		if template == "" {
-			template = "agent-browser"
-		}
-		body["templateId"] = template
+		return protocol.SandboxInstance{}, fmt.Errorf("%w: a new InstaBox machine from a snapshot", ErrNotSupported)
 	}
+	body["templateId"] = cmp.Or(strings.TrimSpace(p.Image), "agent-browser")
 	if len(p.Env) > 0 {
 		body["env"] = p.Env
 	}
@@ -249,7 +280,7 @@ func (a *InstaBoxAdapter) Create(ctx context.Context, creds map[string]string, p
 		}
 	}
 	inst, err := a.createMachine(ctx, creds, "/machines", requestID, body)
-	inst.Name, inst.Labels, inst.Size, inst.SnapshotID = name, labels, p.Size, p.SnapshotID
+	inst.Name, inst.Labels, inst.Size = name, labels, p.Size
 	return inst, err
 }
 
@@ -269,7 +300,14 @@ func (a *InstaBoxAdapter) createMachine(ctx context.Context, creds map[string]st
 	return protocol.SandboxInstance{ID: op.MachineID, ProviderID: a.ID(), State: StateStarting}, nil
 }
 
-func (a *InstaBoxAdapter) action(ctx context.Context, creds map[string]string, id, action string) (protocol.SandboxInstance, error) {
+// instaBoxOperationWait is how long a call waits for a change to end.
+const instaBoxOperationWait = 2 * time.Minute
+
+// errInstaBoxPending says that a change was accepted and hasn't ended yet.
+var errInstaBoxPending = errors.New("InstaBox is still working on it")
+
+// act asks for a change of a machine and waits up to wait for its end.
+func (a *InstaBoxAdapter) act(ctx context.Context, creds map[string]string, id, action string, wait time.Duration) (protocol.SandboxInstance, error) {
 	var empty protocol.SandboxInstance
 	if !instaBoxID.MatchString(id) {
 		return empty, errors.New("invalid InstaBox machine ID")
@@ -280,19 +318,17 @@ func (a *InstaBoxAdapter) action(ctx context.Context, creds map[string]string, i
 		method, path = http.MethodDelete, "/machines/"+id
 		headers["X-Confirm-Delete"] = id
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	var op instaBoxOperation
 	if err := a.request(ctx, creds, method, path, headers, nil, &op); err != nil {
 		return empty, err
 	}
-	for {
+	for deadline := time.Now().Add(wait); ; {
 		if op.MachineID != id {
 			return empty, errors.New("unexpected InstaBox operation target")
 		}
 		switch op.State {
 		case "failed":
-			return empty, fmt.Errorf("InstaBox %s failed (%s)", action, op.Error.Code)
+			return empty, &instaBoxFailure{action, op.Error.Code}
 		case "succeeded":
 			if action == "delete" {
 				return empty, nil
@@ -305,9 +341,21 @@ func (a *InstaBoxAdapter) action(ctx context.Context, creds map[string]string, i
 			if op.ID == "" || op.ID == "." || op.ID == ".." {
 				return empty, errors.New("invalid InstaBox operation ID")
 			}
+			left := time.Until(deadline)
+			if left < time.Second {
+				return empty, errInstaBoxPending
+			}
 			var next instaBoxOperation
-			if err := a.request(ctx, creds, http.MethodGet, "/operations/"+url.PathEscape(op.ID)+"?wait=25s", nil, nil, &next); err != nil {
+			path := fmt.Sprintf("/operations/%s?wait=%ds", url.PathEscape(op.ID), int(min(left, 25*time.Second)/time.Second))
+			if err := a.request(ctx, creds, http.MethodGet, path, nil, nil, &next); err != nil {
 				return empty, err
+			}
+			if next.State == op.State { // Also if the server doesn't wait.
+				select {
+				case <-time.After(instaBoxPoll):
+				case <-ctx.Done():
+					return empty, ctx.Err()
+				}
 			}
 			op = next
 		default:
@@ -316,16 +364,116 @@ func (a *InstaBoxAdapter) action(ctx context.Context, creds map[string]string, i
 	}
 }
 
-func (a *InstaBoxAdapter) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
-	// /start also resumes suspended machines. /wake only undoes idle pauses.
-	return a.action(ctx, creds, id, "start")
+var instaBoxPoll = 500 * time.Millisecond
+
+type instaBoxFailure struct{ action, code string }
+
+func (e *instaBoxFailure) Error() string { return fmt.Sprintf("InstaBox %s failed (%s)", e.action, e.code) }
+
+// settled returns a machine once no change that Nova would collide with is under way.
+func (a *InstaBoxAdapter) settled(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	ctx, cancel := context.WithTimeout(ctx, instaBoxOperationWait)
+	defer cancel()
+	for {
+		inst, err := a.Get(ctx, creds, id)
+		if err != nil || inst.State != StateStopping {
+			return inst, err
+		}
+		select {
+		case <-time.After(instaBoxPoll):
+		case <-ctx.Done():
+			return inst, fmt.Errorf("InstaBox is still pausing the machine: %w", ctx.Err())
+		}
+	}
 }
 
+// Start goes on with a paused machine, with its programs, or boots a stopped one.
+func (a *InstaBoxAdapter) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	inst, err := a.settled(ctx, creds, id)
+	switch {
+	case err != nil || inst.State == StateRunning || inst.State == StateStarting:
+		return inst, err
+	case inst.State == StateDeleted:
+		return inst, ErrSandboxNotFound
+	}
+	started, err := a.act(ctx, creds, id, "start", instaBoxOperationWait)
+	var failure *instaBoxFailure
+	if errors.As(err, &failure) && failure.code == "restore_failed" {
+		// Its memory is lost and its files are there. The next start boots it.
+		started, err = a.act(ctx, creds, id, "start", instaBoxOperationWait)
+	}
+	if errors.Is(err, errInstaBoxPending) {
+		inst.State = StateStarting
+		return inst, nil
+	}
+	return started, err
+}
+
+// StartFresh implements FreshStarter. Stop only pauses, so the old programs come back
+// first. Dropping them while paused would also drop what they haven't written yet.
+func (a *InstaBoxAdapter) StartFresh(ctx context.Context, creds map[string]string, id string, _ int) (protocol.SandboxInstance, error) {
+	inst, err := a.settled(ctx, creds, id)
+	if err != nil {
+		return inst, err
+	}
+	if inst.ProviderMeta[instaBoxState] == "suspended" {
+		if inst, err = a.Start(ctx, creds, id); err != nil {
+			return inst, err
+		}
+	}
+	if inst.State == StateRunning || inst.State == StateStarting {
+		if _, err := a.act(ctx, creds, id, "stop", instaBoxOperationWait); err != nil {
+			return inst, err
+		}
+	}
+	return a.Start(ctx, creds, id)
+}
+
+// instaBoxStopWait is shorter than what a stop by the hub may take.
+const instaBoxStopWait = 20 * time.Second
+
+// Stop pauses a machine: its programs go on when it starts again. Unlike one that
+// paused itself, it doesn't wake when something asks for one of its ports.
 func (a *InstaBoxAdapter) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
-	return a.action(ctx, creds, id, "stop")
+	inst, err := a.act(ctx, creds, id, "suspend", instaBoxStopWait)
+	var apiErr *APIError
+	if err == nil || !errors.Is(err, errInstaBoxPending) && !(errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict) {
+		return inst, err
+	}
+	// It takes longer, or another change came first.
+	now, gerr := a.Get(ctx, creds, id)
+	if gerr == nil && (now.State == StateStopping || now.State == StateStopped) {
+		return now, nil
+	}
+	return now, cmp.Or(gerr, err)
+}
+
+// maxInstaBoxLease is the longest time for which InstaBox keeps a machine awake.
+const maxInstaBoxLease = 3600
+
+// MaxLease is the longest time that one KeepAlive gives a machine, or 0 for no limit.
+func MaxLease(id protocol.SandboxProviderID) time.Duration {
+	if id == protocol.SandboxProviderInstaBox {
+		return maxInstaBoxLease * time.Second
+	}
+	return 0
+}
+
+// KeepAlive implements KeepAliver with a lease that keeps the machine from pausing
+// itself. Taking one would wake a machine, so this asks first.
+func (a *InstaBoxAdapter) KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error {
+	inst, err := a.Get(ctx, creds, id)
+	if err != nil {
+		return err
+	}
+	if inst.State != StateRunning {
+		return fmt.Errorf("the InstaBox machine is %s", inst.State)
+	}
+	body := map[string]int{"ttlSeconds": min(max(ttlSeconds, 30), maxInstaBoxLease)}
+	return a.request(ctx, creds, http.MethodPut, "/machines/"+id+"/activity-leases/nova", nil, body, nil)
 }
 
 func (a *InstaBoxAdapter) Delete(ctx context.Context, creds map[string]string, id string) error {
-	_, err := a.action(ctx, creds, id, "delete")
+	_, err := a.act(ctx, creds, id, "delete", instaBoxOperationWait)
 	return err
 }

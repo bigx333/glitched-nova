@@ -44,7 +44,7 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 			defer unlock()
 		}
 		stored, err := s.store.GetSandbox(ctx, id)
-		if err != nil || stored.HostID != h.ID || stored.ProviderID != protocol.SandboxProviderBoat {
+		if err != nil || stored.HostID != h.ID || stored.ProviderID != h.Sandbox.ProviderID {
 			return
 		}
 		state = stored.State
@@ -65,7 +65,7 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		live, err := s.sandboxes.Get(checkCtx, protocol.SandboxProviderBoat, id)
+		live, err := s.sandboxes.Get(checkCtx, stored.ProviderID, id)
 		if errors.Is(err, sandbox.ErrSandboxNotFound) {
 			live.State = sandbox.StateDeleted
 		} else if err != nil || live.ID != id {
@@ -112,6 +112,36 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 	return state
 }
 
+// runningFor is how long the hub relies on a provider's word that a machine runs.
+// InstaBox pauses a machine only after minutes without work or a lease.
+const runningFor = 10 * time.Second
+
+// askedWakes reports whether a request to a machine would wake it. An InstaBox machine
+// that has paused itself starts for anyone who asks for its port, so the hub asks
+// InstaBox first. Without an answer the machine may just as well run.
+func (s *Server) askedWakes(ctx context.Context, h protocol.Host) bool {
+	if h.Sandbox.ProviderID != protocol.SandboxProviderInstaBox || s.sandboxes == nil {
+		return false
+	}
+	// By the clock on the wall, which goes on while the hub's computer sleeps.
+	now := time.Now().Round(0)
+	if at, ok := s.sandboxSeenRunning.Load(h.ID); ok && now.Sub(at.(time.Time)).Abs() < runningFor {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+	if err != nil || inst.State != sandbox.StateStopped && inst.State != sandbox.StateStopping {
+		if err == nil && inst.State == sandbox.StateRunning {
+			s.sandboxSeenRunning.Store(h.ID, now)
+		}
+		return false
+	}
+	// The caller may hold the host's lock.
+	s.goCleanup(func() { s.reconcileBoatState(s.bgCtx, h, nil) })
+	return true
+}
+
 func updateBoatDetails(stored *protocol.SandboxInstance, live protocol.SandboxInstance) {
 	stored.Name = firstString(live.Name, stored.Name)
 	stored.Size = firstString(live.Size, stored.Size)
@@ -127,11 +157,11 @@ const workingBoatTTL = 2 * 60 * 60
 
 // keepBoatWorking renews a Boat machine to workingBoatTTL, or to ttl if that is
 // longer. If Boat refuses, it gets ttl. It returns what the machine got.
-func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int) (int, error) {
+func (s *Server) keepBoatWorking(ctx context.Context, sb *protocol.HostSandboxMeta, ttl int) (int, error) {
 	renew := func(ttl int) (int, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return ttl, s.sandboxes.KeepAlive(ctx, protocol.SandboxProviderBoat, sandboxID, ttl)
+		return ttl, s.sandboxes.KeepAlive(ctx, sb.ProviderID, sb.SandboxID, ttl)
 	}
 	got, err := renew(max(ttl, workingBoatTTL))
 	var refusal *sandbox.APIError
@@ -183,7 +213,7 @@ func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host
 // stop meanwhile. Each takes at most about 15 seconds, so passes don't overlap.
 func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
-		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat {
+		if !h.Sandbox.ProviderID.IsCloudVM() {
 			return
 		}
 		prefs, err := s.store.GetPreferences(ctx)
@@ -204,18 +234,22 @@ func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 		ttlGrew := lastRenewal.ttl > 0 && ttl > lastRenewal.ttl
 		prefRaised := !explicitAutoStop && !raisedAt.IsZero() && raisedAt.After(lastRenewal.at)
 		keepAwakeOff := autoSleepDisabled && (lastRenewal.at.IsZero() || now.Sub(lastRenewal.at) >= time.Duration(max(ttl/2, 30))*time.Second)
-		if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff {
+		// A provider can give less time at once than the user allows an idle machine.
+		lease := sandbox.MaxLease(h.Sandbox.ProviderID)
+		leaseEnds := lease > 0 && threshold > lease && now.Sub(lastRenewal.at) >= lease/2 &&
+			now.Sub(s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)) < threshold
+		if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff || leaseEnds {
 			got, kerr := ttl, error(nil)
 			if liveBusy {
-				got, kerr = s.keepBoatWorking(ctx, h.Sandbox.SandboxID, ttl)
+				got, kerr = s.keepBoatWorking(ctx, h.Sandbox, ttl)
 			} else {
 				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
-				kerr = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
+				kerr = s.sandboxes.KeepAlive(kaCtx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, ttl)
 				kaCancel()
 			}
 			if kerr == nil {
 				mark := lastExplicit
-				if (liveBusy || keepAwakeOff || ttlGrew || prefRaised) && now.After(mark) {
+				if (liveBusy || keepAwakeOff || ttlGrew || prefRaised || leaseEnds) && now.After(mark) {
 					mark = now
 				}
 				if prefRaised && raisedAt.After(mark) {
@@ -268,7 +302,7 @@ func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
 	slots := make(chan struct{}, 8)
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
 		_, done := s.setupsLookedAt.Load(h.ID)
-		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning ||
+		if !h.Sandbox.ProviderID.IsCloudVM() || h.Status == protocol.HostStatusProvisioning ||
 			h.Sandbox.NeedsBootstrap || done && !h.Sandbox.SetupFailed {
 			return
 		}
@@ -422,7 +456,7 @@ func (s *Server) enterHost(ctx context.Context, hostID, method string) (func(), 
 	}
 	h, err := s.store.GetHost(ctx, strings.TrimSpace(hostID))
 	if err != nil || !h.Enabled || h.Sandbox == nil || !h.Sandbox.SetupFailed || h.Sandbox.SandboxState != sandbox.StateRunning ||
-		h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusStopped {
+		!h.Sandbox.ProviderID.IsCloudVM() || h.Status == protocol.HostStatusStopped {
 		return leave, nil // The call itself wakes it, or says what is wrong.
 	}
 	_, err = s.connectAwake(ctx, h.ID, true)
@@ -437,7 +471,7 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) (con
 	if err == nil && !wake && h.Enabled && hosts.NeedsWake(h) {
 		return ctx, errMachineAsleep
 	}
-	if err != nil || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat || !h.Enabled {
+	if err != nil || h.Sandbox == nil || !h.Sandbox.ProviderID.IsCloudVM() || !h.Enabled {
 		return ctx, err
 	}
 	state := h.Sandbox.SandboxState
@@ -446,9 +480,9 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) (con
 	}
 	switch state {
 	case sandbox.StateDeleted:
-		return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+		return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, h.Sandbox.ProviderID.CloudName()+" machine was deleted. This message was not sent.", false)
 	case sandbox.StateError:
-		return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+		return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, h.Sandbox.ProviderID.CloudName()+" reported a machine error. Check Machines & sandboxes before retrying.", true)
 	}
 	if !wake && state != sandbox.StateRunning && state != "" {
 		return ctx, errMachineAsleep
@@ -480,7 +514,7 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) (con
 		last := s.sandboxRenewed(h.ID)
 		refreshWindow := min(defaultSandboxIdleCheckInterval, time.Duration(max(ttl/2, 1))*time.Second)
 		if last.at.IsZero() || now.Sub(last.at) >= refreshWindow || (last.ttl > 0 && max(ttl, workingBoatTTL) > last.ttl) {
-			got, kerr := s.keepBoatWorking(ctx, h.Sandbox.SandboxID, ttl)
+			got, kerr := s.keepBoatWorking(ctx, h.Sandbox, ttl)
 			if kerr == nil {
 				s.markSandboxActivityRenewed(h.ID, now, got)
 			} else if state == sandbox.StateRunning {
@@ -490,13 +524,13 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) (con
 				state = s.reconcileBoatState(ctx, connected, nil)
 				switch state {
 				case sandbox.StateDeleted:
-					return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeNotFound, h.Sandbox.ProviderID.CloudName()+" machine was deleted. This message was not sent.", false)
 				case sandbox.StateError:
-					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, h.Sandbox.ProviderID.CloudName()+" reported a machine error. Check Machines & sandboxes before retrying.", true)
 				case sandbox.StateStopping, sandbox.StateStopped, sandbox.StateStarting:
 					return ctx, errMachineAsleep
 				default:
-					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("Could not confirm Boat machine before sending: %v", kerr), true)
+					return ctx, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("Could not confirm %s machine before sending: %v", h.Sandbox.ProviderID.CloudName(), kerr), true)
 				}
 			}
 		}

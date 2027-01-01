@@ -9,7 +9,7 @@ flowchart LR
   App["Glitched Nova.app\n(MyGo native macOS UI)"]
   Local["Local novad Hub\n(127.0.0.1:27480)"]
   Remote["Remote VPS / Peer novad\n(Tailscale / HTTPS)"]
-  Sandboxes["Cloud & Container Sandboxes\n(boat.dev · Docker · InstaBox)"]
+  Sandboxes["Cloud & Container Sandboxes\n(boat.dev · Docker)"]
   Drivers["Agent Drivers\n(Claude Code · Codex · Antigravity ACP)"]
   MCP["Built-in MCP Servers\n(nova: 52 tools · nova-browser: 9 tools)"]
   Vault["Zero-Exposure Secrets Vault\n(nova_request_credentials · Keychain)"]
@@ -32,12 +32,7 @@ flowchart LR
   - `nova` (`nova mcp`): **52 orchestration tools** covering threads, subagents, captains, crews, issues, pull requests, drive volumes, memory, automations, todos, clarification cards, credentials, ports, skills, hosts, and sandboxes.
   - `nova-browser` (`nova browser-mcp`): **9 browser automation tools** (`browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for`) driving Glitched Nova's embedded browser pane with per-thread tab leasing.
 - **Zero-Exposure Credential Vault (`nova_request_credentials`):** Requests API keys, tokens, and passwords through a masked native takeover card. Secrets never enter chat history or model context: Claude Code receives them via `CLAUDE_ENV_FILE`, and other shells source `NOVA_SECRETS_ENV`. Hub and sandbox credentials are stored in the OS Keychain (`glitched-nova.hub`, `glitched-nova.sandbox`).
-- **Cloud & Local Sandboxes (`internal/daemon/sandbox`):** Provision and bootstrap remote `novad` instances on **boat.dev** (full-root Ubuntu cloud VMs with OAuth2 + PKCE sign-in via `BOAT_OAUTH_CLIENT_ID` or Settings → Machines & sandboxes, snapshots, forks, desktop & browser streams, and warm stop/resume), **Docker / OrbStack** local containers and **InstaBox** cloud machines.
-  - For InstaBox, create a [restricted API key](https://dashboard.instabox.sh/api-keys) with machine read, write and delete access. In Settings → Machines & sandboxes, configure InstaBox, test the key and save it. Alternatively, set `INSTABOX_API_KEY` on the hub.
-  - Choose InstaBox for a fresh thread or pass `cloud:instabox` as the crew host. Each new InstaBox crew gets its own VM and Git worktree. A user can explicitly select an existing crew VM to share. If quota prevents provisioning, the launch fails. A blocked launch stays remote. Only a user-directed machine selection can start local work. Boat and Docker still provision a VM per crew by default and support `share_with`. Crew cannot use the Captain's own VM.
-  - On an InstaBox `agent-browser` machine, open [Managed sandboxes](docs/instabox-settings.png) and use **Watch** for view-only access or **Desktop** for control. **Browser** opens Chromium and shows the entire VM desktop. **Copy SSH** puts a five-minute credential on the clipboard after confirmation. Treat it as a secret.
-  - **Fork** copies the machine’s disks to a new VM. **Snapshot** saves a disk image. Select **InstaBox snapshots** to refresh the list, then **Restore to new VM** on a ready snapshot. Both fork and restore require an available machine slot. Disk copies may contain credentials. Grant `images:read` to list snapshots, `images:write` to save them and `images:delete` only if deletion is needed.
-  - The default template is `agent-browser`. Leave the size at `default` on the free plan. Nova lists machines it labels as managed and connects to `novad` through a private HTTPS port.
+- **Cloud & Local Sandboxes (`internal/daemon/sandbox`):** Provision and bootstrap remote `novad` instances on **boat.dev** (full-root Ubuntu cloud VMs with OAuth2 + PKCE sign-in via `BOAT_OAUTH_CLIENT_ID` or Settings → Machines & sandboxes, snapshots, forks, desktop & browser streams, and warm stop/resume) and **Docker / OrbStack** local containers.
 
 ## Quick Start
 

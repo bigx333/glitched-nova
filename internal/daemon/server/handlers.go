@@ -580,7 +580,6 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodSandboxSnapshotCreate,
 		protocol.MethodSandboxSnapshotList,
 		protocol.MethodSandboxSnapshotDelete,
-		protocol.MethodSandboxSSHCommand,
 		protocol.MethodSandboxStreamURL,
 		protocol.MethodSandboxOAuthStart,
 		protocol.MethodSandboxOAuthComplete,

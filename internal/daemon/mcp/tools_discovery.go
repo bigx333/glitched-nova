@@ -44,9 +44,6 @@ var eagerCoreTools = map[string]bool{
 // eagerCaptainTools are additionally returned by tools/list when the calling
 // thread is a Captain.
 var eagerCaptainTools = map[string]bool{
-	"todos_get":      true,
-	"crew_read":      true,
-	"crew_wait":      true,
 	"crew_list":      true,
 	"crew_spawn":     true,
 	"message_agent":  true,

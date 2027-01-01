@@ -29,7 +29,7 @@ const (
 	envPromptCache1h    = "ENABLE_PROMPT_CACHING_1H"
 	envManagedByHost    = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
 	envCodexPoolToken   = "NOVA_CODEX_POOL_AUTH_TOKEN"
-	CodexPoolProviderID = "nova-account-pool"
+	codexPoolProviderID = "nova-account-pool"
 )
 
 // ServiceOptions configures a Service. Every external dependency (clock,
@@ -394,10 +394,10 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 			case protocol.PoolProviderCodex:
 				env[envCodexPoolToken] = token
 				v1 := base + "/v1"
-				p := "model_providers." + CodexPoolProviderID + "."
+				p := "model_providers." + codexPoolProviderID + "."
 				for _, kv := range []string{
 					"openai_base_url=" + tomlString(v1),
-					"model_provider=" + tomlString(CodexPoolProviderID),
+					"model_provider=" + tomlString(codexPoolProviderID),
 					p + "name=" + tomlString("OpenAI"),
 					p + "base_url=" + tomlString(v1),
 					p + "wire_api=" + tomlString("responses"),
