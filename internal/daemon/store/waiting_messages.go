@@ -40,31 +40,38 @@ type AgentMessage struct {
 }
 
 // AccessChoice is an access that the user chose through the hub for a thread on
-// another machine. An answer to a plan from before At doesn't replace it.
+// another machine. An answer to a plan from before it doesn't replace it.
 type AccessChoice struct {
 	Mode protocol.PermissionMode // Empty if the thread got back what it had before plan mode.
-	At   time.Time
+	Done bool                    // Its machine has it for sure. Mode is empty until then.
 }
 
-// NoteAccessChoice keeps c, unless the user chose again since.
-func (s *Store) NoteAccessChoice(ctx context.Context, threadID string, c AccessChoice) error {
+// BeginAccessChoice notes that the user chose at that time, unless they did so
+// again since. FinishAccessChoice follows once the machine has the choice.
+func (s *Store) BeginAccessChoice(ctx context.Context, threadID string, at time.Time) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO access_choices (thread_id, permission_mode, chosen_at) VALUES (?, ?, ?)
-			ON CONFLICT(thread_id) DO UPDATE SET permission_mode = excluded.permission_mode, chosen_at = excluded.chosen_at
-			WHERE excluded.chosen_at >= chosen_at`,
-		Args: []any{threadID, string(c.Mode), timeToInt64(c.At)},
+		SQL: `INSERT INTO access_choices (thread_id, chosen_at) VALUES (?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET permission_mode = '', done = 0, chosen_at = excluded.chosen_at
+			WHERE excluded.chosen_at > chosen_at`,
+		Args: []any{threadID, timeToInt64(at)},
 	}})
+	return err
+}
+
+// FinishAccessChoice notes what the choice from that time was.
+func (s *Store) FinishAccessChoice(ctx context.Context, threadID string, at time.Time, mode protocol.PermissionMode) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE access_choices SET permission_mode = ?, done = 1 WHERE thread_id = ? AND chosen_at = ?`, Args: []any{string(mode), threadID, timeToInt64(at)}}})
 	return err
 }
 
 // AccessChoiceSince returns the user's last choice if it is newer than at, or nil.
 func (s *Store) AccessChoiceSince(ctx context.Context, threadID string, at time.Time) (*AccessChoice, error) {
-	rows, err := s.readQuery(ctx, `SELECT permission_mode, chosen_at FROM access_choices WHERE thread_id = ? AND chosen_at > ?`, threadID, timeToInt64(at))
+	rows, err := s.readQuery(ctx, `SELECT permission_mode, done FROM access_choices WHERE thread_id = ? AND chosen_at > ?`, threadID, timeToInt64(at))
 	if err != nil || len(rows.Values) == 0 {
 		return nil, err
 	}
 	r := rows.Values[0]
-	return &AccessChoice{Mode: protocol.PermissionMode(asString(r[0])), At: int64ToTime(asInt64(r[1]))}, nil
+	return &AccessChoice{Mode: protocol.PermissionMode(asString(r[0])), Done: asInt(r[1]) != 0}, nil
 }
 
 type waitingParams struct {

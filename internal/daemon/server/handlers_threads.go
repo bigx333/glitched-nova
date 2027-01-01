@@ -1721,12 +1721,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask
 		}
-		chosen := store.AccessChoice{At: time.Now()} // Before any wait.
+		chosen := time.Now()
 		s.reachedForTest("access chosen")
 		if p.PermissionMode != nil {
 			// An agent's change is checked against the mode it replaces, and the hub
 			// records what a Captain's machine has, so they go one at a time.
 			defer s.accessLocks.Lock(p.ID)()
+			if noCancel := context.WithoutCancel(ctx); !isAgent && s.resolveThreadHost(noCancel, p.ID) != "" {
+				// Whatever becomes of it, an older answer to a plan doesn't replace it.
+				if err := s.store.BeginAccessChoice(noCancel, p.ID, chosen); err != nil {
+					return nil, err
+				}
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -1767,15 +1773,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 						return nil, err
 					}
 					p.PermissionMode = &mode
-					if !isAgent {
-						if p.LeavePlan == nil {
-							chosen.Mode = mode
-						}
-						// Before the change goes out: its reply can get lost.
-						if err := s.store.NoteAccessChoice(ctx, p.ID, chosen); err != nil {
-							return nil, err
-						}
-					}
 				}
 				return p, nil
 			}), &remote); err != nil {
@@ -1784,6 +1781,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if p.PermissionMode != nil && !isAgent {
 				// Its machine has the change now, so record it even if the caller has gone.
 				if err := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ID, *p.PermissionMode); err != nil {
+					return nil, err
+				}
+				mode := *p.PermissionMode
+				if p.LeavePlan != nil {
+					mode = ""
+				}
+				if err := s.store.FinishAccessChoice(context.WithoutCancel(ctx), p.ID, chosen, mode); err != nil {
 					return nil, err
 				}
 			}

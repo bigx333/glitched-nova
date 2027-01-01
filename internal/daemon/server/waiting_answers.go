@@ -36,29 +36,42 @@ type userAnswer struct {
 // sendAnswer sends an answer to a card on hostID, which has to be awake.
 func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, answer userAnswer) (res protocol.RequestResolveResult, err error) {
 	p := answer.RequestResolveParams
-	// An older novad there looks at the ID only.
 	var there protocol.RuntimeRequest
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
-		return res, err
+	look := func() error {
+		there = protocol.RuntimeRequest{}
+		// An older novad there looks at the ID only.
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
+			return err
+		}
+		if there.ThreadID != p.ThreadID {
+			return refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+		}
+		return nil
 	}
-	if there.ThreadID != p.ThreadID {
-		return res, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+	if err := look(); err != nil {
+		return res, err
 	}
 	var captain store.RemoteCaptain
 	if there.EndsPlan() && protocol.Allows(p.Resolution.Decision) {
 		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a thread's access go one at a time.
+		if err := look(); err != nil {         // The lock can take a while.
+			return res, err
+		}
 		if captain, err = s.store.RemoteCaptain(ctx, p.ThreadID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return res, err
 		}
 		newer, err := s.store.AccessChoiceSince(ctx, p.ThreadID, answer.given)
-		switch {
-		case err != nil:
+		if err != nil {
 			return res, err
-		case newer == nil:
-		case newer.Mode == protocol.PermissionPlan && there.Status == protocol.RequestStatusPending:
-			return res, refuse(protocol.ErrCodePrecondition, "You chose plan mode after this answer, so the plan wasn't carried out. Discard this answer to answer the plan again.")
-		case p.Resolution.Access != "":
-			p.Resolution.Access = newer.Mode
+		}
+		if newer != nil {
+			if there.Status == protocol.RequestStatusPending && !newer.Done {
+				return res, refuse(protocol.ErrCodePrecondition, "You changed the thread's access after this answer, but it isn't known whether the change arrived. So the plan wasn't carried out. Change the access again before you retry.")
+			}
+			if there.Status == protocol.RequestStatusPending && newer.Mode == protocol.PermissionPlan {
+				return res, refuse(protocol.ErrCodePrecondition, "You chose plan mode after this answer, so the plan wasn't carried out.")
+			}
+			p.Resolution.Access = "" // The thread has the newer one.
 		}
 	}
 	if p.Resolution.Access != "" {

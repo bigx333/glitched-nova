@@ -1479,8 +1479,9 @@ var schemaMigrations = []Migration{
 			// On the hub: what the user last chose for a thread on another machine.
 			`CREATE TABLE access_choices (
 				thread_id TEXT PRIMARY KEY,
-				permission_mode TEXT NOT NULL,
-				chosen_at INTEGER NOT NULL
+				permission_mode TEXT NOT NULL DEFAULT '',
+				chosen_at INTEGER NOT NULL,
+				done INTEGER NOT NULL DEFAULT 0
 			)`,
 		},
 	},

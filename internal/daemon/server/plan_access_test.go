@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -354,6 +356,74 @@ func TestTheLastOfAPlanAnswerAndAnAccessChoiceCounts(t *testing.T) {
 			}
 			if r, err := hub.RemoteCaptain(ctx, h.thread); !c.notCaptain && (err != nil || r.PermissionMode != c.want) {
 				t.Errorf("the hub has %q, want %q, %v", r.PermissionMode, c.want, err)
+			}
+		})
+	}
+}
+
+// The user's change of the access doesn't reach the machine. The older yes to the plan
+// doesn't count then, and the plan waits until the user has chosen again.
+func TestAPlanWaitsIfANewerAccessChoiceDidNotArrive(t *testing.T) {
+	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for name, picked := range map[string]protocol.PermissionMode{"picked": full, "a plain yes": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, planTurn())
+			ctx := t.Context()
+			choose := func(mode protocol.PermissionMode) error {
+				_, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &mode})
+				return err
+			}
+			for _, mode := range []protocol.PermissionMode{full, plan} {
+				if err := choose(mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			card := h.askAndSleep()
+			arrived, changed := make(chan struct{}, 8), make(chan error, 1)
+			h.hub.AtStepForTest(func(step string) {
+				if step == "access chosen" {
+					arrived <- struct{}{}
+				}
+			})
+			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow", Access: picked})
+			h.awaitWake()
+			go func() { changed <- choose(ask) }()
+			<-arrived
+			h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
+			select {
+			case err := <-changed:
+				if err == nil {
+					t.Fatal("the change arrived")
+				}
+			case <-h.box.starting: // It had the machine woken once more.
+				h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
+				if err := <-changed; err == nil {
+					t.Fatal("the change arrived")
+				}
+			}
+			waitUntil(t, "the failed wake", func() bool { q := h.waiting(); return len(q) == 1 && q[0].Error != "" })
+
+			h.retry(h.waiting()[0].ID)
+			h.awaitWake()
+			h.wake()
+			waitUntil(t, "the refusal", func() bool {
+				q := h.waiting()
+				return len(q) == 1 && strings.Contains(q[0].Error, "it isn't known whether the change arrived")
+			})
+			if got := h.resolutions(); len(got) != 0 {
+				t.Fatalf("the agent got %+v", got)
+			}
+			if err := choose(ask); err != nil {
+				t.Fatal(err)
+			}
+			h.retry(h.waiting()[0].ID)
+			waitUntil(t, "the answer", func() bool { return len(h.waiting()) == 0 && len(h.resolutions()) == 1 })
+			if got := h.resolutions()[0].Resolution["afterPlan"]; got != string(ask) {
+				t.Errorf("the agent got %v", got)
+			}
+			if th, err := h.peer.Store().GetThread(ctx, h.thread); err != nil || th.PermissionMode != ask {
+				t.Errorf("the thread has %q, %v", th.PermissionMode, err)
 			}
 		})
 	}

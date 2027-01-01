@@ -8,7 +8,7 @@ import (
 )
 
 // An access choice stays until a newer one or until its thread is gone, whatever
-// order they are noted in.
+// order they come in.
 func TestTheNewestAccessChoiceStays(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -22,8 +22,23 @@ func TestTheNewestAccessChoiceStays(t *testing.T) {
 		return s
 	}
 	s, at := open(), time.Now()
-	for _, c := range []AccessChoice{{protocol.PermissionSupervised, at}, {protocol.PermissionFullAccess, at.Add(-time.Second)}} {
-		if err := s.NoteAccessChoice(ctx, "thr_1", c); err != nil {
+	for _, when := range []time.Time{at, at.Add(-time.Second)} {
+		if err := s.BeginAccessChoice(ctx, "thr_1", when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := func(when time.Time, want *AccessChoice) {
+		t.Helper()
+		if c, err := s.AccessChoiceSince(ctx, "thr_1", when); err != nil || (c == nil) != (want == nil) || c != nil && *c != *want {
+			t.Errorf("the choice is %+v, want %+v, %v", c, want, err)
+		}
+	}
+	since(at.Add(-time.Minute), &AccessChoice{})
+	for _, c := range []struct {
+		when time.Time
+		mode protocol.PermissionMode
+	}{{at, protocol.PermissionSupervised}, {at.Add(-time.Second), protocol.PermissionFullAccess}} {
+		if err := s.FinishAccessChoice(ctx, "thr_1", c.when, c.mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -31,18 +46,15 @@ func TestTheNewestAccessChoiceStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = open()
-	if c, err := s.AccessChoiceSince(ctx, "thr_1", at.Add(-time.Minute)); err != nil || c == nil || c.Mode != protocol.PermissionSupervised || !c.At.Equal(at) {
-		t.Errorf("the last choice is %+v, %v", c, err)
+	since(at.Add(-time.Minute), &AccessChoice{Mode: protocol.PermissionSupervised, Done: true})
+	since(at, nil)
+	since(at.Add(time.Second), nil)
+	if err := s.BeginAccessChoice(ctx, "thr_1", at.Add(time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	for _, since := range []time.Time{at, at.Add(time.Second)} {
-		if c, err := s.AccessChoiceSince(ctx, "thr_1", since); err != nil || c != nil {
-			t.Errorf("a choice since %v: %+v, %v", since, c, err)
-		}
-	}
+	since(at, &AccessChoice{})
 	if err := s.DeleteWaitingMessagesOf(ctx, "host", "thr_1"); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := s.AccessChoiceSince(ctx, "thr_1", time.Time{}); err != nil || c != nil {
-		t.Errorf("after the thread is gone: %+v, %v", c, err)
-	}
+	since(time.Time{}, nil)
 }
