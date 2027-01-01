@@ -2,10 +2,12 @@
 # Test several approved pull requests together on GitHub, as main would be with them.
 #
 #   scripts/test-group.sh <name> <pr>@<approved commit>...
+#   scripts/test-group.sh --run <run ID>
 #
 # It merges them onto main in a temporary branch, ci/group-<name>, and runs ci.yml
 # there, which takes about 10 minutes. The working tree isn't touched, and nothing is
 # merged into main. With DRY_RUN=1 it only looks for conflicts and pushes nothing.
+# --run reports on the run of an earlier group again, after gh run rerun --failed.
 #
 # The last line on stdout is for scripts, with "-" for what isn't known:
 #   result=<passed|failed|conflict|error|dry-run> commit= tree= main= main_now= run=
@@ -14,7 +16,7 @@
 #   git fetch origin main && git rev-parse 'origin/main^{tree}'
 set -euo pipefail
 
-[[ $# -ge 2 && "$1" =~ ^[a-z0-9-]+$ ]] || { sed -n '2,14p' "$0" >&2; exit 2; }
+[[ $# -ge 2 && "$1" =~ ^[a-z0-9-]+$ ]] || { sed -n '2,16p' "$0" >&2; exit 2; }
 repo=bigx333/glitched-nova
 branch="ci/group-$1"
 shift
@@ -55,52 +57,65 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM HUP
 
-left="$(git ls-remote origin 'refs/heads/ci/group-*' | cut -f2)"
-for ref in ${left}; do
-  say "${ref#refs/heads/} exists. If no test-group.sh is using it, delete it with: git push origin --delete ${ref#refs/heads/}"
-  [[ "${ref}" != "refs/heads/${branch}" ]] || die "choose another name, or delete that branch first"
-done
+if [[ "${branch}" == ci/group---run ]]; then
+  run="$1"
+  commit="$(gh run view "${run}" -R "${repo}" --json headSha,headBranch,event,workflowName -q 'select(.workflowName == "CI" and .event == "workflow_dispatch" and (.headBranch | startswith("ci/group-"))) | .headSha')"
+  [[ -n "${commit}" ]] || die "run ${run} isn't one of a group"
+  git fetch -q origin "${commit}"
+  tree="$(git rev-parse "${commit}^{tree}")"
+  main="${commit}" # Below the merges that this script made.
+  while [[ "$(git log -1 --format=%s "${main}")" == "Test #"*" in ci/group-"* ]]; do
+    main="$(git rev-parse "${main}^1")"
+  done
+  [[ "${main}" != "${commit}" ]] || die "run ${run} isn't one of a group"
+else
+  left="$(git ls-remote origin 'refs/heads/ci/group-*' | cut -f2)"
+  for ref in ${left}; do
+    say "${ref#refs/heads/} exists. If no test-group.sh is using it, delete it with: git push origin --delete ${ref#refs/heads/}"
+    [[ "${ref}" != "refs/heads/${branch}" ]] || die "choose another name, or delete that branch first"
+  done
 
-main="$(remote refs/heads/main)"
-git fetch -q origin "${main}"
-echo "main    ${main}"
-merged="${main}" mac=""
-unique="${RANDOM}${RANDOM}-$$" # So that no other group has the same commit.
-for arg in "$@"; do
-  [[ "${arg}" =~ ^([0-9]+)@([0-9a-f]{40})$ ]] || die "${arg} isn't like 833@<the 40 digits of its approved commit>"
-  pr="${BASH_REMATCH[1]}" want="${BASH_REMATCH[2]}"
-  head="$(remote "refs/pull/${pr}/head")"
-  [[ "${head}" == "${want}" ]] || die "#${pr} is at ${head:-no commit}, not at the approved ${want}"
-  git fetch -q origin "${want}"
-  if ! out="$(git merge-tree --write-tree --name-only "${merged}" "${want}")"; then
-    [[ "${out}" =~ ^[0-9a-f]{40} ]] || die "#${pr} couldn't be merged"
-    result=conflict
-    die "#${pr} conflicts with main or with a pull request before it:"$'\n'"$(tail -n +2 <<<"${out}")"
+  main="$(remote refs/heads/main)"
+  git fetch -q origin "${main}"
+  echo "main    ${main}"
+  merged="${main}" mac=""
+  unique="${RANDOM}${RANDOM}-$$" # So that no other group has the same commit.
+  for arg in "$@"; do
+    [[ "${arg}" =~ ^([0-9]+)@([0-9a-f]{40})$ ]] || die "${arg} isn't like 833@<the 40 digits of its approved commit>"
+    pr="${BASH_REMATCH[1]}" want="${BASH_REMATCH[2]}"
+    head="$(remote "refs/pull/${pr}/head")"
+    [[ "${head}" == "${want}" ]] || die "#${pr} is at ${head:-no commit}, not at the approved ${want}"
+    git fetch -q origin "${want}"
+    if ! out="$(git merge-tree --write-tree --name-only "${merged}" "${want}")"; then
+      [[ "${out}" =~ ^[0-9a-f]{40} ]] || die "#${pr} couldn't be merged"
+      result=conflict
+      die "#${pr} conflicts with main or with a pull request before it:"$'\n'"$(tail -n +2 <<<"${out}")"
+    fi
+    merged="$(git commit-tree "${out}" -p "${merged}" -p "${want}" -m "Test #${pr} in ${branch} (${unique})")"
+    echo "#${pr}    ${want}"
+    label="$(gh pr view "${pr}" -R "${repo}" --json labels -q 'any(.labels[]; .name == "test on mac")')"
+    if [[ "${label}" == true ]]; then
+      mac+="#${pr} has the label \"test on mac\""$'\n'
+    fi
+  done
+  commit="${merged}"
+  tree="$(git rev-parse "${commit}^{tree}")"
+  printf 'commit  %s\ntree    %s\n' "${commit}" "${tree}"
+  mac+="$("$(dirname "$0")/needs-mac.sh" "${main}" "${commit}")"
+  [[ -z "${mac}" ]] || printf 'This can depend on macOS, and is tested on Linux only:\n%s\n' "${mac}"
+  if [[ -n "${DRY_RUN:-}" ]]; then
+    result=dry-run
+    exit 0
   fi
-  merged="$(git commit-tree "${out}" -p "${merged}" -p "${want}" -m "Test #${pr} in ${branch} (${unique})")"
-  echo "#${pr}    ${want}"
-  label="$(gh pr view "${pr}" -R "${repo}" --json labels -q 'any(.labels[]; .name == "test on mac")')"
-  if [[ "${label}" == true ]]; then
-    mac+="#${pr} has the label \"test on mac\""$'\n'
-  fi
-done
-commit="${merged}"
-tree="$(git rev-parse "${commit}^{tree}")"
-printf 'commit  %s\ntree    %s\n' "${commit}" "${tree}"
-mac+="$("$(dirname "$0")/needs-mac.sh" "${main}" "${commit}")"
-[[ -z "${mac}" ]] || printf 'This can depend on macOS, and is tested on Linux only:\n%s\n' "${mac}"
-if [[ -n "${DRY_RUN:-}" ]]; then
-  result=dry-run
-  exit 0
+
+  pushing=1
+  # The empty lease refuses a branch that is there already.
+  git push -q --force-with-lease="refs/heads/${branch}:" origin "${commit}:refs/heads/${branch}" || die "${branch} couldn't be pushed"
+  starting=1
+  url="$(gh workflow run ci.yml -R "${repo}" --ref "${branch}")"
+  run="$(grep -oE '[0-9]+$' <<<"${url}")" || die "gh didn't name the run that it started"
+  echo "run     ${url}"
 fi
-
-pushing=1
-# The empty lease refuses a branch that is there already.
-git push -q --force-with-lease="refs/heads/${branch}:" origin "${commit}:refs/heads/${branch}" || die "${branch} couldn't be pushed"
-starting=1
-url="$(gh workflow run ci.yml -R "${repo}" --ref "${branch}")"
-run="$(grep -oE '[0-9]+$' <<<"${url}")" || die "gh didn't name the run that it started"
-echo "run     ${url}"
 
 for ((i = 0; ; i++)); do
   state="$(gh run view "${run}" -R "${repo}" --json status,conclusion,headSha -q '"\(.status) \(.conclusion) \(.headSha)"' 2>/dev/null)" || state=""

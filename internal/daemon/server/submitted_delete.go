@@ -57,11 +57,18 @@ func (s *Server) resumeSubmittedDeletes() {
 
 func (s *Server) watchSubmittedDelete(p submittedDelete) {
 	s.goCleanup(func() {
-		for !s.resolveSubmittedDelete(p) && time.Now().Before(p.Until) {
+		for !s.resolveSubmittedDelete(p) {
+			wait := 3 * time.Second
+			if time.Now().After(p.Until) {
+				if !p.Submitted {
+					break // The sandbox has opened again by itself.
+				}
+				wait = 30 * time.Second
+			}
 			select {
 			case <-s.bgCtx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(wait):
 			}
 		}
 		_ = os.Remove(p.path(s))
@@ -82,8 +89,13 @@ func (s *Server) resolveSubmittedDelete(p submittedDelete) bool {
 		return true // The host ID now belongs to a different machine.
 	}
 	if p.Submitted {
-		// Both running and stopped can be intermediate states of a DELETE.
-		_, err := s.sandboxProviderState(ctx, h)
+		// Both running and stopped can be intermediate states of a DELETE. But
+		// once the sandbox is open again, a machine that is still there wasn't
+		// deleted, and the user may go on with the chats that were to go.
+		state, err := s.sandboxProviderState(ctx, h)
+		if err == nil && state != "" && state != sandbox.StateStopping && time.Now().After(p.Until) {
+			return true
+		}
 		return isSandboxNotFound(err) && s.finishSandboxDeletion(ctx, h, p.Leaving) == nil
 	}
 	// A lost acknowledgment before submission is safe to undo. Don't
@@ -113,6 +125,12 @@ type closingSandbox struct {
 	legacy bool
 }
 
+// The way out must work without a connection: once the provider has stopped the
+// machine, nothing on it can be at work.
+func errSandboxUnreachable() error {
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, "Nova can't reach this sandbox, so an agent may still be at work in it. Stop the sandbox first, then delete it.", true)
+}
+
 func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingSandbox, error) {
 	c := &closingSandbox{submittedDelete: submittedDelete{
 		HostID: h.ID, SandboxID: h.Sandbox.SandboxID, ProviderID: h.Sandbox.ProviderID, Token: uuid.NewString(),
@@ -131,6 +149,9 @@ func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingS
 	c.cli = cli
 	if err != nil {
 		c.finish(s, err)
+		if _, answered := errors.AsType[*protocol.RPCError](err); !answered {
+			err = errSandboxUnreachable()
+		}
 		return nil, err
 	}
 	return c, nil

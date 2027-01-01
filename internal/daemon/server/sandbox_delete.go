@@ -730,7 +730,7 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 	ctx = context.WithoutCancel(ctx)
 	if c := d.closed; c != nil {
 		if c.cli == nil && !c.legacy && state != sandbox.StateStopped {
-			return protocol.NewRPCError(protocol.ErrCodePrecondition, "cannot close the sandbox for deletion. Reconnect or stop it and try again.", true)
+			return errSandboxUnreachable()
 		}
 		if c.legacy && d.yes != nil && state != sandbox.StateStopped {
 			if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil {

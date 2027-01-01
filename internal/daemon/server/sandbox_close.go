@@ -21,6 +21,7 @@ import (
 // even across a lost connection or a restart of either daemon.
 const methodSandboxClose = "sandbox.closeForDelete"
 const drainLimit = 30 * time.Second
+const sendLimit = 3 * time.Second // For a response that is on its way when the sandbox closes.
 const closeLimit = 3 * time.Minute
 const submittedLimit = 30 * time.Minute
 
@@ -268,21 +269,30 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			current.calls.Add(1)
 			s.closeMu.RUnlock()
 			defer current.calls.Done()
-			if body := r.Body; body != nil && body != http.NoBody {
-				// Close alone can block behind Read or try to drain the body.
-				// Interrupt the socket first and finish before returning w.
-				done := make(chan struct{})
-				stop := context.AfterFunc(current.bgCtx, func() {
-					defer close(done)
-					_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+			// The close waits for what the handler does to the store, not for a
+			// client that stopped sending or reading.
+			conn := http.NewResponseController(w)
+			done := make(chan struct{})
+			stop := context.AfterFunc(current.bgCtx, func() {
+				defer close(done)
+				_ = conn.SetWriteDeadline(time.Now().Add(sendLimit))
+				if body := r.Body; body != nil && body != http.NoBody {
+					// Close alone can block behind Read or try to drain the body.
+					// Interrupt the socket first and finish before returning w.
+					_ = conn.SetReadDeadline(time.Now())
 					_ = body.Close()
-				})
-				defer func() {
-					if !stop() {
-						<-done
-					}
-				}()
-			}
+				}
+			})
+			defer func() {
+				if stop() {
+					return
+				}
+				<-done
+				// The next request on this connection has its own time.
+				if conn.Flush() == nil {
+					_ = conn.SetWriteDeadline(time.Time{})
+				}
+			}()
 			current.routes.ServeHTTP(w, r)
 			return
 		}

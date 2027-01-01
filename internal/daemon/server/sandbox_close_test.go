@@ -2,10 +2,13 @@ package server_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,6 +242,108 @@ func TestSandboxCloseEndsStalledUpload(t *testing.T) {
 				if err := cli.Call(ctx, closeMethod, map[string]string{"action": "open", "token": "upload"}, nil); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// The close waits for work on the store, not for a client that stopped reading.
+func TestSandboxCloseEndsStalledDownload(t *testing.T) {
+	t.Parallel()
+	box := startTestSandbox(t)
+	cli := newConnectedClient(t, box, box.Tokens().Full, protocol.ScopeFull)
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("file", "large.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(make([]byte, 24<<20)) // More than the buffers of a connection take.
+	_ = form.Close()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, box.URL()+"/api/attachments", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+box.Tokens().Full)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var saved protocol.Attachment
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil || saved.ID == "" {
+		t.Fatalf("upload: %d %v", resp.StatusCode, err)
+	}
+	conn, err := net.DialTimeout("tcp", box.Addr(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET /api/attachments/%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n", saved.ID, box.Addr(), box.Tokens().Full)
+	if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "200 OK") {
+		t.Fatalf("download: %s %v", line, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for _, action := range []string{"close", "open"} {
+		if err := cli.Call(ctx, closeMethod, map[string]string{"action": action, "token": "download"}, nil); err != nil {
+			t.Fatalf("%s during a stalled download: %v", action, err)
+		}
+	}
+}
+
+// The time limit is the sandbox's. The hub keeps what it is to remove until the
+// provider answers, however long that takes.
+func TestSubmittedDeleteOutlastsItsLimit(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("gone=%t", gone), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+			last := h.thread("Remove", 1)
+			h.adapter.deleteTimeout.Store(true)
+			fail := func() { h.adapter.failGet.Store(true) }
+			h.adapter.onDelete.Store(&fail)
+			if err := h.deleteAsAsked(last.ID); err == nil {
+				t.Fatal("expected a lost reply")
+			}
+			_ = h.cli.Close()
+			if err := h.hub.Shutdown(h.ctx); err != nil {
+				t.Fatal(err)
+			}
+			records := func() []string {
+				files, err := filepath.Glob(filepath.Join(h.dir, "pending-deletes", "*.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return files
+			}
+			files := records()
+			if len(files) != 1 {
+				t.Fatalf("records: %v", files)
+			}
+			var record map[string]any
+			raw, err := os.ReadFile(files[0])
+			if err != nil || json.Unmarshal(raw, &record) != nil {
+				t.Fatalf("record: %s %v", raw, err)
+			}
+			record["Until"] = time.Now().Add(-time.Hour)
+			raw, _ = json.Marshal(record)
+			if err := os.WriteFile(files[0], raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			h.start() // The provider still can't be reached.
+			time.Sleep(time.Second)
+			if len(records()) != 1 {
+				t.Fatal("the hub forgot a deletion that it had sent")
+			}
+			if gone {
+				h.adapter.vanish(h.sbID)
+			}
+			h.adapter.failGet.Store(false)
+			h.restart()
+			eventually(t, 12*time.Second, func() bool { return len(records()) == 0 }, "the record stays after the provider's answer")
+			if gone {
+				h.wantGone(last.ID)
+			} else if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
+				t.Errorf("forgot a machine that is still there: %v", err)
 			}
 		})
 	}

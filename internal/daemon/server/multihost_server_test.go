@@ -1727,10 +1727,11 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	if err == nil || len(protocol.SandboxDeletesToConfirm(err)) != 0 || !strings.Contains(err.Error(), "Update the app") {
 		t.Fatalf("an older app should stop asking: %v", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err == nil || !strings.Contains(err.Error(), "cannot close") || adapter.deleteCalls.Load() != 1 {
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err == nil || !strings.Contains(err.Error(), "Stop the sandbox first") || adapter.deleteCalls.Load() != 1 {
 		t.Fatalf("deleted an unreachable running sandbox: %v", err)
 	}
-	if _, err := adapter.Stop(ctx, nil, deadSB.Sandbox.ID); err != nil {
+	// What the message says works without a connection to it.
+	if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{HostID: deadSB.Host.ID}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = cli.ThreadDelete(ctx, t4.ID)

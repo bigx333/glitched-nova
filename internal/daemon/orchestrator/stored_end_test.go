@@ -814,7 +814,7 @@ func TestDeletedThreadsEndIsNotRetried(t *testing.T) {
 	if err := e.turnStored(id); err == nil || !strings.Contains(err.Error(), "isn't saved yet") {
 		t.Errorf("a rollback is told %v", err)
 	}
-	if err := e.DeleteThreadRecord(t.Context(), id, func([]protocol.WorkLoss) error { return nil }); err != nil {
+	if err := e.DeleteThreadRecord(t.Context(), id, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 5*time.Second, func() bool { return !e.retryingEnd(id) }, "the end of a deleted thread is still tried")

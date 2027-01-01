@@ -510,6 +510,12 @@ func (s *Server) collectLastNews(ctx context.Context, hostID string) error {
 func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, settled int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	return s.collectCrewBatch(ctx, hostID)
+}
+
+// collectCrewBatch reads and acknowledges one answer under the caller's
+// deadline and crew lock.
+func (s *Server) collectCrewBatch(ctx context.Context, hostID string) (found, settled int, err error) {
 	before, err := s.crewLinksByThread(ctx, hostID)
 	if err != nil {
 		return 0, 0, err

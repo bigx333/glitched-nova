@@ -271,7 +271,21 @@ func New(opts Options) (*Client, error) {
 func (c *Client) State() State {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	return c.state
+	return c.stateLocked()
+}
+
+// stateLocked is the state for whoever is about to use the connection. One that
+// ended counts as lost at once: whoever hears of it from a failed call can already
+// wait for the next one, before the supervisor gets to setState. It needs connMu.
+func (c *Client) stateLocked() State {
+	switch {
+	case c.state != StateConnected || c.sendsLocked():
+		return c.state
+	case c.closed:
+		return StateDisconnected
+	default:
+		return StateReconnecting
+	}
 }
 
 // BootstrapConfig returns the most recently loaded BootstrapConfig.
@@ -290,7 +304,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		return ErrClientClosed
 	}
 	if c.started {
-		state := c.state
+		state := c.stateLocked()
 		ch := c.connectedCh
 		c.connMu.Unlock()
 		if state == StateConnected {
@@ -407,14 +421,15 @@ func (c *Client) sendsLocked() bool {
 func (c *Client) RedialNow(ctx context.Context) error {
 	result := make(chan error, 1)
 	c.connMu.Lock()
+	state := c.stateLocked()
 	switch {
 	case c.closed:
 		c.connMu.Unlock()
 		return ErrClientClosed
-	case c.state == StateConnected:
+	case state == StateConnected:
 		c.connMu.Unlock()
 		return nil
-	case c.state != StateReconnecting: // Nobody dials again.
+	case state != StateReconnecting: // Nobody dials again.
 		c.connMu.Unlock()
 		return ErrNotConnected
 	}
@@ -1253,7 +1268,13 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
 		}
-		for _, w := range append(waiting, c.takeRedialed()...) {
+		c.connMu.Lock()
+		waiting, c.redialed = append(waiting, c.redialed...), nil
+		if !c.sendsLocked() { // It broke already, so they wait for the next one.
+			waiting, c.redialed = nil, waiting
+		}
+		c.connMu.Unlock()
+		for _, w := range waiting {
 			w <- nil
 		}
 		return errCh, true

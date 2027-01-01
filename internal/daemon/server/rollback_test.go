@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,8 +201,32 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 		}
 	}
 	wantForbidden(t, "an agent deletes", newAgentClient(t, e.srv, child.Thread.ID).Call(ctx, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: parent.ID}, nil))
+	// While deletion stops the child, the parent's thread lock is free. A
+	// second window must still be unable to change the copies we agreed to.
+	other := newConnectedClient(t, e.srv, e.srv.Tokens().Full, protocol.ScopeFull)
+	undo, err := e.srv.Engine().RollbackState(ctx, parent.ID)
+	if err != nil || undo == nil {
+		t.Fatalf("nothing to undo after refused deletion: %v", err)
+	}
+	var preview protocol.ThreadRollbackPreview
+	if err := other.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: parent.ID}, &preview); err != nil {
+		t.Fatal(err)
+	}
+	var tried atomic.Bool
+	e.srv.Engine().AddOnThreadStop(func(id string) string {
+		if id == child.Thread.ID && !tried.Swap(true) {
+			err := other.Call(ctx, protocol.MethodThreadRollbackUndo, protocol.ThreadRollbackUndoParams{ThreadID: parent.ID, UndoID: undo.ID}, nil)
+			wantRefusal(t, "undo during deletion", err, protocol.ErrCodePrecondition, "being deleted")
+			_, err = other.ThreadRollback(ctx, preview.Agreed(parent.ID))
+			wantRefusal(t, "rollback during deletion", err, protocol.ErrCodePrecondition, "being deleted")
+		}
+		return ""
+	})
 	if _, err := e.user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{goes.Losses[0].ID, goes.Losses[1].ID}}); err != nil {
 		t.Fatal(err)
+	}
+	if !tried.Load() {
+		t.Fatal("deletion never stopped the child")
 	}
 	if len(copies(parent.ID))+len(copies(child.Thread.ID)) != 0 {
 		t.Error("the copies are left")
@@ -209,22 +234,37 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 }
 
 // A rollback that ends between the question and the deletion is asked about too.
-func TestDeleteThreadRecordAsksAgainForALateRollback(t *testing.T) {
+func TestDeletionAsksAgainForALateRollbackBeforeCleanup(t *testing.T) {
 	ctx := t.Context()
 	e := newAgentAccessEnv(t)
 	th := e.thread(t, protocol.PermissionFullAccess)
-	late := filepath.Join(filepath.Dir(e.srv.Store().Journal().Dir()), "snapshots", th.ID, "undo_late")
+	child, err := e.user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: th.ID, Prompt: "keep me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := e.srv.Engine().Vault()
+	if err := vault.Put(th.ID, map[string]string{"EXAMPLE": "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	var goes protocol.ThreadDeletePreviewResult
+	if err := e.user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{th.ID}}, &goes); err != nil || len(goes.Losses) != 0 {
+		t.Fatalf("initial preview: %+v, %v", goes, err)
+	}
+	late := filepath.Join(e.srv.Store().DataDir(), "snapshots", th.ID, "undo_late")
 	if err := os.MkdirAll(late, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	no := errors.New("not agreed")
-	var asked []protocol.WorkLoss
-	err := e.srv.Engine().DeleteThreadRecord(ctx, th.ID, func(copies []protocol.WorkLoss) error { asked = copies; return no })
-	if !errors.Is(err, no) || len(asked) != 1 || asked[0].Unchecked == "" {
+	_, err = e.user.ThreadDelete(ctx, th.ID)
+	if asked := protocol.WorkLossesToConfirm(err); len(asked) != 1 || asked[0].Unchecked == "" {
 		t.Fatalf("asked for %+v: %v", asked, err)
 	}
-	if _, err := e.srv.Store().GetThread(ctx, th.ID); err != nil {
-		t.Errorf("the thread is gone: %v", err)
+	for _, id := range []string{th.ID, child.Thread.ID} {
+		if _, err := e.srv.Store().GetThread(ctx, id); err != nil {
+			t.Errorf("thread %s is gone: %v", id, err)
+		}
+	}
+	if vault.Values(th.ID)["EXAMPLE"] != "saved" {
+		t.Error("the thread lost its secret")
 	}
 	if _, err := os.Stat(late); err != nil {
 		t.Errorf("the copy is gone: %v", err)
