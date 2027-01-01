@@ -2129,11 +2129,14 @@ func (s *Store) StoppedRunsLeft(ctx context.Context, threadID string) (bool, err
 }
 
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
-// before the run does. One that was cut off and has yet to go on doesn't then.
+// before the run does. One that was cut off and has yet to go on doesn't then, and what
+// the agent never got isn't sent, also if the thread has gone on since.
 func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
 		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `'
+			AND continues <> 'autopilot' AND id IN (SELECT json_extract(payload_json, '$.runId')` + neverBegan + `)`, Args: []any{threadID, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
 		// The provider may have yet to say that a limit ended it.
 		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},

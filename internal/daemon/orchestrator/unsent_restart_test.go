@@ -454,6 +454,33 @@ func TestDeletionWhileASessionStarts(t *testing.T) {
 	}
 }
 
+// A Stop also covers what the stopped turn was to take along.
+func TestStopCoversWhatWasNeverSentBefore(t *testing.T) {
+	r := newCardRig(t, false)
+	ctx := context.Background()
+	r.endAsItStarts(true, func() { r.send("fix it") })
+	starting, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.eng.atStart = func(step, _ string) {
+		if step == "session" {
+			once.Do(func() { close(starting); <-goOn })
+		}
+	}
+	r.send("and test it")
+	r.eng.StartEffectWorkers(ctx)
+	<-starting
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	close(goOn)
+	r.waitIdle()
+	r.send("something else")
+	r.gets("something else")
+	if got := r.told(); len(got) != 1 || got[0] != "something else" {
+		t.Errorf("the agent got %q", got)
+	}
+}
+
 // A Stop that comes while Nova shuts down counts: the message doesn't go out later.
 func TestStopDuringAShutdownHoldsAfterIt(t *testing.T) {
 	r := newCardRig(t, false)

@@ -693,15 +693,22 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 	return OutboxStatus(asString(rows.Values[0][0])), nil
 }
 
-// StartThatNeverBegan returns the start of a run that a restart ended before its turn
-// began, or nil.
-func (s *Store) StartThatNeverBegan(ctx context.Context, threadID, runID string) (json.RawMessage, error) {
-	rows, err := s.readQuery(ctx, `SELECT payload_json FROM effect_outbox WHERE thread_id = ? AND kind = ?
-		AND json_extract(payload_json, '$.runId') = ? AND json_extract(payload_json, '$.neverBegan') = 1 ORDER BY id DESC LIMIT 1`, threadID, EffectTurnStart, runID)
-	if err != nil || len(rows.Values) == 0 {
+// neverBegan are the starts of a thread's runs that a restart ended before their turns
+// began.
+const neverBegan = ` FROM effect_outbox WHERE thread_id = ? AND kind = '` + EffectTurnStart + `' AND json_extract(payload_json, '$.neverBegan') = 1`
+
+// StartsThatNeverBegan returns the starts of the thread's runs that a restart ended
+// before their turns began, by run ID.
+func (s *Store) StartsThatNeverBegan(ctx context.Context, threadID string) (map[string]json.RawMessage, error) {
+	rows, err := s.readQuery(ctx, `SELECT json_extract(payload_json, '$.runId'), payload_json`+neverBegan, threadID)
+	if err != nil {
 		return nil, err
 	}
-	return json.RawMessage(asString(rows.Values[0][0])), nil
+	starts := make(map[string]json.RawMessage, len(rows.Values))
+	for _, r := range rows.Values {
+		starts[asString(r[0])] = json.RawMessage(asString(r[1]))
+	}
+	return starts, nil
 }
 
 // HasUnfinishedEffect checks both states in one read so a claim or a retry

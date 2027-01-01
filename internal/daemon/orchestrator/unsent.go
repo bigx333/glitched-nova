@@ -18,21 +18,28 @@ import (
 // it then, so to go on means to send what the run was to send. If another turn comes
 // first, that one takes it along.
 
-// unsentStart returns the start of a run that a restart ended before its turn began,
-// or nil for any other, also if the user has stopped it since.
-func (e *Engine) unsentStart(ctx context.Context, run protocol.Run) (*turnStartEffectPayload, error) {
-	if run.Status != protocol.RunStatusAborted || run.Error != protocol.RunErrorRestarted || run.Continues == protocol.ContinuesStopped {
+// unsentStarts returns the starts of those of a thread's runs that a restart ended
+// before their turns began, by run ID. What the user has stopped since isn't among them.
+func (e *Engine) unsentStarts(ctx context.Context, runs ...protocol.Run) (map[string]*turnStartEffectPayload, error) {
+	runs = slices.DeleteFunc(slices.Clone(runs), func(run protocol.Run) bool {
+		return run.Status != protocol.RunStatusAborted || run.Error != protocol.RunErrorRestarted || run.Continues == protocol.ContinuesStopped
+	})
+	if len(runs) == 0 {
 		return nil, nil
 	}
-	raw, err := e.store.StartThatNeverBegan(ctx, run.ThreadID, run.ID)
-	if err != nil || raw == nil {
-		return nil, err
+	raw, err := e.store.StartsThatNeverBegan(ctx, runs[0].ThreadID)
+	starts := make(map[string]*turnStartEffectPayload)
+	for _, run := range runs {
+		if raw[run.ID] == nil {
+			continue
+		}
+		start := new(turnStartEffectPayload)
+		if err := json.Unmarshal(raw[run.ID], start); err != nil {
+			return nil, err
+		}
+		starts[run.ID] = start
 	}
-	var start turnStartEffectPayload
-	if err := json.Unmarshal(raw, &start); err != nil {
-		return nil, err
-	}
-	return &start, nil
+	return starts, err
 }
 
 // neverSent returns what a run that is to go on was to send, with the user's message
@@ -47,7 +54,8 @@ func (e *Engine) neverSent(ctx context.Context, threadID, runID string) (*turnSt
 	} else if err != nil {
 		return nil, nil, err
 	}
-	start, err := e.unsentStart(ctx, run)
+	starts, err := e.unsentStarts(ctx, run)
+	start := starts[runID]
 	if err != nil || start == nil || start.CwdOverride != "" { // That folder was for the run only.
 		return nil, nil, err
 	}
@@ -80,14 +88,12 @@ type unsentRun struct {
 // message waits until a run sends it, and only while the chat shows it. Anything else
 // waits for the next turn only. What is old goes with a message only, not by itself.
 func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage bool, messageID, inPlaceOf string) []unsentRun {
-	starts := make(map[string]*turnStartEffectPayload)
-	for _, run := range runs {
-		start, err := e.unsentStart(ctx, run)
-		if err != nil {
-			log.Printf("orchestrator: read what run %s was to send: %v", run.ID, err)
-		} else if start != nil {
-			starts[run.ID] = start
-		}
+	starts, err := e.unsentStarts(ctx, runs...)
+	if err != nil {
+		log.Printf("orchestrator: read what thread %s has yet to send: %v", runs[0].ThreadID, err)
+	}
+	if len(starts) == 0 {
+		return nil
 	}
 	var out []unsentRun
 	began := false
