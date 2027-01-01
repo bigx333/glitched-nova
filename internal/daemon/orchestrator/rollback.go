@@ -257,20 +257,89 @@ func errThreadDeleting() error {
 	return protocol.NewRPCError(protocol.ErrCodePrecondition, "this thread is being deleted", false)
 }
 
+type heldForDeletion struct{}
+
+// HoldForDeletion keeps rollback and Undo out of the threads until release. What
+// is called with the context it returns may delete them.
+func (e *Engine) HoldForDeletion(ctx context.Context, threadIDs ...string) (_ context.Context, release func(), err error) {
+	before, _ := ctx.Value(heldForDeletion{}).([]string)
+	var held []string
+	release = func() {
+		for _, id := range held {
+			e.deleting.Delete(id)
+		}
+	}
+	for _, id := range threadIDs {
+		if slices.Contains(before, id) {
+			continue
+		}
+		if _, deleting := e.deleting.LoadOrStore(id, false); deleting {
+			release()
+			return ctx, func() {}, errThreadDeleting()
+		}
+		held = append(held, id)
+	}
+	// Wait for a rollback or Undo that already passed the check under the
+	// thread lock. StopThread and the end of a run need that lock themselves.
+	free := make(chan struct{})
+	go func() {
+		for _, id := range held {
+			e.threadLocks.Lock(id)()
+		}
+		close(free)
+	}()
+	select {
+	case <-free:
+		return context.WithValue(ctx, heldForDeletion{}, slices.Concat(before, held)), release, nil
+	case <-ctx.Done():
+		release()
+		return ctx, func() {}, ctx.Err()
+	}
+}
+
+// StopForDeletion stops threads that are held for deletion. They begin no turn until
+// release: not for a message, nor for a report that the stop of a subagent lets go.
+func (e *Engine) StopForDeletion(ctx context.Context, threadIDs ...string) {
+	for _, id := range threadIDs {
+		unlock := e.threadLocks.Lock(id) // A turn that passed mayWork has its run now.
+		e.deleting.Store(id, true)
+		unlock()
+	}
+	for _, id := range threadIDs {
+		_ = e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id, Teardown: true})
+	}
+}
+
+// mayWork refuses a turn in a thread that was stopped to delete it. The caller holds
+// the thread's lock.
+func (e *Engine) mayWork(threadID string) error {
+	if stopped, _ := e.deleting.Load(threadID); stopped == true {
+		return errThreadDeleting()
+	}
+	return nil
+}
+
+// MayStartUnder refuses a subagent of a thread that is being deleted: the deletion may
+// have listed its subagents already.
+func (e *Engine) MayStartUnder(parentID string) error {
+	if _, deleting := e.deleting.Load(parentID); deleting {
+		return errThreadDeleting()
+	}
+	return nil
+}
+
 // DeleteThreadRecord keeps rollback and Undo out while prepare checks what
 // would be lost and tears the thread down. If prepare refuses, both can run again.
 func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, prepare func() error) error {
-	if _, deleting := e.deleting.LoadOrStore(threadID, true); deleting {
-		return errThreadDeleting()
+	ctx, release, err := e.HoldForDeletion(ctx, threadID)
+	if err != nil {
+		return err
 	}
-	defer e.deleting.Delete(threadID)
-
-	// Wait for a rollback or Undo that already passed the check under the
-	// thread lock. StopThread and the end of a run need that lock themselves.
-	e.threadLocks.Lock(threadID)()
+	defer release()
 	if err := prepare(); err != nil {
 		return err
 	}
+	ctx = context.WithoutCancel(ctx) // What belongs to it is gone.
 	defer e.threadLocks.Lock(threadID)()
 	if err := e.store.DeleteThread(ctx, threadID); err != nil {
 		return err

@@ -236,7 +236,7 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
-	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion.
+	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion. True once they start nothing more.
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
@@ -1929,6 +1929,9 @@ func (e *Engine) startTurnLocked(
 	existingUserMsg *protocol.Message,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	if err := e.mayWork(thread.ID); err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1

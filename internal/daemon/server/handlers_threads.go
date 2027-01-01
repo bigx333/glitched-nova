@@ -3199,15 +3199,18 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
+	ctx, below, release, err := s.holdForDeletion(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var th protocol.Thread
-	err := s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
-		goes, err := s.deletionPreview(ctx, []string{p.ID})
-		if err != nil {
+	err = s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
+		if err := s.checkDeletion(ctx, p, below); err != nil {
 			return err
 		}
-		if err := errUnlessAgreedToAll(p, goes); err != nil {
-			return err
-		}
+		// From here on it goes, all of it: no half if the caller's connection ends.
+		ctx = context.WithoutCancel(ctx)
 		th, err = s.store.GetThread(ctx, p.ID)
 		if err != nil {
 			return err
@@ -4210,11 +4213,20 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 		})
 	}
 
+	cleanCtx, below, release, herr := s.holdForDeletion(cleanCtx, watched.id)
+	if herr != nil {
+		return
+	}
+	defer release()
 	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func() error {
-		if err := errUnlessAgreed(protocol.ThreadDeleteParams{}, s.snapshots.RollbackLosses(watched.id)); err != nil {
+		if err := s.checkDeletion(cleanCtx, protocol.ThreadDeleteParams{ID: watched.id}, below); err != nil {
 			return err
 		}
+		cleanCtx = context.WithoutCancel(cleanCtx)
 		_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
+		if err := s.cleanupSubagents(cleanCtx, th, &protocol.ThreadDeleteParams{}); err != nil {
+			return err
+		}
 		s.engine.CleanupThreadMCPConfig(watched.id)
 		s.engine.DeleteThreadSecrets(watched.id)
 		s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
