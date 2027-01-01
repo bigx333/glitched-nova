@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -254,12 +253,16 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 		ui.Show(func() bool { return targetMemo.Get() == "" }, func() {
 			theme.EmptyState(iconName, defaultLabel, "No nested thread selected yet.", nil)
 		}, func() {
-			ui.ScrollView().Key("nested-scroll-"+key).
+			steps := &nestedSteps{st: st, scroll: scroll}
+			view := ui.ScrollView().Key("nested-scroll-" + key)
+			ui.AfterFrame(func() { steps.load(view) })
+			view.
 				TrackScroll(scroll).
 				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(10)).
 				Children(func() {
 					ui.Dynamic(func() {
 						targetID := targetMemo.Get()
+						steps.show(targetID)
 						_ = st.TrackThreadMessages(targetID)
 						msgs := st.MessagesFor(targetID)
 						items := st.TurnItemsFor(targetID)
@@ -301,14 +304,14 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 						}
 						if len(items) > 0 || len(st.EarlierSteps[targetID]) > 0 {
 							ui.Column().Key("nitems-"+key).
-								Style(style.Width(style.Fill), style.Gap(4)).
+								Style(style.Width(style.Fill), style.Gap(nestedStepGap)).
 								Children(func() {
 									theme.Label(theme.SmallStrong, "Tool activity", style.Color{})
 									for _, gap := range st.EarlierSteps[targetID] {
-										chat.EarlierItemsButton(st, targetID, gap.FirstID, theme.RowHeight, nil)
+										steps.sign(gap.FirstID)
 									}
 									for _, it := range items {
-										ui.Row().Key("nit-"+key+"-"+it.ID).
+										steps.calls[it.ID] = ui.Row().Key("nit-"+key+"-"+it.ID).
 											Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
 											Children(func() {
 												theme.Icon("bolt", theme.IconControl, style.Palette.TextMuted)

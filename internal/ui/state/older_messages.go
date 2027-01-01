@@ -103,9 +103,42 @@ func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) p
 	return p
 }
 
-// LoadEarlierItems prepends the preceding steps of just this run. Neither
-// the message cursor nor the queue is part of the reply.
-func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCursor, done func(bool)) {
+// stepLoad is a read of earlier steps: under way, or why it failed.
+type stepLoad struct {
+	busy   bool
+	failed string
+	stream uint64 // ThreadStreamSeq as it failed: after a break it may work
+}
+
+// EarlierItemsLoad says whether the steps before the gap that starts with
+// firstID are on their way, or why the last read of them failed. It goes with
+// DomainMessages and DomainConnection.
+func (s *AppState) EarlierItemsLoad(threadID, firstID string) (busy bool, failed string) {
+	l := s.stepLoads[[2]string{threadID, firstID}]
+	if l.failed != "" && l.stream != s.ThreadStreamSeq(threadID) {
+		l.failed = ""
+	}
+	return l.busy, l.failed
+}
+
+// CanLoadEarlierItems reports whether there is a hub to ask for them.
+func (s *AppState) CanLoadEarlierItems() bool { return s.Backend != nil && !s.hubAway() }
+
+// LoadEarlierItems prepends the preceding steps of just this run: those before
+// the gap that starts with firstID. Neither the message cursor nor the queue is
+// part of the reply. added runs as they are here, before they show.
+func (s *AppState) LoadEarlierItems(threadID, firstID string, added func()) {
+	key := [2]string{threadID, firstID}
+	at := slices.IndexFunc(s.EarlierSteps[threadID], func(g protocol.EarlierItems) bool { return g.FirstID == firstID })
+	if at < 0 || s.stepLoads[key].busy || !s.CanLoadEarlierItems() {
+		return
+	}
+	if s.stepLoads == nil {
+		s.stepLoads = map[[2]string]stepLoad{}
+	}
+	s.stepLoads[key] = stepLoad{busy: true}
+	s.Touch(DomainMessages)
+	epoch, cursor := s.HubEpoch(), s.EarlierSteps[threadID][at].TurnItemCursor
 	hub, read := s.PinHub(), s.StartMessageRead(threadID)
 	p := s.stepWindow(threadID, cursor)
 	p.BeforeItems, p.CacheOnly = &cursor, s.ThreadSandboxStatus(threadID).DeferReads
@@ -115,22 +148,27 @@ func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCur
 		page, err = hub.ListMessages(ctx, p)
 		return err
 	}, func(err error) {
+		if s.HubEpoch() != epoch {
+			return // Its loads are forgotten.
+		}
+		delete(s.stepLoads, key)
+		s.Touch(DomainMessages)
 		gaps := s.EarlierSteps[threadID]
 		i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
 		if i < 0 || read.Age(page) != PageCurrent {
-			done(false)
 			return
 		}
 		if err == nil && !gaps[i].AdvancedBy(page) {
 			err = errors.New("Reload the chat to try again.")
 		}
 		if err != nil {
-			s.PushToast(ToastError, "Earlier steps couldn't be loaded", err.Error())
-			done(false)
+			s.stepLoads[key] = stepLoad{failed: err.Error(), stream: s.ThreadStreamSeq(threadID)}
 			return
 		}
 		s.mergeOlderSteps(threadID, page)
-		done(true)
+		if added != nil {
+			added()
+		}
 	})
 }
 

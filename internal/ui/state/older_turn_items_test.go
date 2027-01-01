@@ -254,3 +254,38 @@ func TestTurnItemVersionsUseDaemonClock(t *testing.T) {
 		}
 	}
 }
+
+// Steps that have loaded stay through refreshes. A failed load is told until it
+// is tried again, or the hub is back after a break.
+func TestLoadEarlierItems(t *testing.T) {
+	hub := &changingRun{}
+	st := NewAppState(hub)
+	item := func(id string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, RunID: "r", ThreadID: "t", MessageID: "m", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone}
+	}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a", BeforeItemID: "c"}, MessageID: "m", Rows: 2, Calls: 2}
+	newest := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", RunID: "r", ThreadID: "t", Role: protocol.RoleAssistant}}, Earlier: []protocol.EarlierItems{gap}, TurnItems: []protocol.TurnItem{item("c")}}
+	st.ApplyMessageList("t", newest)
+	added := 0
+	load := func() { st.LoadEarlierItems("t", "a", func() { added++ }) }
+
+	hub.page = protocol.MessageListResult{} // as of a hub that can't do it
+	load()
+	if busy, failed := st.EarlierItemsLoad("t", "a"); busy || failed == "" || added != 0 || len(st.EarlierSteps["t"]) != 1 || len(st.Toasts) != 0 {
+		t.Fatalf("after a bad answer: busy %v, failed %q, gaps %+v, toasts %+v", busy, failed, st.EarlierSteps["t"], st.Toasts)
+	}
+	st.NoteEventStreamStarted()
+	if _, failed := st.EarlierItemsLoad("t", "a"); failed != "" {
+		t.Fatalf("still failed after a break: %q", failed)
+	}
+
+	hub.page = protocol.MessageListResult{TurnItems: []protocol.TurnItem{item("a"), item("b")}}
+	load()
+	if busy, failed := st.EarlierItemsLoad("t", "a"); busy || failed != "" || added != 1 || len(st.EarlierSteps["t"]) != 0 || len(st.TurnItemsFor("t")) != 3 {
+		t.Fatalf("after loading: busy %v, failed %q, %d steps", busy, failed, len(st.TurnItemsFor("t")))
+	}
+	st.ApplyMessageList("t", newest)
+	if len(st.EarlierSteps["t"]) != 0 || len(st.TurnItemsFor("t")) != 3 {
+		t.Fatalf("a refresh lost steps: %+v, gaps %+v", st.TurnItemsFor("t"), st.EarlierSteps["t"])
+	}
+}
