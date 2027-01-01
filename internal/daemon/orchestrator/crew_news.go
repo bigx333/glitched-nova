@@ -200,31 +200,29 @@ func (e *Engine) endTurn(threadID string) func() {
 func (e *Engine) showNewsLocked(ctx context.Context, target protocol.Thread, rows []store.CrewReport) error {
 	var cards []AgentNotificationParams
 	var runs []CrewCompletionSummary
-	var ids []string
+	var runIDs []string
 	for _, r := range rows {
 		var p CrewReportPayload
 		if json.Unmarshal(r.Payload, &p) != nil || p.Shown {
 			continue
 		}
-		ids = append(ids, r.ID)
 		if p.Run != nil {
 			p.Run.CrewThreadID = r.ThreadID
-			runs = append(runs, *p.Run)
+			runs, runIDs = append(runs, *p.Run), append(runIDs, r.ID)
 		} else if p.Message != nil {
-			cards = append(cards, messageParams(target.ID, r.ThreadID, p))
+			card := messageParams(target.ID, r.ThreadID, p)
+			card.newsIDs = []string{r.ID}
+			cards = append(cards, card)
 		}
 	}
 	if len(runs) > 0 {
-		cards = slices.Insert(cards, 0, buildCrewBatchNotificationParams(target, hearsOfCrew(target), runs))
+		card := buildCrewBatchNotificationParams(target, hearsOfCrew(target), runs)
+		card.newsIDs = runIDs
+		cards = slices.Insert(cards, 0, card)
 	}
 	for _, card := range cards {
 		card.SkipWake = true
 		if _, err := e.deliverAgentNotificationLocked(ctx, target.ID, "queue", card); err != nil {
-			return err
-		}
-	}
-	for _, id := range ids {
-		if err := e.store.MarkCrewReportShown(ctx, id); err != nil {
 			return err
 		}
 	}

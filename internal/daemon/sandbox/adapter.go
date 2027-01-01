@@ -191,6 +191,11 @@ type APIError struct {
 	Window string
 	// RetryAt is when the provider takes the same request again, if it says so.
 	RetryAt time.Time
+	// For a size that the plan doesn't include: the one asked for, or that the sandbox has
+	// if Exists, and the price of the plan that has it. Each may be missing.
+	Size        string
+	Exists      bool
+	PlanDollars int
 }
 
 func (e *APIError) Error() string {
@@ -207,6 +212,9 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Unwrap() error {
+	if e.needsBiggerPlan() {
+		return nil // The login is fine.
+	}
 	switch e.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return ErrUnauthorized
@@ -300,12 +308,14 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 		StatusCode: status,
 	}
 	var envelope struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Window  string `json:"window"` // Boat
-		Error   any    `json:"error"`
+		Code    string  `json:"code"`
+		Message string  `json:"message"`
+		Window  string  `json:"window"` // Boat
+		Error   any     `json:"error"`
+		Plan    float64 `json:"requiredPlanDollars"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err == nil {
+		apiErr.PlanDollars = int(envelope.Plan)
 		apiErr.Code = strings.TrimSpace(envelope.Code)
 		apiErr.Message = strings.TrimSpace(envelope.Message)
 		apiErr.Window = strings.TrimSpace(envelope.Window)
@@ -347,6 +357,34 @@ const (
 	tooManyStarts = "rate_limited"
 	trialIsUsedUp = "trial_compute_limit_reached" // That doesn't pass.
 )
+
+const diskIsGone = "snapshot_data_expired" // Boat's 409 when it has deleted a stopped sandbox's disk
+
+func (e *APIError) needsBiggerPlan() bool {
+	return e.Code == "machine_class_plan_required" || e.Code == "trial_machine_class_not_allowed"
+}
+
+// IsFinal reports whether Explain has all there is to say of a refusal that no wait solves.
+func (e *APIError) IsFinal() bool { return e.Code == diskIsGone || e.needsBiggerPlan() }
+
+func (e *APIError) explainPlan(name string) string {
+	size := ""
+	if e.Size != "" {
+		size = fmt.Sprintf(" %q", e.Size)
+	}
+	plan := "a bigger plan"
+	if e.PlanDollars > 0 {
+		plan = fmt.Sprintf("the $%d plan or a bigger one", e.PlanDollars)
+	}
+	if !e.Exists {
+		return fmt.Sprintf("Your %s plan doesn't include the sandbox size%s. Choose a smaller size, or move to %s.", name, size, plan)
+	}
+	// It can also hold more than fits its own size.
+	if size != "" {
+		size = " It has the size" + size + "."
+	}
+	return fmt.Sprintf("Your %s plan doesn't include the size that this sandbox needs.%s Move to %s, then try again. Its files are kept.", name, size, plan)
+}
 
 // maxRetryAfter is the longest wait in seconds that a provider can ask for.
 const maxRetryAfter = 31 * 24 * 60 * 60
@@ -496,12 +534,16 @@ func (e *APIError) Explain() (text string, retry bool) {
 	name := protocol.SandboxProviderShortName(e.Provider)
 	code := strings.ToLower(e.Code)
 	switch {
+	case code == diskIsGone:
+		return fmt.Sprintf("%s has deleted the saved disk of this sandbox, so it can't start again. The chats that the hub knows are kept. Start a new sandbox to go on.", name), false
+	case e.needsBiggerPlan():
+		return e.explainPlan(name), false
 	case e.StatusCode == http.StatusPaymentRequired:
 		return fmt.Sprintf("%s refused because of billing or credit: %s", name, why), false
 	case code == tooManyStarts && !e.RetryAt.IsZero():
 		return fmt.Sprintf("%s allows no more starts until %s.", name, protocol.UTCMinute(e.RetryAt)), true
 	case code == "machine_cooldown" && !e.RetryAt.IsZero(): // InstaBox, after the longest run
-		return fmt.Sprintf("%s lets this machine rest until %s.", name, protocol.UTCMinute(e.RetryAt)), true
+		return fmt.Sprintf("%s lets this machine rest until %s: %s.", name, protocol.UTCMinute(e.RetryAt), strings.TrimSuffix(why, ".")), true
 	case strings.Contains(code, "limit") || strings.Contains(code, "quota") || e.StatusCode == http.StatusTooManyRequests:
 		return fmt.Sprintf("%s refused because a limit is reached: %s", name, why), e.StatusCode == http.StatusTooManyRequests && code != trialIsUsedUp
 	case e.StatusCode >= 500:

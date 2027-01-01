@@ -97,8 +97,11 @@ func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
 		}
 	}
 	_ = json.Unmarshal(raw, &body)
-	if !body.Error.RetryAt.IsZero() { // More exact than the Retry-After header, which ends at an hour.
-		e.RetryAt = body.Error.RetryAt
+	if at := body.Error.RetryAt; !at.IsZero() { // More exact than the Retry-After header, which ends at an hour.
+		e.RetryAt = at
+		if soon := time.Now().Add(5 * time.Second); at.Before(soon) { // The hub's clock may be ahead.
+			e.RetryAt = soon
+		}
 	}
 	e.Body = ""
 	clean := func(text string) string {
