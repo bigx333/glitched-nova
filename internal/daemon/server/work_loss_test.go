@@ -10,6 +10,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -234,6 +235,67 @@ func TestWorktreeDeletePreview(t *testing.T) {
 	}
 	if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
 		t.Fatal("it is still there")
+	}
+}
+
+// Each turn makes the folder for a thread's screenshots. Only what is in it is work.
+func TestDeletingAThreadAsksOnlyForScreenshotsThatExist(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t)
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "p", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sub protocol.Thread
+	eventually(t, 8*time.Second, func() bool {
+		sub, _ = srv.Store().GetThread(ctx, started.Thread.ID)
+		return sub.Subagent != nil && sub.Subagent.Status == protocol.SubagentStatusDone
+	}, "the subagent did not settle")
+	shots, err := store.OpenWorkspaceArtifacts(sub.WorktreePath, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shots.Close()
+	losses := func() []protocol.WorkLoss {
+		t.Helper()
+		var res protocol.ThreadDeletePreviewResult
+		if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.Losses
+	}
+
+	if err := shots.WriteFile("shot.png", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := losses(); len(got) != 1 || got[0].IgnoredCount != 1 {
+		t.Errorf("with a screenshot the preview has %+v", got)
+	}
+	if _, err := user.ThreadDelete(ctx, parent.ID); len(protocol.WorkLossesToConfirm(err)) != 1 {
+		t.Errorf("a screenshot went unasked: %v", err)
+	}
+	if err := shots.Remove("shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	if got := losses(); len(got) != 0 {
+		t.Errorf("without screenshots the preview has %+v", got)
+	}
+	if _, err := user.ThreadDelete(ctx, parent.ID); err != nil {
+		t.Errorf("without screenshots: %v", err)
 	}
 }
 
