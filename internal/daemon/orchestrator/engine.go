@@ -235,6 +235,7 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
+	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion.
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
