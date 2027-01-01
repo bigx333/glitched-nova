@@ -34,6 +34,13 @@ type EarlierItems struct {
 	Ms        int64  `json:"ms,omitempty"`
 	LastTodo  bool   `json:"lastTodo,omitempty"`
 
+	// Span is how many steps the page has of the run from FirstID up to
+	// BeforeItemID, those sent among them, and At how many the run has before
+	// BeforeItemID on all pages. So the app can tell whether it has them all.
+	// They are 0 if the hub doesn't know.
+	Span int `json:"span,omitempty"`
+	At   int `json:"at,omitempty"`
+
 	// Only on a reply extending an unopened run. The figures above are
 	// for the older messages alone until the reader joins the two windows.
 	NewerMessages int    `json:"newerMessages,omitempty"`
@@ -133,6 +140,12 @@ func (g *EarlierItems) joinPrefix(current *EarlierItems, messages int) {
 		g.BeforeItemID = current.BeforeItemID
 		g.Mixed = true
 		g.Rows += current.Rows
+		if g.Span > 0 && current.Span > 0 {
+			g.Span += current.Span
+		} else {
+			g.Span = 0
+		}
+		g.At = current.At
 		g.Calls += current.Calls
 		g.Failed += current.Failed
 		g.Denied += current.Denied
@@ -148,9 +161,10 @@ func (g *EarlierItems) joinPrefix(current *EarlierItems, messages int) {
 func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierItems) {
 	rows := make([]TurnItem, 0, len(saved)+len(page.TurnItems))
 	byID := make(map[string]int, cap(rows))
-	for _, group := range [][]TurnItem{saved, page.TurnItems} {
+	for n, group := range [][]TurnItem{saved, page.TurnItems} {
 		for _, it := range group {
 			if i, ok := byID[it.ID]; ok && it.ID != "" {
+				sent := it
 				if CompareStepVersions(it, rows[i]) >= 0 {
 					rows[i], it = it, rows[i]
 				}
@@ -164,6 +178,12 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 					row.CreatedAt, row.Ordinal = it.CreatedAt, it.Ordinal
 					row.borrowedCreatedAt = true
 				}
+				// The hub knows the place of a step. A live update has only the
+				// time it was sent.
+				if n == 1 && !sent.CreatedAt.IsZero() && CompareTurnItems(*row, sent) != 0 {
+					row.borrowedCreatedAt = row.borrowedCreatedAt || row.UpdatedAt.IsZero()
+					row.CreatedAt, row.Ordinal = sent.CreatedAt, sent.Ordinal
+				}
 				continue
 			}
 			byID[it.ID] = len(rows)
@@ -171,50 +191,189 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 		}
 	}
 
-	// The furthest cursor is the one before the oldest loaded ordinary
-	// step, regardless of the order the message pages arrived in. Pinned
-	// calls can be even older and do not advance the cursor.
-	boundary := func(g EarlierItems) int {
-		if i, ok := byID[g.BeforeItemID]; ok && g.BeforeItemID != "" {
-			return i
-		}
-		return -1
+	slices.SortFunc(rows, CompareTurnItems)
+	m := gapMerge{rows: rows, at: make(map[string]int, len(rows)), onPage: map[string]bool{"": true}}
+	for i, it := range rows {
+		m.at[it.ID] = i
 	}
-	var gaps []EarlierItems
-	byRun := make(map[string]int)
+	for _, msg := range page.Messages {
+		m.onPage[msg.ID] = true
+	}
 	for _, group := range [][]EarlierItems{earlier, page.Earlier} {
 		for _, g := range group {
-			if _, loaded := byID[g.FirstID]; loaded {
-				continue
-			}
-			i, ok := byRun[g.RunID]
 			if g.NewerMessages > 0 {
-				if ok {
-					g.joinPrefix(&gaps[i], len(page.Messages))
-					gaps[i] = g
-					continue
+				i := m.prefix(g.RunID)
+				if i >= 0 {
+					g.joinPrefix(&m.gaps[i], len(page.Messages))
+					m.gaps = slices.Delete(m.gaps, i, i+1)
+				} else {
+					g.joinPrefix(nil, len(page.Messages))
 				}
-				g.joinPrefix(nil, len(page.Messages))
 			}
-			if ok {
-				old, next := boundary(gaps[i]), boundary(g)
-				// A narrower refresh may end at the same step but exclude
-				// messages we already paged into this run.
-				if old == next && gaps[i].Limit > g.Limit {
-					continue
-				}
-				if old >= 0 && (next < 0 || CompareTurnItems(rows[old], rows[next]) < 0) {
-					continue
-				}
-				gaps[i] = g
-			} else {
-				byRun[g.RunID] = len(gaps)
-				gaps = append(gaps, g)
-			}
+			m.add(g)
 		}
 	}
-	slices.SortFunc(rows, CompareTurnItems)
-	page.TurnItems, page.Earlier = rows, gaps
+	slices.SortStableFunc(m.gaps, func(a, b EarlierItems) int { return cmp.Compare(m.end(a), m.end(b)) })
+	page.TurnItems, page.Earlier = rows, m.gaps
+}
+
+// LacksUncounted reports whether saved has the first step of a gap of page that an
+// older hub didn't count, but too few of the others.
+func (page MessageListResult) LacksUncounted(saved []TurnItem) bool {
+	sent := make(map[string]TurnItem, len(page.TurnItems))
+	for _, it := range page.TurnItems {
+		sent[it.ID] = it
+	}
+	return slices.ContainsFunc(page.Earlier, func(g EarlierItems) bool {
+		i := slices.IndexFunc(saved, func(it TurnItem) bool { return it.ID == g.FirstID })
+		end, ok := sent[g.BeforeItemID]
+		if g.Span > 0 || i < 0 || !ok {
+			return false
+		}
+		n := 0
+		for _, it := range saved {
+			if _, apart := sent[it.ID]; !apart && it.RunID == g.RunID && CompareTurnItems(it, saved[i]) >= 0 && CompareTurnItems(it, end) < 0 {
+				n++
+			}
+		}
+		return n < g.Rows
+	})
+}
+
+// gapMerge finds out which steps are missing in rows. A run can lack some in
+// several places: those before what was loaded first, and any that came while
+// the app wasn't told of them.
+type gapMerge struct {
+	rows   []TurnItem
+	at     map[string]int // the place of each row
+	onPage map[string]bool
+	gaps   []EarlierItems // no two of a run start at the same step
+}
+
+// end is the place of the first row after the gap, or -1 without one.
+func (m *gapMerge) end(g EarlierItems) int {
+	if i, ok := m.at[g.BeforeItemID]; ok && g.BeforeItemID != "" {
+		return i
+	}
+	return -1
+}
+
+func (m *gapMerge) loaded(run string, from, to int) (n int) {
+	for i := from; i < to; i++ {
+		if m.rows[i].RunID == run {
+			n++
+		}
+	}
+	return n
+}
+
+// prefix returns the gap with the first steps of a run, or -1.
+func (m *gapMerge) prefix(run string) int {
+	return slices.IndexFunc(m.gaps, func(g EarlierItems) bool {
+		_, loaded := m.at[g.FirstID]
+		return g.RunID == run && !loaded
+	})
+}
+
+// missing returns how many steps of a gap aren't here. It is -1 if that isn't
+// known but the first isn't here, and 0 if it is: an older hub gives no counts.
+func (m *gapMerge) missing(g EarlierItems) int {
+	first, ok := m.at[g.FirstID]
+	end := m.end(g)
+	switch {
+	case !ok:
+		return -1
+	case g.Span == 0 || end < 0:
+		return 0
+	}
+	return max(g.Span-m.loaded(g.RunID, first, end), 0)
+}
+
+// between returns how many steps the run has from the end of a to that of b,
+// which is newer, or -1 if that isn't known.
+func between(a, b EarlierItems) int {
+	switch {
+	case a.At > 0 && b.At > 0:
+		return b.At - a.At
+	case a.Span > 0 && b.Span > 0 && a.FirstID == b.FirstID:
+		return b.Span - a.Span
+	}
+	return -1
+}
+
+// joined reports whether all steps between the ends of two gaps are here.
+func (m *gapMerge) joined(a, b EarlierItems) bool {
+	n := between(a, b)
+	return n >= 0 && m.loaded(a.RunID, m.end(a), m.end(b)) >= n
+}
+
+func (m *gapMerge) add(g EarlierItems) {
+	if m.missing(g) == 0 {
+		return
+	}
+	end := m.end(g)
+	if g.Span == 0 || end < 0 {
+		m.addUncounted(g)
+		return
+	}
+	// The steps from the end of an older gap on were loaded once. If some are
+	// missing now, they are a gap of their own, which starts there.
+	for from := -1; ; {
+		next := -1
+		for i, old := range m.gaps {
+			if e := m.end(old); old.RunID == g.RunID && e > from && e < end && between(old, g) >= 0 {
+				next, from = i, e
+			}
+		}
+		if next < 0 {
+			break
+		}
+		old := m.gaps[next]
+		if m.joined(old, g) {
+			return
+		}
+		if start := m.rows[from]; g.FirstID == old.FirstID || m.onPage[start.MessageID] {
+			g.Span, g.FirstID = between(old, g), start.ID
+		}
+	}
+	for i := 0; i < len(m.gaps); i++ {
+		old := m.gaps[i]
+		e := m.end(old)
+		switch {
+		case old.RunID != g.RunID:
+			continue
+		case e == end && old.Span > 0 && old.Limit > g.Limit:
+			return // A narrower refresh excludes messages that are in this gap.
+		case e == end, old.Span == 0 && old.FirstID == g.FirstID, old.Span > 0 && e > end && m.joined(g, old):
+			m.gaps = slices.Delete(m.gaps, i, i+1)
+			i--
+		case old.FirstID == g.FirstID:
+			return // It is a part of that one.
+		}
+	}
+	if n := m.missing(g); n > 0 && n < g.Rows {
+		// The sums are of more steps than those.
+		g.Rows, g.Calls = n, min(g.Calls, n)
+		g.Failed, g.Denied, g.Stopped, g.Ms = 0, 0, 0, 0
+	}
+	m.gaps = append(m.gaps, g)
+}
+
+// addUncounted keeps one gap by run, as an older hub doesn't say how many steps
+// there are: the one before the oldest loaded ordinary step, regardless of the
+// order the message pages arrived in. Pinned calls can be even older and do
+// not advance the cursor.
+func (m *gapMerge) addUncounted(g EarlierItems) {
+	i := slices.IndexFunc(m.gaps, func(old EarlierItems) bool { return old.RunID == g.RunID })
+	if i < 0 {
+		m.gaps = append(m.gaps, g)
+		return
+	}
+	old, next := m.end(m.gaps[i]), m.end(g)
+	if old == next && m.gaps[i].Limit > g.Limit || old >= 0 && (next < 0 || old < next) {
+		return
+	}
+	m.gaps[i] = g
 }
 
 // AdvancedBy rejects replies for a different page or from a hub that only

@@ -516,7 +516,10 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 // were at that place. Otherwise give the run a separate disclosure, leaving
 // the visible clusters, plans and child transcripts at their actual places.
 func placeEarlier(entries []Entry, msgs []protocol.Message, gap protocol.EarlierItems) []Entry {
-	at := len(entries)
+	at, lastAt := len(entries), -1
+	has := func(e Entry, id string) bool {
+		return slices.ContainsFunc(e.Items, func(it protocol.TurnItem) bool { return it.ID == id })
+	}
 	for i, e := range entries {
 		if e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == gap.MessageID {
 			at = min(at, i)
@@ -531,10 +534,21 @@ func placeEarlier(entries []Entry, msgs []protocol.Message, gap protocol.Earlier
 			if it.MessageID == gap.MessageID {
 				at = min(at, i)
 			}
-			if !gap.Mixed && it.ID == gap.BeforeItemID && gap.SamePlace(it) {
+			if it.ID == gap.FirstID { // Only later ones are missing.
+				lastAt = i
+			}
+			if it.ID != gap.BeforeItemID {
+				continue
+			}
+			if inside := has(e, gap.FirstID); inside || !gap.Mixed && gap.SamePlace(it) {
 				entries[i].Earlier = append(e.Earlier, gap)
-				entries[i].Key = "cluster-" + gap.FirstID
+				if !inside && len(e.Earlier) == 0 {
+					entries[i].Key = "cluster-" + gap.FirstID
+				}
 				return entries
+			}
+			if lastAt >= 0 {
+				at = i
 			}
 		}
 	}

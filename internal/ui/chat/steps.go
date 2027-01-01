@@ -87,6 +87,23 @@ func StepGaps(keys []string, entry func(key string) timeline.Entry, messages []p
 	return gaps
 }
 
+// StepsBefore returns the gaps of an open row by the call that each comes before.
+// That is the first one if the next step isn't a row of its own.
+func StepsBefore(items []protocol.TurnItem, gaps []protocol.EarlierItems) map[string][]protocol.EarlierItems {
+	if len(items) == 0 || len(gaps) == 0 {
+		return nil
+	}
+	before := map[string][]protocol.EarlierItems{}
+	for _, g := range gaps {
+		id := items[0].ID
+		if slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return it.ID == g.BeforeItemID }) {
+			id = g.BeforeItemID
+		}
+		before[id] = append(before[id], g)
+	}
+	return before
+}
+
 // StepLoader loads the steps that a chat lacks as the reader comes near them, one
 // page at a time.
 type StepLoader struct {

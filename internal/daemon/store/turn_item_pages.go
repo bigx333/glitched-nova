@@ -110,8 +110,9 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		}
 		items = items[start:]
 	}
-	var ordinary, required []int
+	var ordinary, required, scope []int // scope has both
 	var prefix protocol.EarlierItems
+	prefixFrom := -1
 	for i, it := range items {
 		if p.BeforeItems != nil && it.RunID != p.BeforeItems.RunID {
 			continue
@@ -121,7 +122,7 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 			// Unlinked calls belong to the newer page and are already
 			// counted. One may precede even the older linked calls.
 			if it.ID == p.ExtendSteps.FirstID && prefix.Rows == 0 {
-				prefix.UnlinkedFirst = it.ID
+				prefix.UnlinkedFirst, prefixFrom = it.ID, i
 			}
 			continue
 		}
@@ -129,13 +130,16 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		if !live && it.MessageID != "" && len(onPage) > 0 && !onPage[it.MessageID] {
 			continue
 		}
+		scope = append(scope, i)
 		_, asked := it.AskedCall()
 		if live || asked || it.Kind == protocol.TurnItemKindNotification || strings.EqualFold(it.ToolName, protocol.ToolExitPlan) {
 			if p.BeforeItems == nil {
 				required = append(required, i)
 			}
 		} else if extending {
-			prefix.Add(it)
+			if prefix.Add(it); prefixFrom < 0 {
+				prefixFrom = i
+			}
 		} else {
 			ordinary = append(ordinary, i)
 		}
@@ -188,6 +192,11 @@ fill:
 		// extension separate until the reader knows its current cursor.
 		prefix.BeforeID, prefix.Limit = window.BeforeID, window.Limit
 		prefix.NewerMessages = p.ExtendSteps.Limit
+		for _, i := range scope {
+			if i >= prefixFrom && items[i].RunID == prefix.RunID {
+				prefix.Span++
+			}
+		}
 		page.Earlier = append(page.Earlier, prefix)
 	}
 	add := func(i int) {
@@ -213,7 +222,8 @@ fill:
 			}
 		}
 		b, _ := json.Marshal(page.Earlier)
-		if used+len(b)+32 <= turnItemPageBytes || len(ordinary) == 0 || p.BeforeItems != nil && len(ordinary) == 1 {
+		counts := len(page.Earlier) * len(`,"span":1000000,"at":1000000`) // which countGap adds
+		if used+len(b)+counts+32 <= turnItemPageBytes || len(ordinary) == 0 || p.BeforeItems != nil && len(ordinary) == 1 {
 			break
 		}
 		// The oldest step of any run is the next one of its prefix.
@@ -222,12 +232,49 @@ fill:
 		add(i)
 		ordinary = ordinary[1:]
 	}
+	for _, j := range gaps {
+		if err := countGap(ctx, db, p.ThreadID, &page.Earlier[j], items, scope); err != nil {
+			return err
+		}
+	}
 	shown := slices.Concat(required, ordinary)
 	slices.Sort(shown)
 	page.TurnItems = make([]protocol.TurnItem, 0, len(shown))
 	for _, i := range shown {
 		page.TurnItems = append(page.TurnItems, items[i])
 	}
+	return nil
+}
+
+// countGap tells how many steps there are in g and before its end. scope has the
+// indexes of the steps on the page.
+func countGap(ctx context.Context, db *sqlite.DB, threadID string, g *protocol.EarlierItems, items []protocol.TurnItem, scope []int) error {
+	if g.BeforeItemID == "" {
+		return nil
+	}
+	within := false
+	var end protocol.TurnItem
+	for _, i := range scope {
+		if items[i].ID == g.BeforeItemID {
+			end = items[i]
+			break
+		}
+		within = within || items[i].ID == g.FirstID
+		if within && items[i].RunID == g.RunID {
+			g.Span++
+		}
+	}
+	if db == nil {
+		return nil // A copy may lack steps of other pages.
+	}
+	rows, err := db.Query(ctx, `SELECT COUNT(*) FROM turn_items t
+		WHERE thread_id = ? AND run_id = ? AND (created_at, ordinal, id) < (?, ?, ?)
+		AND (message_id = '' OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = t.message_id AND m.is_active = 0))`,
+		threadID, g.RunID, timeToInt64(end.CreatedAt), end.Ordinal, end.ID)
+	if err != nil {
+		return err
+	}
+	g.At = asInt(rows.Values[0][0])
 	return nil
 }
 

@@ -2353,10 +2353,11 @@ func renderActivityCluster(
 							}
 							return titles.String()
 						}, func(string) {
-							for _, gap := range earlier {
-								ts.Find.Place.EarlierSteps(st, gap.FirstID, clusterKey, true, theme.SizeDefault.Height())
-							}
+							before := chat.StepsBefore(items, earlier)
 							for i, item := range items {
+								for _, gap := range before[item.ID] {
+									ts.Find.Place.EarlierSteps(st, gap.FirstID, clusterKey, true, theme.SizeDefault.Height())
+								}
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)
 							}
 						})

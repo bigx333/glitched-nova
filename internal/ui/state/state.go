@@ -4194,9 +4194,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else {
 			// The delta has no creation position. An unseen ID in a partial
 			// run may already be counted, even if its phase just changed.
-			for _, gap := range s.EarlierSteps[tid] {
+			for _, gap := range slices.Backward(s.EarlierSteps[tid]) {
 				if gap.RunID == d.RunID && (gap.Mixed || gap.MessageID == "" || ta.MessageID == "" || gap.MessageID == ta.MessageID) {
-					s.refreshSteps(tid, gap.TurnItemCursor)
+					s.refreshSteps(tid, s.pageOfStep(tid, gap, ta.MessageID))
 					return
 				}
 			}

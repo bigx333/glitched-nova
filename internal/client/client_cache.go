@@ -164,6 +164,16 @@ func OpenClientCache(ctx context.Context, path string) (*ClientCache, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("client: migrate sqlite cache schema: %w", err)
 	}
+	// Copies from before the hub counted the steps can lack some without a sign of
+	// it. Without a sequence, each is read again as its chat is opened.
+	if rows, err := db.Query(ctx, `PRAGMA user_version`); err == nil && len(rows.Values) > 0 && clientCacheInt64(rows.Values[0][0]) < 1 {
+		for _, stmt := range []string{`UPDATE client_thread_meta SET high_seq = 0`, `PRAGMA user_version = 1`} {
+			if _, err := db.Execute(ctx, stmt); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("client: migrate sqlite cache: %w", err)
+			}
+		}
+	}
 	_ = os.Chmod(path, 0o600)
 	return &ClientCache{path: path, db: db}, nil
 }
@@ -546,6 +556,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	}
 
 	partial := len(res.Earlier) != 0
+	unsure := false
 	if partial {
 		window := p
 		if p.ExtendSteps != nil {
@@ -562,11 +573,13 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 					return g.RunID != p.ExtendSteps.RunID
 				})
 			}
+			unsure = res.LacksUncounted(old.TurnItems)
 			page.MergeSteps(old.TurnItems, old.Earlier)
 			res.Earlier = page.Earlier
 		}
 		// Without a message to carry the cursor, ask for a fresh page next time.
-		if len(res.Messages) == 0 {
+		// Also if an older hub didn't count the steps and some seem to be missing.
+		if len(res.Messages) == 0 || unsure {
 			res.HighSeq = 0
 		}
 	}

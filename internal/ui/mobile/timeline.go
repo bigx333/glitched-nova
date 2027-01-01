@@ -140,11 +140,12 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 		if row.entry.Kind != timeline.KindActivityCluster || row.earlier != nil || !clusterOpen(opened, row.entry.Items) {
 			continue
 		}
-		for _, gap := range row.entry.Earlier {
-			out.add("load-"+gap.FirstID, chatRow{earlier: &gap})
-		}
 		items := toolview.MergeTodos(row.entry.Items)
+		before := chat.StepsBefore(items, row.entry.Earlier)
 		for i, it := range items {
+			for _, gap := range before[it.ID] {
+				out.add("load-"+gap.FirstID, chatRow{earlier: &gap})
+			}
 			call := newToolCall(it, names)
 			call.last = i == len(items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
