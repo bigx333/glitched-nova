@@ -44,6 +44,9 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		shows = now(state.DraftKey(hub, st.DraftChat(s.currentChatThreadID(st))))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
+	if !open || shows != from {
+		s.leaveLateSend(st)
+	}
 	if w := s.sendWaits[from]; w != nil && w.threadID == "" && (!open || shows != from) {
 		s.cancelSendWait(from) // It would take the user to its new chat.
 	}

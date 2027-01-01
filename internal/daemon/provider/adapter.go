@@ -81,6 +81,13 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// Copier is a session that may go on in a copy of its conversation, which has all that
+// was said but an ID of its own.
+type Copier interface {
+	// CopiedFrom is the conversation that it has copied, or "".
+	CopiedFrom() string
+}
+
 // PermissionLowerer is a session that can restrict the running turn. A nil
 // error means it recorded the confirmed mode in SessionRequest.Access.
 // Codex turn/settings/update can only change the reviewer.

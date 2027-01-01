@@ -57,6 +57,15 @@ func TestCutOffNotice(t *testing.T) {
 		t.Fatalf("it went on by itself: %+v", h.sent)
 	}
 
+	never := th
+	never.LastRunUnsent = true
+	show(never)
+	shows(false, "before the agent had it")
+	if !tt.HasText("The hub restarted before the agent could begin.") || !tt.HasText(Continue) {
+		t.Error("the notice doesn't say that the agent hadn't begun")
+	}
+	show(th)
+
 	for name, change := range map[string]func(*protocol.Thread){
 		"stopped by the user": func(th *protocol.Thread) { th.LastRunCutOff = "" },
 		"at work again":       func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" },

@@ -41,9 +41,14 @@ func CutOffNotice(st *state.AppState, threadID string, draw func(text string, bu
 		if !ok || !cutOff(*th) && !th.ContinuesSoon || th.Archived || !st.CanRetry(threadID) || st.PendingLaunch(threadID) != nil {
 			return notice{}
 		}
-		n := notice{text: "The hub restarted while the agent was working.", button: !th.ContinuesSoon}
+		n := notice{text: "The hub restarted", button: !th.ContinuesSoon}
 		if place := st.HostPlace(th.HostID); place.Elsewhere() {
-			n.text = "Nova restarted on " + place.NamedLabel() + " while the agent was working."
+			n.text = "Nova restarted on " + place.NamedLabel()
+		}
+		if th.LastRunUnsent {
+			n.text += " before the agent could begin."
+		} else {
+			n.text += " while the agent was working."
 		}
 		if th.ContinuesSoon {
 			n.text += ContinuesSoon

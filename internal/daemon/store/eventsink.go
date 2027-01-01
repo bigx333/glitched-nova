@@ -693,6 +693,45 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 	return OutboxStatus(asString(rows.Values[0][0])), nil
 }
 
+// unsent are the starts of a thread's runs whose agents haven't taken their turns, see
+// StartSent. Those from before that was noted are among them only if a restart ended
+// them before their turns began.
+const unsent = ` FROM effect_outbox WHERE thread_id = ?` + unsentStart
+
+const unsentStart = ` AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
+
+// UnsentStarts returns the starts of the thread's runs whose agents haven't taken their
+// turns, by run ID.
+func (s *Store) UnsentStarts(ctx context.Context, threadID string) (map[string]json.RawMessage, error) {
+	rows, err := s.readQuery(ctx, `SELECT json_extract(payload_json, '$.runId'), payload_json`+unsent, threadID)
+	if err != nil {
+		return nil, err
+	}
+	starts := make(map[string]json.RawMessage, len(rows.Values))
+	for _, r := range rows.Values {
+		starts[asString(r[0])] = json.RawMessage(asString(r[1]))
+	}
+	return starts, nil
+}
+
+// StartSent notes whether the agent has taken the turn of a start.
+func (s *Store) StartSent(ctx context.Context, startID int64, sent bool) error {
+	change := `json_set(payload_json, '$.unsent', json('true'))`
+	if sent {
+		change = `json_remove(payload_json, '$.unsent')`
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE effect_outbox SET payload_json = ` + change + ` WHERE id = ?`, Args: []any{startID}}})
+	return err
+}
+
+// StartTaken notes that the run by is to send what the run runID was to send.
+func StartTaken(threadID, runID, by string) sqlite.Statement {
+	return sqlite.Statement{
+		SQL:  `UPDATE effect_outbox SET payload_json = json_set(payload_json, '$.takenBy', ?) WHERE thread_id = ? AND kind = ? AND json_extract(payload_json, '$.runId') = ?`,
+		Args: []any{by, threadID, EffectTurnStart, runID},
+	}
+}
+
 // HasUnfinishedEffect checks both states in one read so a claim or a retry
 // can't move the effect out of sight between two queries.
 func (e *EventSink) HasUnfinishedEffect(ctx context.Context, threadID, kind string) (bool, error) {

@@ -639,10 +639,20 @@ func (e *Engine) startNotificationTurnLocked(
 	notification bool,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
-	return e.startNotificationTurnWithCwdLocked(ctx, thread, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, notification, "", projections...)
+	return e.startNotificationTurnAsLocked(ctx, thread, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, notification, notificationStart{}, projections...)
 }
 
-func (e *Engine) startNotificationTurnWithCwdLocked(
+// notificationStart is what few turns without a user message have.
+type notificationStart struct {
+	cwd       string // Instead of the thread's.
+	news      bool
+	inPlaceOf string // The run whose content it sends again.
+	// As with a message that has a run go on.
+	commandID, continues string
+	startedBy            protocol.RunStarter
+}
+
+func (e *Engine) startNotificationTurnAsLocked(
 	ctx context.Context,
 	thread protocol.Thread,
 	runID, wakePrompt string,
@@ -652,7 +662,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
 	notification bool,
-	cwdOverride string,
+	as notificationStart,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
 	if err := e.mayWork(thread.ID); err != nil {
@@ -670,9 +680,13 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		ModelID:    modelID,
 		Status:     protocol.RunStatusStarting,
 		StartedAt:  now,
-		StartedBy:  starterOf(ctx, notification),
+		StartedBy:  cmp.Or(as.startedBy, starterOf(ctx, notification)),
+		Continues:  as.continues,
 	}
 
+	if as.cwd == "" {
+		permMode = e.accessForUnsent(ctx, existingRuns, permMode, false, true)
+	}
 	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
@@ -684,9 +698,13 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		Effort:        string(effort),
 		Speed:         string(speed),
 		Permission:    string(permMode),
+		Limited:       permMode.AllowsLess(e.cappedAccess(ctx, thread.ID, "")),
 		RunOrdinal:    ordinal,
 		Notification:  notification,
-		CwdOverride:   cwdOverride,
+		CwdOverride:   as.cwd,
+		News:          as.news,
+		InPlaceOf:     as.inPlaceOf,
+		Unsent:        true,
 	})
 
 	threadHint := protocol.HintEvent{
@@ -713,18 +731,30 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 	threadHintRaw, _ := json.Marshal(threadHint)
 	runDeltaRaw, _ := json.Marshal(runDelta)
 
+	commandType := "notification.wake"
+	if as.commandID != "" {
+		commandType = "message.send"
+	}
+	var admit []sqlite.Statement
+	if run.Continues != "" {
+		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
+	if as.inPlaceOf != "" {
+		projections = append(projections, store.StartTaken(thread.ID, as.inPlaceOf, run.ID))
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
-		CommandType: "notification.wake",
+		CommandID:   as.commandID,
+		CommandType: commandType,
 		ThreadID:    thread.ID,
-		ProjectionStatements: append([]sqlite.Statement{
+		ProjectionStatements: slices.Concat(admit, []sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
-					status, error, usage_json, started_at, completed_at, started_by
-				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?)`,
+					status, error, usage_json, started_at, completed_at, started_by, continues
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL, ?, ?)`,
 				Args: []any{
 					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
-					string(run.Status), now.UnixNano(), string(run.StartedBy),
+					string(run.Status), now.UnixNano(), string(run.StartedBy), run.Continues,
 				},
 			},
 			{
@@ -738,7 +768,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		}, projections...),
+		}, projections),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeDelta), Payload: runDeltaRaw, OccurredAt: now},

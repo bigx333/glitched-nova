@@ -19,6 +19,7 @@ import (
 // record, gets there the same way. known is where the hub thinks that it is. The
 // caller has the user's full access.
 func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.CaptainPromoteThreadParams) (protocol.Thread, error) {
+	chosen := time.Now()
 	hostID := cmp.Or(p.HostID, known)
 	if hostID != known {
 		// Without a record of its own, the hub only has what machines claim, which
@@ -69,11 +70,17 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 		}
 	}
 	full := protocol.PermissionFullAccess
+	if err := s.store.BeginAccessChoice(ctx, p.ThreadID, chosen); err != nil {
+		return protocol.Thread{}, err
+	}
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, protocol.ThreadUpdateParams{ID: p.ThreadID, PermissionMode: &full}, &made); err != nil {
 		return protocol.Thread{}, err
 	}
 	made.ID, made.Kind, made.HostID, made.PermissionMode = p.ThreadID, protocol.ThreadKindCaptain, hostID, full
 	if err := s.store.SaveRemoteCaptain(context.WithoutCancel(ctx), store.RemoteCaptain{HostID: hostID, PermissionMode: full, CaptainCard: store.CaptainCard{Thread: made}}); err != nil {
+		return protocol.Thread{}, err
+	}
+	if err := s.store.FinishAccessChoice(context.WithoutCancel(ctx), p.ThreadID, chosen, full); err != nil {
 		return protocol.Thread{}, err
 	}
 	if known != hostID {

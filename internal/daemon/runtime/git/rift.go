@@ -252,14 +252,20 @@ func (m *WorktreeManager) deleteRiftWorkspace(ctx context.Context, repoPath, can
 	}
 	bin, ok := m.resolveRift()
 	if !ok {
-		if force {
-			if err := os.RemoveAll(canonWT); err != nil {
-				return err
-			}
-			_ = os.Remove(m.archiveMetadataPath(canonWT))
-			return nil
+		if !force {
+			return ErrRiftNotFound
 		}
-		return ErrRiftNotFound
+		// If this ends half way, the rest can still be told from anybody else's folder.
+		if err := m.noteDeletion(canonWT); err != nil {
+			return err
+		}
+		if err := endCheckout(canonWT); err != nil {
+			if wasMadeHere(canonWT) { // It can be deleted as before.
+				_ = os.Remove(m.deletionPath(canonWT))
+			}
+			return err
+		}
+		return os.RemoveAll(canonWT)
 	}
 	if _, _, err := runRift(ctx, bin, repoPath, "remove", canonWT); err != nil {
 		return err

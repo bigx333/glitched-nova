@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -477,8 +478,27 @@ func (m *WorktreeManager) noteDeletion(path string) error {
 // isHalfDeleted reports whether the folder at path is what was left of a worktree that
 // Nova was deleting. It is no checkout any more.
 func (m *WorktreeManager) isHalfDeleted(path string) bool {
+	return isThere(m.deletionPath(path)) && !isCheckout(path)
+}
+
+// isCheckout reports whether path has a repository of its own. Without the HEAD in
+// there, Git would look for one in the folders above.
+func isCheckout(path string) bool {
 	dir, ok := ownGitDir(path)
-	return isThere(m.deletionPath(path)) && !(ok && isThere(dir))
+	return ok && isThere(filepath.Join(dir, "HEAD"))
+}
+
+// endCheckout makes the copy at path no checkout any more, before the rest of it is
+// deleted. A .git that only names or links to another folder can be of another checkout.
+func endCheckout(path string) error {
+	at := filepath.Join(path, ".git")
+	if isFolder(at) && !isLink(at) {
+		at = filepath.Join(at, "HEAD")
+	}
+	if err := os.Remove(at); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // isGone reports whether neither the folder of a worktree is there, nor git knows

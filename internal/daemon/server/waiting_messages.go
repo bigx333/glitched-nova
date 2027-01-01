@@ -76,7 +76,7 @@ func (s *Server) inSendOrder(req protocol.Request, run func()) func() {
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
 // is a sandbox that sleeps or can't be reached. With an answer, that is sent
 // instead, and p only has the thread.
-func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams, answer *protocol.RequestResolveParams) (any, error) {
+func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams, answer *userAnswer) (any, error) {
 	p.CommandID = commandID
 	send := func(ctx context.Context) (any, error) { return s.sendToHost(ctx, hostID, p, nil) }
 	keep := func() (any, error) { return s.keepMessage(ctx, hostID, p) }

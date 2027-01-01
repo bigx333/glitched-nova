@@ -2794,6 +2794,9 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 			t.Errorf("%s without a clone got %q", reason, hint)
 		}
 	}
+	if hint := state.ErrorRecoveryHint("Nova couldn't save the start of this turn, so the agent didn't start on it: database or disk is full"); !containsSubstring(hint, "Free some space") {
+		t.Errorf("a full disk got %q", hint)
+	}
 	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {
 		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)
 	}
@@ -2865,4 +2868,26 @@ func TestCutOffReplyKeepsTheTextThatTheAppHas(t *testing.T) {
 			t.Errorf("%s: %q", status, got.Text)
 		}
 	}
+}
+
+// The hub opens an answered card again when its answer left the chat unsent.
+func TestAnAnsweredCardOpensAgain(t *testing.T) {
+	st := state.NewAppState(nil)
+	now := time.Now()
+	st.Threads = []protocol.Thread{{ID: "t", Status: protocol.ThreadStatusIdle}}
+	card := protocol.RuntimeRequest{ID: "r", ThreadID: "t", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusResolved, ResolvedAt: &now, Title: "Which index?"}
+	st.ActiveRequests["t"] = []protocol.RuntimeRequest{card}
+	card.Status, card.ResolvedAt = protocol.RequestStatusPending, nil
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaRuntimeRequest, ThreadID: "t", RuntimeRequest: &protocol.RuntimeRequestDelta{Request: card},
+	}})
+	check := func(when string) {
+		t.Helper()
+		if th, _ := st.FindThread("t"); len(st.PendingRequestsFor("t")) != 1 || !st.NeedsYou(*th) || st.PendingRequestTitle("t") != "Which index?" {
+			t.Errorf("%s: %+v, thread %+v", when, st.ActiveRequests["t"], th)
+		}
+	}
+	check("live")
+	st.ReconcileRuntimeRequests("t", []protocol.RuntimeRequest{card}, false)
+	check("read again")
 }
