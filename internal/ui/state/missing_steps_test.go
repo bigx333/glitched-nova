@@ -281,3 +281,94 @@ func TestStepsThatComeWhileEarlierOnesLoad(t *testing.T) {
 		t.Fatalf("%d of %d steps, lacks %v, gaps %+v", n, len(hub.all), hub.unmarked(st, hub.all), st.EarlierSteps[hub.thread])
 	}
 }
+
+// A turn goes on with the reader at its end or further up, and the app is told of every call.
+// Some are of messages that come after the page that the gap is of.
+func TestStepsOfLaterMessages(t *testing.T) {
+	for _, scrolled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scrolled up %v", scrolled), func(t *testing.T) { testStepsOfLaterMessages(t, scrolled) })
+	}
+}
+
+func testStepsOfLaterMessages(t *testing.T, scrolled bool) {
+	hub, st := newStoreHub(t)
+	var message string
+	for i := range 400 { // in two messages, so the gap isn't in one place
+		if i%200 == 0 {
+			message = hub.message(i / 200)
+		}
+		hub.step(message, protocol.TurnItemCommand, protocol.TurnPhaseDone)
+	}
+	newest := func() {
+		page, err := hub.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: hub.thread, PageTurnItems: true, Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.StartMessageRead(hub.thread).Apply(page)
+	}
+	newest()
+	if scrolled {
+		st.LoadEarlierItems(hub.thread, "s00000", nil)
+	}
+	for n := range 3 {
+		message = hub.message(n + 2)
+		newest()
+		for range 160 {
+			d := hub.step(message, protocol.TurnItemCommand, protocol.TurnPhaseDone)
+			st.applyDelta(&d)
+		}
+	}
+	newest()
+	if ids := hub.unmarked(st, hub.all); len(ids) > 0 {
+		t.Errorf("lacks %d steps without knowing it, %s to %s", len(ids), ids[0], ids[len(ids)-1])
+	}
+	for range 20 {
+		if gaps := st.EarlierSteps[hub.thread]; len(gaps) > 0 {
+			st.LoadEarlierItems(hub.thread, gaps[0].FirstID, nil)
+		}
+	}
+	if n := len(st.ActiveTurnItems[hub.thread]); n != len(hub.all) {
+		t.Fatalf("%d of %d steps, gaps %+v", n, len(hub.all), st.EarlierSteps[hub.thread])
+	}
+}
+
+// The app hears of every call, and so shows them all. But its copy has only the
+// pages it read, here as the turn began and ended. It is all there is after a
+// restart, as the hub then says that nothing has changed.
+func TestCopyOfALongTurnKnowsWhatItLacks(t *testing.T) {
+	hub, st := newStoreHub(t)
+	message := hub.message(0)
+	read := func() {
+		page, err := hub.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: hub.thread, PageTurnItems: true, Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.StartMessageRead(hub.thread).Apply(page)
+	}
+	for i := range 240 {
+		d := hub.step(message, protocol.TurnItemCommand, protocol.TurnPhaseDone)
+		st.applyDelta(&d)
+		if i == 0 {
+			read()
+		}
+	}
+	read()
+	if n := len(st.ActiveTurnItems[hub.thread]); n != 240 {
+		t.Errorf("the app shows %d of 240 steps", n)
+	}
+
+	kept, ok := hub.saved.LoadThreadHistory(t.Context(), "hub", protocol.MessageListParams{ThreadID: hub.thread, PageTurnItems: true, Limit: 200})
+	if ids := unmarked(kept.TurnItems, kept.Earlier, hub.all); !ok || len(ids) > 0 {
+		t.Fatalf("the copy lacks %d steps without knowing it", len(ids))
+	}
+	again := NewAppState(hub)
+	again.StartMessageRead(hub.thread).Apply(kept)
+	for range 9 {
+		if gaps := again.EarlierSteps[hub.thread]; len(gaps) > 0 {
+			again.LoadEarlierItems(hub.thread, gaps[0].FirstID, nil)
+		}
+	}
+	if n := len(again.ActiveTurnItems[hub.thread]); n != 240 {
+		t.Errorf("after a restart the app shows %d of 240 steps", n)
+	}
+}
