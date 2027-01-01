@@ -32,6 +32,7 @@ type recordedCall struct {
 }
 
 type recordingBackend struct {
+	sandboxStarts protocol.SandboxStarts
 	state.BaseBackend
 	mu             sync.Mutex
 	calls          []recordedCall
@@ -145,6 +146,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	now := time.Now()
 
 	switch method {
+	case protocol.MethodSandboxStarts:
+		return decodeInto(b.sandboxStarts, result)
 	case protocol.MethodPRGet:
 		p, _ := params.(protocol.PRGetParams)
 		return decodeInto(protocol.PullRequest{

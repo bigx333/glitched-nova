@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -37,6 +38,8 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		}
 	}
 
+	ss.followBoatStarts(st, connected)
+
 	ui.Row().Key("sb-prov-row-boat").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16),
 		style.Align(style.Center), style.Gap(theme.Space16), style.Wrap(kit != nil)).Children(func() {
 		ui.Column().Style(style.Grow(1), setBeside(180), style.Gap(theme.Space4)).Children(func() {
@@ -57,6 +60,10 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 					return "Run Ubuntu sandboxes in the cloud with your boat.dev account."
 				}
 			})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+			ui.Show(func() bool { return connected() && boatStartsLine(ss.boatStarts.Get()) != "" }, func() {
+				theme.Small.Apply(ui.Text(func() string { return boatStartsLine(ss.boatStarts.Get()) })).Key("sb-boat-starts").
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+			})
 			boatError(func() string {
 				c := cred()
 				if c.Revoked || ss.BoatChallenge.Get() != nil {
@@ -91,6 +98,52 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 			Style(style.Width(432), style.Padding(theme.Space24), style.Gap(theme.Space20), theme.Enter(theme.EnterPop))
 		ss.renderBoatAccount(st, cred)
 	})
+}
+
+// followBoatStarts asks the hub how many starts are left at boat.dev, once the
+// account shows and after each change of it or of the hub.
+func (ss *settingsPageState) followBoatStarts(st *state.AppState, connected func() bool) {
+	type of struct {
+		epoch     uint64
+		connected bool
+	}
+	ui.Watch(func() of {
+		st.Track(state.DomainConnection, state.DomainData)
+		return of{st.HubEpoch(), connected()}
+	}, func(now, _ of) {
+		ss.boatStarts.Set(protocol.SandboxStarts{})
+		if !now.connected || st.Backend == nil {
+			return
+		}
+		pinned := pinBackendCall(st.Backend)
+		var starts protocol.SandboxStarts
+		runRPC(st, func(ctx context.Context) error {
+			return pinned(ctx, protocol.MethodSandboxStarts, protocol.SandboxStartsParams{ProviderID: boatID}, &starts)
+		}, func(err error) {
+			if err == nil && now.epoch == st.HubEpoch() && ui.Untrack(connected) {
+				ss.boatStarts.Set(starts)
+			}
+		})
+	})
+}
+
+// boatStartsLine says what the account has left, or nothing if that isn't known.
+func boatStartsLine(s protocol.SandboxStarts) string {
+	var parts []string
+	if s.PerDay > 0 {
+		parts = append(parts, fmt.Sprintf("%d of %d starts left today", s.Left, s.PerDay))
+	}
+	if s.WalletDollars != nil {
+		parts = append(parts, "Wallet "+dollars(*s.WalletDollars))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func dollars(v float64) string {
+	if v < 0 {
+		return fmt.Sprintf("-$%.2f", -v)
+	}
+	return fmt.Sprintf("$%.2f", v)
 }
 
 // askBoatClient asks whether the hub has an OAuth client, which can skip the

@@ -263,6 +263,7 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() 
 
 // renderHubSettingsCard edits machine settings of whichever novad is the active Hub.
 func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	ss := p.Settings
 	isRemote := func() bool {
 		st.Track(state.DomainConnection, state.DomainData)
 		return st.IsRemoteHub()
@@ -288,15 +289,13 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, theme.Space4, theme.Space4, theme.Space4))
 	})
 
-	sandboxSleepPresets := []int{0, 5, 15, 30, 60}
+	const sleepAuto = -1 // no time is chosen
+	sandboxSleepPresets := []int{sleepAuto, 0, 5, 15, 30, 60}
 	sandboxSleepSig := prefIntSignal(st, func() int {
-		eff := st.Preferences.EffectiveSandboxAutoSleepMinutes()
-		for i, preset := range sandboxSleepPresets {
-			if preset == eff {
-				return i
-			}
+		if !st.Preferences.SandboxAutoSleepChosen() {
+			return 0
 		}
-		return 1
+		return slices.Index(sandboxSleepPresets, st.Preferences.EffectiveSandboxAutoSleepMinutes())
 	})
 	crewVMPresets := []int{5, 10, 20, 40}
 	crewVMSig := prefIntSignal(st, func() int {
@@ -328,25 +327,41 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-auto-sleep",
 			"Sandbox auto-sleep",
-			"Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			fmt.Sprintf("Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged. Auto waits %d minutes, and on boat.dev, which counts starts, %d minutes, or an hour when less than a third of the day's starts are left.",
+				protocol.DefaultSandboxAutoSleepMinutes, protocol.CountedStartsAutoSleepMinutes),
 			"sandbox docker boat auto sleep idle vm container captain wake",
 			q,
 			pal,
 			func() {
-				setSegmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
+				setSegmented(sandboxSleepSig, "Auto", "Off", "5 min", "15 min", "30 min", "60 min").
 					Key("set-sandbox-auto-sleep").
 					Label("Sandbox auto-sleep").
 					OnChange(func() {
 						idx := sandboxSleepSig.Peek()
 						if idx >= 0 && idx < len(sandboxSleepPresets) {
-							mins := sandboxSleepPresets[idx]
-							st.Preferences.SandboxAutoSleepMinutes = &mins
-							st.Preferences.DockerAutoSleepMinutes = nil
-							persistPrefs(st)
+							var chosen *int
+							if mins := sandboxSleepPresets[idx]; mins != sleepAuto {
+								chosen = &mins
+							}
+							st.Preferences.SandboxAutoSleepMinutes, st.Preferences.DockerAutoSleepMinutes = chosen, nil
+							st.Touch(state.DomainData)
+							// An ordinary save leaves out what is nil, and so would keep the old time.
+							st.SavePreferencesPatch(map[string]any{"sandboxAutoSleepMinutes": chosen, "dockerAutoSleepMinutes": nil}, nil)
 						}
 					})
 			},
 		)
+		ui.Show(func() bool {
+			st.Track(state.DomainData)
+			mins := st.Preferences.EffectiveSandboxAutoSleepMinutes()
+			return ss.boatStarts.Get().Few() && st.Preferences.SandboxAutoSleepChosen() && mins > 0 && mins < protocol.FewStartsAutoSleepMinutes
+		}, func() {
+			theme.Small.Apply(ui.Text(func() string {
+				s := ss.boatStarts.Get()
+				return fmt.Sprintf("Only %d of %d boat.dev starts are left today. A longer time, or Auto, would save some.", s.Left, s.PerDay)
+			})).Key("set-sandbox-few-starts").
+				Style(style.Width(style.Fill), style.Padding(0, theme.Space16, theme.Space12, theme.Space16), style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }))
+		})
 		settingRowItem(
 			"dev-crew-vm-limit",
 			"Crew VM limit",

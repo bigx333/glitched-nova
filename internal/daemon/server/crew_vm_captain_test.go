@@ -293,14 +293,16 @@ func TestReportsWakeACaptainsVM(t *testing.T) {
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	f.waitKirkTold(t, "Painter")
-	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")}); err != nil {
-		t.Fatal(err)
+	for id, message := range map[string]string{"Done at last": `{"summary":"Done at last"}`, "For your notes": `{"summary":"For your notes","noWake":true}`} {
+		if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")}); err != nil {
+			t.Fatal(err)
+		}
+		report := store.CrewReport{ID: id, ThreadID: painter.ID, TargetID: f.kirk.ID, Payload: json.RawMessage(`{"message":` + message + `}`)}
+		if err := f.vms[1].Store().SendCrewReport(ctx, report); err != nil {
+			t.Fatal(err)
+		}
+		f.waitKirkTold(t, id)
 	}
-	report := store.CrewReport{ID: "late", ThreadID: painter.ID, TargetID: f.kirk.ID, Payload: json.RawMessage(`{"message":{"summary":"Done at last"}}`)}
-	if err := f.vms[1].Store().SendCrewReport(ctx, report); err != nil {
-		t.Fatal(err)
-	}
-	f.waitKirkTold(t, "Done at last")
 }
 
 func TestCrewWithoutAHubToAsk(t *testing.T) {

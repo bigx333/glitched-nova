@@ -140,6 +140,12 @@ type KeepAliver interface {
 	KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error
 }
 
+// StartCounter is an optional interface for providers that allow only so many starts
+// a day, or charge for them.
+type StartCounter interface {
+	StartsToday(ctx context.Context, creds map[string]string) (protocol.SandboxStarts, error)
+}
+
 // TTLStarter is an optional interface for providers whose start/resume
 // operation accepts an initial idle auto-stop TTL in seconds. ttlApplied
 // reports whether the provider actually accepted ttlSeconds.

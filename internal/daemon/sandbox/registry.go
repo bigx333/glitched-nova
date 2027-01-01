@@ -483,6 +483,26 @@ func (r *Registry) StartFresh(ctx context.Context, providerID protocol.SandboxPr
 	return inst, err
 }
 
+// CountsStarts reports whether the provider implements StartCounter.
+func (r *Registry) CountsStarts(providerID protocol.SandboxProviderID) bool {
+	a, err := r.Adapter(providerID)
+	_, ok := a.(StartCounter)
+	return err == nil && ok
+}
+
+// StartsToday asks a provider that counts starts how many are left.
+func (r *Registry) StartsToday(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxStarts, error) {
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return protocol.SandboxStarts{}, err
+	}
+	sc, ok := a.(StartCounter)
+	if !ok {
+		return protocol.SandboxStarts{}, fmt.Errorf("%s doesn't count starts", providerID)
+	}
+	return sc.StartsToday(ctx, creds)
+}
+
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
 func (r *Registry) KeepAlive(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) error {
 	a, creds, err := r.forSandbox(ctx, providerID, id)
