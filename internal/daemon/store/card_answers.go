@@ -47,6 +47,11 @@ const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title
 // it was given to the agent's own process.
 const sentToRun = `CASE answer_via WHEN runtime_requests.id THEN runtime_requests.run_id ELSE answer_via END`
 
+// answerShown leaves out an answer whose message the chat doesn't show anymore, as after
+// an edit. Like any message that the agent hasn't got, it isn't sent then, see
+// RunOfShownMessage.
+const answerShown = `NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = 'ans_' || runtime_requests.id AND m.is_active = 0)`
+
 // answerStateValue is what is stored of an answer's state, which it takes twice.
 // An answer isn't left for a tool call that ended since the caller looked.
 const answerStateValue = `CASE WHEN ? = 'awaited' AND answer_state != 'awaited' THEN 'owed' ELSE ? END`
@@ -140,7 +145,7 @@ func AnswerSentProjection(id, via string) sqlite.Statement {
 // OwedAnswers lists the thread's answers that are to start or join a turn now,
 // oldest first.
 func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.RuntimeRequest, error) {
-	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
+	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed' AND `+answerShown, threadID)
 }
 
 // LostSecrets lists the cards of all threads whose secret answer is AnswerLost.
@@ -155,7 +160,7 @@ func (s *Store) LostSecrets(ctx context.Context) ([]protocol.RuntimeRequest, err
 // are one step, as the provider can confirm an answer at any time.
 func (s *Store) ClaimAnswers(ctx context.Context, threadID, runID string) (claimed []protocol.RuntimeRequest, err error) {
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND (answer_state IN ('owed', 'carry')
+		rows, err := writer.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND `+answerShown+` AND (answer_state IN ('owed', 'carry')
 			OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = `+sentToRun+` AND (runs.completed_at IS NOT NULL OR runs.id != ?)))
 			ORDER BY resolved_at ASC, created_at ASC`, threadID, runID)
 		if err != nil || len(rows.Values) == 0 {
@@ -207,7 +212,7 @@ func (s *Store) RecoverAnswers(ctx context.Context) error {
 
 // ThreadsOwedAnswers lists the threads with answers that are to start a turn.
 func (s *Store) ThreadsOwedAnswers(ctx context.Context) ([]string, error) {
-	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runtime_requests WHERE answer_state = 'owed'`)
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runtime_requests WHERE answer_state = 'owed' AND `+answerShown)
 	if err != nil {
 		return nil, err
 	}

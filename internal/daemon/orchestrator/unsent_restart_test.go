@@ -147,6 +147,25 @@ func (r *cardRig) notify(text string) {
 	}
 }
 
+func (r *cardRig) edit(messageID, text string) {
+	r.t.Helper()
+	if _, err := r.eng.EditMessage(context.Background(), "", protocol.MessageEditParams{ThreadID: r.th.ID, MessageID: messageID, Text: text}); err != nil {
+		r.t.Error(err)
+	}
+}
+
+// getsOnly checks that the agent gets text and nothing else, also with the next message.
+func (r *cardRig) getsOnly(text string) {
+	r.t.Helper()
+	r.gets(text)
+	r.shows(text)
+	r.send("thanks")
+	r.gets(text, "thanks")
+	if got := r.told(); !slices.Equal(got, []string{text, "thanks"}) {
+		r.t.Errorf("the agent got %q", got)
+	}
+}
+
 // goOn presses Continue.
 func (r *cardRig) goOn() {
 	r.t.Helper()
@@ -370,6 +389,23 @@ func testSendsTheOriginal(t *testing.T, does string) {
 			r.send("and test it")
 			r.gets("fix it", "and test it")
 		})
+		run("answer, then edited", func(t *testing.T, r *cardRig) {
+			card := r.card(protocol.RequestKindClarify, false)
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
+			r.edit(protocol.AnswerMessageID(card.ID), "leave it")
+			r.eng.StartEffectWorkers(ctx)
+			r.getsOnly("leave it")
+		})
+		run("answer, then edited as its turn starts, and restarted", func(t *testing.T, r *cardRig) {
+			card := r.card(protocol.RequestKindClarify, false)
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
+			r.endAsIt(does, killed, func() {
+				r.edit(protocol.AnswerMessageID(card.ID), "leave it")
+				r.eng.StartEffectWorkers(ctx)
+			})
+			r.eng.StartEffectWorkers(ctx)
+			r.getsOnly("leave it")
+		})
 		run("answer, sent again with Retry", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
 			r.endAsIt(does, killed, func() { r.answer(card.ID) })
@@ -440,6 +476,30 @@ func TestRestartWhileATurnIsTriedAgainSendsTheOriginal(t *testing.T) {
 			})
 		}
 	}
+}
+
+// It counts without a restart too.
+func TestEditingAnAnswerBeforeTheAgentHasIt(t *testing.T) {
+	r := newCardRig(t, false)
+	card := r.card(protocol.RequestKindClarify, false)
+	starting, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.eng.atStart = func(step, _ string) {
+		if step == "session" {
+			once.Do(func() { close(starting); <-goOn })
+		}
+	}
+	r.answer(card.ID)
+	<-starting
+	edited := make(chan struct{})
+	go func() {
+		defer close(edited)
+		r.edit(protocol.AnswerMessageID(card.ID), "leave it")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(goOn)
+	<-edited
+	r.getsOnly("leave it")
 }
 
 // What the user does with a message that no agent got counts, not what it was.
