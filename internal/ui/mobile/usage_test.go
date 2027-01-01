@@ -300,7 +300,7 @@ func TestPhoneShowsPooledAccounts(t *testing.T) {
 	tt.Frame()
 	// One ring icon for both Claude Code accounts, and the unknown one doesn't count.
 	a, _ := tt.AccessByRole(ui.RoleButton, "Usage limits")
-	if want := "Claude Code · 2 accounts · 5h 58% left · 7d 46% left\nCodex · 5h 88% left · 7d 70% left"; a.Description != want {
+	if want := "Claude Code · 2 accounts · 5h 58% left · 7d 46% left\nCodex · Prod VPS · 5h 88% left · 7d 70% left"; a.Description != want {
 		t.Errorf("the button says %q, want %q", a.Description, want)
 	}
 	if r, _ := tt.Find("Usage limits"); r.W != 2*usageRingSize+usageRingGap+2*usageBtnPad {
