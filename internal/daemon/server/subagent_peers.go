@@ -315,6 +315,9 @@ func (s *Server) startSubagent(ctx context.Context, p protocol.SubagentStartPara
 	if !s.isRemoteHost(t.HostID) {
 		return s.engine.StartSubagent(ctx, p)
 	}
+	if err := s.engine.MayStartUnder(t.ParentThreadID); err != nil {
+		return protocol.SubagentResult{}, err
+	}
 	r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Start: &p})
 	return r.turnResult(err)
 }

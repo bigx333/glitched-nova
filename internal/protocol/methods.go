@@ -129,6 +129,7 @@ const (
 	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
 	MethodSandboxGitHubAccess      = "sandbox.githubAccess"
+	MethodSandboxAccount           = "sandbox.account"
 
 	// launch.*
 	MethodLaunchStart   = "launch.start"
@@ -1055,6 +1056,10 @@ type ThreadNotifyParams struct {
 	Status       string `json:"status,omitempty"`
 	Summary      string `json:"summary,omitempty"`
 	Delivery     string `json:"delivery,omitempty"`
+	// NoWake leaves a sandbox that sleeps asleep. The message goes with the next one
+	// that wakes it, or once it is up. What crew tells its
+	// Captain, or the thread that started it, wakes that all the same.
+	NoWake bool `json:"noWake,omitempty"`
 }
 
 type ThreadNotifyResult struct {
@@ -2473,6 +2478,12 @@ type SandboxSetCredentialsParams struct {
 }
 
 type SandboxDeleteCredentialsParams struct {
+	ProviderID SandboxProviderID `json:"providerId"`
+}
+
+// SandboxAccountParams asks for the SandboxAccount at a provider, which is empty if
+// that tells nothing. The hub asks the provider each time.
+type SandboxAccountParams struct {
 	ProviderID SandboxProviderID `json:"providerId"`
 }
 

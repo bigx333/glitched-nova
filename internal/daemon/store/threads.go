@@ -3646,6 +3646,14 @@ func (s *Store) ResolveRuntimeRequest(ctx context.Context, p protocol.RequestRes
 	return s.GetRuntimeRequest(ctx, p.ID)
 }
 
+// NoteAccessGiven notes that the agent took the access that was picked with its plan.
+func (s *Store) NoteAccessGiven(ctx context.Context, requestID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE runtime_requests SET resolution_json = json_set(resolution_json, '$.accessGiven', json('true')) WHERE id = ?`, Args: []any{requestID},
+	}})
+	return err
+}
+
 // DismissRuntimeRequest marks a runtime request dismissed by Nova itself: the
 // agent isn't told.
 func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {

@@ -1,9 +1,13 @@
 package server_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -98,6 +102,106 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 	}
 	if c, err := hub.RemoteCaptain(ctx, h.thread); err != nil || c.PermissionMode != ask {
 		t.Errorf("after the old answer, the hub has %q for the Captain, %v", c.PermissionMode, err)
+	}
+}
+
+// The machine gives a Captain the picked access, but its reply gets lost. The hub asks
+// for the outcome and records it, unless the user has chosen anew since.
+func TestTheHubLearnsOfAnAccessWhoseReplyWasLost(t *testing.T) {
+	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for _, c := range []struct {
+		name          string
+		had           protocol.PermissionMode // The hub's record.
+		onHub, there  protocol.PermissionMode // What they have before the hub asks, if that changes.
+		silent, never bool                    // The connection doesn't break. The answer never arrived.
+		gone          bool                    // The thread there, by then.
+		want          protocol.PermissionMode
+	}{
+		{name: "confirmed", had: plan, want: full},
+		{name: "without a choice before", want: full},
+		{name: "on a silent connection", had: plan, silent: true, want: full},
+		{name: "another choice since", had: plan, onHub: ask, want: ask},
+		{name: "the same choice again", had: plan, onHub: plan, there: plan, want: plan},
+		{name: "the answer never arrived", had: plan, never: true, want: plan},
+		{name: "the thread is gone", had: plan, gone: true, want: plan},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			hub, peer, link := startTestServer(t), startTestServer(t, provider.NewMockAdapter(planTurn())), newSilentLink(t)
+			asked := make(chan struct{}, 1)
+			hub.AtStepForTest(func(step string) {
+				if step == "access asked" {
+					asked <- struct{}{}
+				}
+			})
+			go link.serve(strings.TrimPrefix(peer.URL(), "http://"))
+			user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+			host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: "http://" + link.Addr().String(), Token: peer.Tokens().Full})
+			if err != nil {
+				t.Fatal(err)
+			}
+			th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: host.ID, Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: plan})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hub.Store().SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: host.ID, PermissionMode: c.had, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: th.ID, Kind: protocol.ThreadKindCaptain}}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "plan it"}); err != nil {
+				t.Fatal(err)
+			}
+			var cards []protocol.RuntimeRequest
+			waitUntil(t, "the plan", func() bool {
+				cards, err = peer.Store().ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID, Status: protocol.RequestStatusPending})
+				return err == nil && len(cards) == 1
+			})
+
+			link.silent.Store(c.silent)
+			link.loseReply.Store(true)
+			patience, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			if _, err := user.RequestResolve(patience, protocol.RequestResolveParams{ID: cards[0].ID, ThreadID: th.ID, HostID: host.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: full}}); err == nil {
+				t.Fatal("the reply wasn't lost")
+			}
+			if now, err := peer.Store().GetThread(ctx, th.ID); err != nil || now.PermissionMode != full {
+				t.Fatalf("the thread there has %q, %v", now.PermissionMode, err)
+			}
+			if r, err := hub.Store().RemoteCaptain(ctx, th.ID); err != nil || r.PermissionMode != c.had {
+				t.Errorf("without the reply, the hub has %q, %v", r.PermissionMode, err)
+			}
+			if c.onHub != "" {
+				if err := hub.Store().SetRemoteCaptainMode(ctx, th.ID, c.onHub); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.there != "" {
+				if _, err := peer.Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &c.there}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.never {
+				if _, err := peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET status = 'pending' WHERE id = ?`, Args: []any{cards[0].ID}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.gone {
+				if err := peer.Store().DeleteThread(ctx, th.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link.silent.Store(false)
+			link.breakAll()
+			link.down.Store(false)
+			select {
+			case <-asked:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the hub didn't ask")
+			}
+			if r, err := hub.Store().RemoteCaptain(ctx, th.ID); err != nil || r.PermissionMode != c.want {
+				t.Errorf("the hub has %q, want %q, %v", r.PermissionMode, c.want, err)
+			}
+		})
 	}
 }
 

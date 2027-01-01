@@ -623,11 +623,13 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		done, err := s.wakeCrewVM(ctx, t.HostID)
-		if err != nil {
-			return nil, err
+		if !p.NoWake {
+			done, err := s.wakeCrewVM(ctx, t.HostID)
+			if err != nil {
+				return nil, err
+			}
+			defer done()
 		}
-		defer done()
 		return carry(ctx, t, p)
 	}
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)

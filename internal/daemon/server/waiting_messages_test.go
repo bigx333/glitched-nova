@@ -35,6 +35,7 @@ type sleepyHub struct {
 	provider protocol.SandboxProviderID
 	creds    *sandbox.SecretStore
 	box      *gatedBoat
+	counts   *countingBoat // box for a hub that is to know how many starts are left
 	boxID    string
 	thread   string
 	asleep   bool // for open
@@ -78,9 +79,13 @@ func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *
 
 func (h *sleepyHub) start() {
 	h.t.Helper()
+	var box sandbox.Adapter = h.box
+	if h.counts != nil {
+		box = h.counts
+	}
 	hub, err := server.New(server.Config{
 		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes: sandbox.NewRegistry(h.creds, h.box), NovadBinaryPath: stubNovadBinary(h.t),
+		Sandboxes: sandbox.NewRegistry(h.creds, box), NovadBinaryPath: stubNovadBinary(h.t),
 		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
 	})
 	if err != nil {
@@ -615,12 +620,14 @@ func TestMessagesKeepTheirOrder(t *testing.T) {
 // It can also break: then all connections end.
 type silentLink struct {
 	net.Listener
-	hold    sync.RWMutex
-	down    atomic.Bool // takes no new connections
-	noFiles atomic.Bool // breaks when the hub sends a file
-	files   atomic.Int32
-	noPlans atomic.Bool // the machine doesn't say that it knows of CapabilityPlanAccess
-	conns   sync.Map
+	hold      sync.RWMutex
+	down      atomic.Bool // takes no new connections
+	noFiles   atomic.Bool // breaks when the hub sends a file
+	files     atomic.Int32
+	noPlans   atomic.Bool // the machine doesn't say that it knows of CapabilityPlanAccess
+	loseReply atomic.Bool // breaks when the machine says that it gave the access, and is down then
+	silent    atomic.Bool // with loseReply: nothing more comes through instead
+	conns     sync.Map
 }
 
 func (l *silentLink) breakAll() {
@@ -666,6 +673,15 @@ func (l *silentLink) serve(addr string) {
 				n, err := out.Read(buf)
 				if l.noPlans.Load() {
 					copy(buf, bytes.ReplaceAll(buf[:n], []byte(protocol.CapabilityPlanAccess), []byte("plan-nothing")[:len(protocol.CapabilityPlanAccess)]))
+				}
+				if bytes.Contains(buf[:n], []byte(`"accessGiven":"`)) && l.loseReply.CompareAndSwap(true, false) {
+					l.down.Store(true)
+					if !l.silent.Load() {
+						l.breakAll()
+					}
+				}
+				if l.silent.Load() && l.down.Load() && err == nil {
+					continue
 				}
 				l.hold.RLock()
 				_, werr := in.Write(buf[:n])
