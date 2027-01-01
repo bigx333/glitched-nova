@@ -57,7 +57,7 @@ func (a *InstaBoxAdapter) Info() protocol.SandboxProviderInfo {
 			Sizes: instaBoxSizes(),
 		},
 		CredentialFields: []protocol.SandboxCredentialField{
-			{Key: CredAPIKey, Label: "API key", Description: "Needs the scopes machines:read, machines:write and machines:delete.", EnvVar: "INSTABOX_API_KEY", Secret: true, Required: true, Placeholder: "ibk_…"},
+			{Key: CredAPIKey, Label: "API key", Description: "Needs the scopes machines:read, machines:write and machines:delete. Desktop and Browser only work with the personal key of the machine's maker.", EnvVar: "INSTABOX_API_KEY", Secret: true, Required: true, Placeholder: "ibk_…"},
 		},
 	}
 }
@@ -106,7 +106,7 @@ func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
 		e.Code = ""
 	}
 	path, _, _ = strings.Cut(path, "?")
-	secret := strings.HasSuffix(path, "/exec") || strings.HasSuffix(path, "/files") || strings.HasSuffix(path, "/ports") || strings.Contains(path, "/desktop")
+	secret := strings.HasSuffix(path, "/exec") || strings.HasSuffix(path, "/files") || strings.HasSuffix(path, "/ports")
 	switch e.Message = clean(e.Message); {
 	case e.Code == "missing_scope" && len(body.Error.RequiredScopes) > 0:
 		e.Message = "The InstaBox API key may not do this. Save a key that also has the scope " + clean(strings.Join(body.Error.RequiredScopes, " or ")) + " in Settings > Machines & sandboxes."

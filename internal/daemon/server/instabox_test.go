@@ -47,6 +47,13 @@ func TestHubLeavesAPausedInstaBoxMachineAsleep(t *testing.T) {
 			h.box.pauseItself(h.boxID)
 			h.box.knocks.Store(0)
 		},
+		"and InstaBox doesn't answer": func(h *sleepyHub) {
+			h.stopHub()
+			h.box.pauseItself(h.boxID)
+			h.box.failGet.Store(true)
+			h.box.knocks.Store(0)
+			h.start()
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -66,6 +73,9 @@ func TestHubLeavesAPausedInstaBoxMachineAsleep(t *testing.T) {
 			h.checkAsleep()
 			if n := h.box.knocks.Load(); n != 0 {
 				t.Fatalf("the hub sent the paused machine %d requests", n)
+			}
+			if h.box.failGet.Swap(false) {
+				h.hub.ReapIdleSandboxesOnceForTest(ctx, now)
 			}
 			waitUntil(t, "the hub to note the pause", func() bool { return h.boxState() == sandbox.StateStopped })
 
@@ -132,5 +142,25 @@ func TestDeletePausedInstaBoxMachineKeepsItsChats(t *testing.T) {
 	h.wantKept(th.ID, 3)
 	if n := h.adapter.deleteCalls.Load(); n != 1 {
 		t.Errorf("deleted %d times", n)
+	}
+}
+
+// Without a key for the machine, even the user's own wish has to wait.
+func TestKeyThatMayNotSeeTheInstaBoxMachine(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderInstaBox)
+	h.stopHub()
+	h.box.pauseItself(h.boxID)
+	if err := h.creds.Delete(protocol.SandboxProviderInstaBox); err != nil {
+		t.Fatal(err)
+	}
+	h.box.knocks.Store(0)
+	h.start()
+	h.hub.RenewBoatsForTest(t.Context(), time.Now())
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err == nil {
+		t.Error("connected without a key")
+	}
+	if n := h.box.knocks.Load(); n != 0 {
+		t.Errorf("the hub sent the machine %d requests", n)
 	}
 }

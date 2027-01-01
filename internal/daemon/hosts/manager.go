@@ -113,8 +113,10 @@ type Config struct {
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	// AskedWakes reports whether a request to a machine that should be running would
-	// wake it, as it has paused by itself. Optional.
-	AskedWakes func(ctx context.Context, host protocol.Host) bool
+	// wake it, as it has paused by itself. With an error nobody may send one. asked
+	// means that the user wants something there, which need not wait until the provider
+	// answers again. Optional.
+	AskedWakes func(ctx context.Context, host protocol.Host, asked bool) (bool, error)
 	OnProxyActivity func(hostID, method string)
 	// EnterHost admits non-passive calls. Call leave even on a failed
 	// connection, and only after a sent call has returned.
@@ -929,7 +931,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, fmt.Errorf("hosts: %s machine was deleted", host.Sandbox.ProviderID.CloudName())
 	}
 	// A stop can finish while a read waits for this host lock.
-	wake := NeedsWake(host) || m.askedWakes(ctx, host)
+	wake := NeedsWake(host)
+	if !wake {
+		if wake, err = m.askedWakes(ctx, host, wakePolicy == wakeAllSandboxes && ctx.Value(unaskedKey{}) == nil); err != nil {
+			return protocol.Host{}, err
+		}
+	}
 	if wake && ctx.Value(withoutWakingKey{}) == hostID {
 		return protocol.Host{}, ErrAsleep
 	}
@@ -1329,7 +1336,7 @@ func (m *Manager) redialConfig(ctx context.Context, pc *peerConn) (protocol.Boot
 	if err != nil {
 		return pc.first, err
 	}
-	cfg, err := m.route(ctx, host)
+	cfg, err := m.route(ctx, host, pc.requested.Swap(false))
 	if err != nil {
 		return cfg, err
 	}
@@ -1786,15 +1793,27 @@ func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
 	return pc.client
 }
 
-func (m *Manager) askedWakes(ctx context.Context, host protocol.Host) bool {
-	return m.cfg.AskedWakes != nil && host.Sandbox != nil && !isStoppedSandbox(host) && m.cfg.AskedWakes(ctx, host)
+func (m *Manager) askedWakes(ctx context.Context, host protocol.Host, asked bool) (bool, error) {
+	if m.cfg.AskedWakes == nil || host.Sandbox == nil || isStoppedSandbox(host) {
+		return false, nil
+	}
+	return m.cfg.AskedWakes(ctx, host, asked)
+}
+
+// leaveAlone returns why no request may go to a machine now, or nil.
+func (m *Manager) leaveAlone(ctx context.Context, host protocol.Host, asked bool) error {
+	wakes, err := m.askedWakes(ctx, host, asked)
+	if wakes {
+		return ErrAsleep
+	}
+	return err
 }
 
 // route is how the hub's records say to reach host, without opening a tunnel. It has
 // no token: see clearLogin.
-func (m *Manager) route(ctx context.Context, host protocol.Host) (protocol.BootstrapConfig, error) {
-	if m.askedWakes(ctx, host) {
-		return protocol.BootstrapConfig{}, ErrAsleep
+func (m *Manager) route(ctx context.Context, host protocol.Host, asked bool) (protocol.BootstrapConfig, error) {
+	if err := m.leaveAlone(ctx, host, asked); err != nil {
+		return protocol.BootstrapConfig{}, err
 	}
 	cfg := protocol.BootstrapConfig{Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}
 	var err error
@@ -1819,12 +1838,12 @@ func (m *Manager) currentRoute(ctx context.Context, host protocol.Host) (protoco
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
 	if pc != nil && pc.client.State() == client.StateConnected {
-		if m.askedWakes(ctx, host) { // The connection doesn't know that yet.
-			return protocol.BootstrapConfig{}, pc, ErrAsleep
+		if err := m.leaveAlone(ctx, host, false); err != nil { // The connection doesn't know that yet.
+			return protocol.BootstrapConfig{}, pc, err
 		}
 		return pc.client.BootstrapConfig(), pc, nil
 	}
-	cfg, err := m.route(ctx, host)
+	cfg, err := m.route(ctx, host, false)
 	return cfg, pc, err
 }
 
@@ -1839,7 +1858,7 @@ func (m *Manager) CheckLogin(ctx context.Context, hostID string) error {
 	m.mu.RLock()
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
-	cfg, err := m.route(ctx, host) // An open connection can still use an older one.
+	cfg, err := m.route(ctx, host, false) // An open connection can still use an older one.
 	if err == nil {
 		var login clearedLogin
 		if login, err = m.clearLogin(ctx, pc, host, host, cfg, "", true); err == nil && login.how == NoLogin {

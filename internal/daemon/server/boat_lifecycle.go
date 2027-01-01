@@ -118,28 +118,35 @@ const runningFor = 10 * time.Second
 
 // askedWakes reports whether a request to a machine would wake it. An InstaBox machine
 // that has paused itself starts for anyone who asks for its port, so the hub asks
-// InstaBox first. Without an answer the machine may just as well run.
-func (s *Server) askedWakes(ctx context.Context, h protocol.Host) bool {
+// InstaBox first. If the key may not see the machine, nobody may contact it. If InstaBox
+// doesn't answer, only the user may: the machine may just as well run.
+func (s *Server) askedWakes(ctx context.Context, h protocol.Host, asked bool) (bool, error) {
 	if h.Sandbox.ProviderID != protocol.SandboxProviderInstaBox || s.sandboxes == nil {
-		return false
+		return false, nil
 	}
 	// By the clock on the wall, which goes on while the hub's computer sleeps.
 	now := time.Now().Round(0)
 	if at, ok := s.sandboxSeenRunning.Load(h.ID); ok && now.Sub(at.(time.Time)).Abs() < runningFor {
-		return false
+		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
-	if err != nil || inst.State != sandbox.StateStopped && inst.State != sandbox.StateStopping {
-		if err == nil && inst.State == sandbox.StateRunning {
-			s.sandboxSeenRunning.Store(h.ID, now)
-		}
-		return false
+	refused := errors.Is(err, sandbox.ErrOtherLogin) || errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrMissingCredentials)
+	switch {
+	case err != nil && asked && !refused:
+		return false, nil
+	case err != nil:
+		return false, err
+	case inst.State == sandbox.StateRunning:
+		s.sandboxSeenRunning.Store(h.ID, now)
+		return false, nil
+	case inst.State != sandbox.StateStopped && inst.State != sandbox.StateStopping:
+		return false, nil
 	}
 	// The caller may hold the host's lock.
 	s.goCleanup(func() { s.reconcileBoatState(s.bgCtx, h, nil) })
-	return true
+	return true, nil
 }
 
 func updateBoatDetails(stored *protocol.SandboxInstance, live protocol.SandboxInstance) {
