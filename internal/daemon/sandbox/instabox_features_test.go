@@ -202,23 +202,45 @@ func TestInstaBoxSlowPause(t *testing.T) {
 }
 
 func TestInstaBoxLease(t *testing.T) {
-	var ttl int
-	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			fmt.Fprintf(w, `{"id":%q,"state":"running"}`, ibTestID)
-			return
-		}
-		var body struct{ TTLSeconds int }
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if r.Method != http.MethodPut || r.URL.Path != "/v1/machines/"+ibTestID+"/activity-leases/nova" {
-			t.Error(r.Method, r.URL)
-		}
-		ttl = body.TTLSeconds
-		w.WriteHeader(http.StatusNoContent)
-	})
-	for asked, want := range map[int]int{1: 30, 600: 600, 86400: 3600} {
-		if err := a.KeepAlive(t.Context(), c, ibTestID, asked); err != nil || ttl != want {
-			t.Errorf("asked for %d s: lease of %d s, %v; want %d", asked, ttl, err, want)
+	for _, keepsLonger := range []bool{false, true} { // InstaBox's docs leave it open.
+		var ends time.Time
+		idle := "1800"
+		a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				fmt.Fprintf(w, `{"id":%q,"state":"running","autoSuspendAfterSeconds":%s}`, ibTestID, idle)
+				return
+			}
+			if r.URL.Path != "/v1/machines/"+ibTestID+"/activity-leases/nova" {
+				t.Error(r.Method, r.URL)
+			}
+			if r.Method == http.MethodDelete {
+				ends = time.Time{}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			var body struct{ TTLSeconds int }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if at := time.Now().Add(time.Duration(body.TTLSeconds) * time.Second); !keepsLonger || at.After(ends) {
+				ends = at
+			}
+			fmt.Fprintf(w, `{"id":"nova","machineId":%q,"expiresAt":%q}`, ibTestID, ends.Format(time.RFC3339Nano))
+		})
+		for _, tt := range []struct {
+			asked int
+			idle  string
+			want  time.Duration
+		}{
+			{2 * 60 * 60, "1800", time.Hour}, // at work
+			{5 * 60, "1800", 30 * time.Second},
+			{60 * 60, "1800", 30 * time.Minute},
+			{60 * 60, "null", time.Hour},
+			{60 * 60, "300", 55 * time.Minute},
+		} {
+			idle = tt.idle
+			err := a.KeepAlive(t.Context(), c, ibTestID, tt.asked)
+			if left := time.Until(ends); err != nil || (left-tt.want).Abs() > 10*time.Second && !(keepsLonger && (left-tt.want).Abs() <= time.Minute) {
+				t.Errorf("asked for %d s with a pause after %s s: lease of %v, %v; want %v", tt.asked, tt.idle, left, err, tt.want)
+			}
 		}
 	}
 }
