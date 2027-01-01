@@ -824,7 +824,7 @@ func TestDeleteCaptainDeletesItsCrewAndKeepsTheOthers(t *testing.T) {
 
 func TestProviderDeletedSandboxKeepsItsChats(t *testing.T) {
 	t.Parallel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(providerID), func(t *testing.T) {
 			t.Parallel()
 			h := newSandboxHub(t, providerID, false)
@@ -1247,7 +1247,7 @@ func TestCleanupLeavesASandboxWithANewChat(t *testing.T) {
 
 func TestDeleteErrorOutlivesStateChanges(t *testing.T) {
 	t.Parallel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(providerID), func(t *testing.T) {
 			t.Parallel()
 			h := newSandboxHub(t, providerID, false)

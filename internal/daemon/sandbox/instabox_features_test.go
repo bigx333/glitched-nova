@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path"
 	"slices"
 	"strings"
@@ -271,5 +272,69 @@ func TestInstaBoxLogin(t *testing.T) {
 		if id, _, err := a.Login(t.Context(), c); err == nil {
 			t.Fatal("took a workspace from", orgs, id)
 		}
+	}
+}
+
+type loginRecords map[string]string
+
+func (l loginRecords) SandboxLogin(_ context.Context, id string) (account, name string, err error) {
+	return l[id], l[id], nil
+}
+func (l loginRecords) SetSandboxLogin(_ context.Context, id, account, _ string) error {
+	l[id] = account
+	return nil
+}
+func (l loginRecords) SandboxesWithoutLogin(context.Context, protocol.SandboxProviderID) ([]string, error) {
+	return nil, nil
+}
+
+// InstaBox says "not found" about the machines of any other workspace than the key's.
+func TestInstaBoxKeyOfAnotherWorkspace(t *testing.T) {
+	gone := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		org, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("X-API-Key"), "ibk_"), "_")
+		switch {
+		case r.URL.Path == "/v1/orgs":
+			fmt.Fprintf(w, `{"orgs":[{"id":%q,"name":%q}]}`, org, org)
+		case r.Method == http.MethodPost:
+			fmt.Fprintf(w, `{"machineId":%q}`, ibTestID)
+		case org != "ann" || gone:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"code":"not_found","message":"No such machine."}}`)
+		default:
+			fmt.Fprintf(w, `{"id":%q,"state":"running"}`, ibTestID)
+		}
+	}))
+	defer srv.Close()
+	a := NewInstaBoxAdapter()
+	a.BaseURL = srv.URL + "/v1"
+	store := NewSecretStoreWithOptions(SecretStoreOptions{DataDir: t.TempDir(), DisableKeychain: true, DisableEnv: true})
+	reg := NewRegistry(store, a)
+	reg.Logins = loginRecords{}
+	key := func(k string) {
+		t.Helper()
+		if _, err := reg.SetCredentials(t.Context(), protocol.SandboxSetCredentialsParams{ProviderID: a.ID(), APIKey: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func() error { _, err := reg.Get(t.Context(), a.ID(), ibTestID); return err }
+	key("ibk_ann_1")
+	if _, err := reg.Create(t.Context(), protocol.SandboxCreateParams{ProviderID: a.ID(), Name: "box"}); err != nil {
+		t.Fatal(err)
+	}
+	key("ibk_bob_1")
+	if err := get(); !errors.Is(err, ErrOtherLogin) || errors.Is(err, ErrSandboxNotFound) || !strings.Contains(err.Error(), `save an API key of the workspace "ann"`) {
+		t.Fatalf("with bob's key: %v", err)
+	}
+	if err := reg.Delete(t.Context(), a.ID(), ibTestID); !errors.Is(err, ErrOtherLogin) {
+		t.Fatalf("bob's delete: %v", err)
+	}
+	key("ibk_ann_2")
+	if err := get(); err != nil {
+		t.Fatalf("with a new key of ann: %v", err)
+	}
+	gone = true
+	if err := get(); !errors.Is(err, ErrSandboxNotFound) {
+		t.Fatalf("deleted at InstaBox: %v", err)
 	}
 }

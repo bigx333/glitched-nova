@@ -418,7 +418,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 					Static:   true,
 					Trailing: func() {
 						defer s.moreButton(sandboxItem+sb.ID, name)
-						if sb.ProviderID == protocol.SandboxProviderBoat && !status.CanWake && sb.State != "running" && sb.State != "error" {
+						if sb.ProviderID.IsCloudVM() && !status.CanWake && sb.State != "running" && sb.State != "error" {
 							return
 						}
 						Button("sb-toggle-"+sb.ID, ButtonSpec{
@@ -440,7 +440,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 			GroupRow("mach-new-sandbox", GroupRowSpec{
 				Leading:  func() { IconTile("plus", nil) },
 				Title:    "New sandbox",
-				Subtitle: "Launch on boat.dev or local Docker",
+				Subtitle: "Launch on boat.dev, InstaBox or local Docker",
 				Chevron:  true,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()

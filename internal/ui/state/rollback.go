@@ -134,7 +134,7 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 	asleep := machine.DeferReads
 	h, _ := s.HostByID(host)
 	provider, _ := s.hostSandboxProvider(host, h)
-	boat := provider == protocol.SandboxProviderBoat
+	boat := provider.IsCloudVM()
 	offerWake := func() {
 		s.AskHere("Machine is sleeping", "Wake this machine to see which files would change. You can cancel after the preview.", "Wake", false, func() {
 			if s.threadHostID(threadID) == host {

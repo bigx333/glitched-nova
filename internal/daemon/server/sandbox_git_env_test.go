@@ -195,7 +195,7 @@ func TestSandboxStart_BootstrapExportsGitHubGitEnv(t *testing.T) {
 func TestSandboxStartKeepsTheToken(t *testing.T) {
 	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
 	t.Cleanup(restorePoll)
-	for _, provider := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, provider := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

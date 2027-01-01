@@ -90,7 +90,9 @@ func (a *InstaBoxAdapter) request(ctx context.Context, creds map[string]string, 
 // explainInstaBoxError keeps InstaBox's own words, as they say which limit or setting
 // is in the way. Those about a command, a file or a port could repeat its secrets.
 func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
-	var body struct{ Error struct{ RequiredScopes []string } }
+	var body struct {
+		Error struct{ RequiredScopes []string }
+	}
 	_ = json.Unmarshal(raw, &body)
 	e.Body = ""
 	clean := func(text string) string {
@@ -368,7 +370,9 @@ var instaBoxPoll = 500 * time.Millisecond
 
 type instaBoxFailure struct{ action, code string }
 
-func (e *instaBoxFailure) Error() string { return fmt.Sprintf("InstaBox %s failed (%s)", e.action, e.code) }
+func (e *instaBoxFailure) Error() string {
+	return fmt.Sprintf("InstaBox %s failed (%s)", e.action, e.code)
+}
 
 // settled returns a machine once no change that Nova would collide with is under way.
 func (a *InstaBoxAdapter) settled(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
@@ -430,7 +434,7 @@ func (a *InstaBoxAdapter) StartFresh(ctx context.Context, creds map[string]strin
 }
 
 // instaBoxStopWait is shorter than what a stop by the hub may take.
-const instaBoxStopWait = 20 * time.Second
+const instaBoxStopWait = 10 * time.Second
 
 // Stop pauses a machine: its programs go on when it starts again. Unlike one that
 // paused itself, it doesn't wake when something asks for one of its ports.

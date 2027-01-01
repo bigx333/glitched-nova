@@ -212,7 +212,7 @@ func (h *sleepyHub) checkAsleep() {
 
 func TestMessagesWaitForASleepingMachine(t *testing.T) {
 	t.Parallel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(providerID), func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, providerID)
@@ -326,7 +326,7 @@ func (h *sleepyHub) retry(id string) {
 // woke it, without a retry by the user.
 func TestFailedMessagesGoOutOnceTheMachineIsOnline(t *testing.T) {
 	t.Parallel()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(id), func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, id)
@@ -548,7 +548,7 @@ func TestCancelAMessageThatWaits(t *testing.T) {
 
 func TestMessageForAMachineOutOfReach(t *testing.T) {
 	t.Parallel()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(id), func(t *testing.T) {
 			t.Parallel()
 			testOutOfReach(t, id)

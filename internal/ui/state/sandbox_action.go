@@ -15,11 +15,23 @@ type SandboxAction struct {
 	host    protocol.Host
 }
 
+// ProvisionTimeoutFor is how long a new machine may take. An InstaBox one gets Nova's
+// daemon as an upload through InstaBox's API, which can take minutes.
+func ProvisionTimeoutFor(id protocol.SandboxProviderID) time.Duration {
+	if id == protocol.SandboxProviderInstaBox {
+		return 15 * time.Minute
+	}
+	return SandboxProvisionTimeout
+}
+
 func (a *SandboxAction) Timeout() time.Duration {
 	if !a.Start {
+		if a.Sandbox.ProviderID == protocol.SandboxProviderInstaBox {
+			return 30 * time.Second // The hub waits for the pause.
+		}
 		return 15 * time.Second
 	}
-	if a.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+	if a.Sandbox.ProviderID.IsCloudVM() {
 		return BoatWakeTimeout
 	}
 	return SandboxProvisionTimeout
@@ -48,7 +60,7 @@ func (a *SandboxAction) RunCall(ctx context.Context, call func(context.Context, 
 		}
 		a.Sandbox.State = "stopped"
 	}
-	if sb.ProviderID == protocol.SandboxProviderBoat && sb.HostID != "" {
+	if sb.ProviderID.IsCloudVM() && sb.HostID != "" {
 		var h protocol.Host
 		if err := call(ctx, protocol.MethodHostGet, protocol.HostGetParams{ID: sb.HostID}, &h); err == nil && h.ID == sb.HostID && h.Sandbox != nil {
 			a.host = h

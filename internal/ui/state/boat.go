@@ -87,15 +87,15 @@ func (s *AppState) FinishMachineWake(hostID string, err error) {
 	}
 }
 
-func applyBoatWaking(status MachineStatus, waking bool) MachineStatus {
+func applyBoatWaking(status MachineStatus, id protocol.SandboxProviderID, waking bool) MachineStatus {
 	if !waking {
 		return status
 	}
 	if status.CanWake {
-		return MachineStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Waking", Detail: "Waiting for the " + id.CloudName() + " machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
 	}
 	if status.CanConnect {
-		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on " + id.CloudName() + ".", Tone: theme.ToneWarning, DeferReads: true}
 	}
 	return status
 }
@@ -109,22 +109,22 @@ func (s *AppState) BoatHostStatus(hostID string) MachineStatus {
 	}
 	waking := s.IsBoatWaking(hostID)
 	h, _ := s.HostByID(hostID)
-	if h != nil && h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState != "" {
-		return applyBoatWaking(boatStatus(h.Sandbox.SandboxState, h), waking)
+	if h != nil && h.Sandbox != nil && h.Sandbox.ProviderID.IsCloudVM() && h.Sandbox.SandboxState != "" {
+		return applyBoatWaking(boatStatus(h.Sandbox.ProviderID, h.Sandbox.SandboxState, h), h.Sandbox.ProviderID, waking)
 	}
 	for _, sb := range s.Sandboxes {
-		if sb.ProviderID == protocol.SandboxProviderBoat && (sb.HostID == hostID || sb.ID == hostID) {
-			return applyBoatWaking(boatStatus(sb.State, h), waking)
+		if sb.ProviderID.IsCloudVM() && (sb.HostID == hostID || sb.ID == hostID) {
+			return applyBoatWaking(boatStatus(sb.ProviderID, sb.State, h), sb.ProviderID, waking)
 		}
 	}
-	if h != nil && h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
-		return applyBoatWaking(boatStatus("", h), waking)
+	if h != nil && h.Sandbox != nil && h.Sandbox.ProviderID.IsCloudVM() {
+		return applyBoatWaking(boatStatus(h.Sandbox.ProviderID, "", h), h.Sandbox.ProviderID, waking)
 	}
 	return MachineStatus{}
 }
 
 func (s *AppState) BoatSandboxStatus(sb protocol.SandboxInstance) MachineStatus {
-	if sb.ProviderID != protocol.SandboxProviderBoat {
+	if !sb.ProviderID.IsCloudVM() {
 		return MachineStatus{}
 	}
 	var host *protocol.Host
@@ -132,10 +132,10 @@ func (s *AppState) BoatSandboxStatus(sb protocol.SandboxInstance) MachineStatus 
 		host, _ = s.HostByID(sb.HostID)
 	}
 	waking := s.IsBoatWaking(sb.HostID) || s.IsBoatWaking(sb.ID)
-	return applyBoatWaking(boatStatus(sb.State, host), waking)
+	return applyBoatWaking(boatStatus(sb.ProviderID, sb.State, host), sb.ProviderID, waking)
 }
 
-func boatStatus(vm string, h *protocol.Host) MachineStatus {
+func boatStatus(id protocol.SandboxProviderID, vm string, h *protocol.Host) MachineStatus {
 	var conn protocol.HostStatus
 	var lastErr string
 	if h != nil {
@@ -145,10 +145,10 @@ func boatStatus(vm string, h *protocol.Host) MachineStatus {
 	sleeping := vm == "stopped" || vm == "stopping" || conn == protocol.HostStatusStopped
 	switch {
 	case vm == "deleted":
-		return MachineStatus{Label: "Deleted", Detail: "This machine was deleted on Boat.", Tone: theme.ToneDanger, DeferReads: true}
+		return MachineStatus{Label: "Deleted", Detail: "This machine was deleted on " + id.CloudName() + ".", Tone: theme.ToneDanger, DeferReads: true}
 	case conn == protocol.HostStatusError && (sleeping || vm == "starting"):
 		if lastErr == "" {
-			lastErr = "Boat could not wake this machine. Choose Wake to try again."
+			lastErr = id.CloudName() + " could not wake this machine. Choose Wake to try again."
 		}
 		return MachineStatus{Label: "Wake failed", Detail: lastErr, Tone: theme.ToneDanger, CanWake: true, DeferReads: true}
 	case vm == "error":
@@ -156,21 +156,21 @@ func boatStatus(vm string, h *protocol.Host) MachineStatus {
 	case conn == protocol.HostStatusError:
 		return MachineStatus{Label: "Connection failed", Detail: lastErr, Tone: theme.ToneDanger, CanConnect: true, DeferReads: true}
 	case (conn == protocol.HostStatusConnecting && sleeping) || vm == "starting":
-		return MachineStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Waking", Detail: "Waiting for the " + id.CloudName() + " machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
 	case vm == "stopping":
 		return MachineStatus{Label: "Going to sleep", Detail: "Sending a message will wake this machine after it finishes archiving.", Tone: theme.ToneWarning, DeferReads: true}
 	case sleeping:
 		return MachineStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to reconnect.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
 	case conn == protocol.HostStatusConnecting || conn == protocol.HostStatusProvisioning:
-		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on " + id.CloudName() + ".", Tone: theme.ToneWarning, DeferReads: true}
 	case conn == protocol.HostStatusOffline && vm == "running":
 		return MachineStatus{Label: "Awake", Detail: "The machine is awake. Send a message or choose Connect to reconnect Nova.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
 	case conn == protocol.HostStatusOffline:
-		return MachineStatus{Label: "Disconnected", Detail: "Nova is offline. Sending a message checks Boat and reconnects.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
+		return MachineStatus{Label: "Disconnected", Detail: "Nova is offline. Sending a message checks " + id.CloudName() + " and reconnects.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
 	case conn == protocol.HostStatusOnline || vm == "running":
-		return MachineStatus{Label: "Awake", Detail: "The Boat machine is running.", Tone: theme.ToneSuccess}
+		return MachineStatus{Label: "Awake", Detail: "The " + id.CloudName() + " machine is running.", Tone: theme.ToneSuccess}
 	default:
-		return MachineStatus{Label: "Unknown", Detail: "Waiting for machine status from Boat.", Tone: theme.ToneNeutral}
+		return MachineStatus{Label: "Unknown", Detail: "Waiting for machine status from " + id.CloudName() + ".", Tone: theme.ToneNeutral}
 	}
 }
 
@@ -222,7 +222,7 @@ func (s *AppState) SandboxProblem(sb protocol.SandboxInstance) string {
 // SandboxInstanceStatus returns the live lifecycle status for a sandbox card in
 // Machines & sandboxes (combining sandbox state with live host connection state).
 func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) MachineStatus {
-	if sb.ProviderID == protocol.SandboxProviderBoat {
+	if sb.ProviderID.IsCloudVM() {
 		return s.BoatSandboxStatus(sb)
 	}
 	var conn protocol.HostStatus

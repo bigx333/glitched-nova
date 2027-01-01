@@ -24,6 +24,7 @@ type sandboxCredDraft struct {
 
 var canonicalSandboxOrder = []protocol.SandboxProviderID{
 	protocol.SandboxProviderBoat,
+	protocol.SandboxProviderInstaBox,
 	protocol.SandboxProviderDocker,
 }
 
@@ -84,6 +85,22 @@ func defaultSandboxProviderMeta(id protocol.SandboxProviderID) protocol.SandboxP
 				SupportsOAuth:      true,
 			},
 		}
+	case protocol.SandboxProviderInstaBox:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderInstaBox,
+			Name:        "InstaBox",
+			Description: "Run Linux machines in the cloud with an API key of your InstaBox workspace.",
+			DocsURL:     "https://instabox.sh/docs",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsStopResume: true,
+				SupportsFork:       true,
+				SupportsPortProxy:  true,
+				SupportsDesktopURL: true,
+				SupportsBrowserURL: true,
+			},
+		}
 	case protocol.SandboxProviderDocker:
 		return protocol.SandboxProviderInfo{
 			ID:          protocol.SandboxProviderDocker,
@@ -106,6 +123,8 @@ func sandboxProviderDisplayName(id protocol.SandboxProviderID, fallback string) 
 	switch id {
 	case protocol.SandboxProviderBoat:
 		return "boat.dev"
+	case protocol.SandboxProviderInstaBox:
+		return "InstaBox"
 	case protocol.SandboxProviderDocker:
 		return "Docker / OrbStack"
 	default:
@@ -328,8 +347,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-auto-sleep",
 			"Sandbox auto-sleep",
-			"Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
-			"sandbox docker boat auto sleep idle vm container captain wake",
+			"Sleep idle Docker, Boat and InstaBox sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			"sandbox docker boat instabox auto sleep idle vm container captain wake",
 			q,
 			pal,
 			func() {
@@ -351,7 +370,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			"dev-crew-vm-limit",
 			"Crew VM limit",
 			"How many crew VMs the hub may keep running at once. Crew threads that share a VM count once.",
-			"crew captain vm sandbox limit maximum boat docker",
+			"crew captain vm sandbox limit maximum boat instabox docker",
 			q,
 			pal,
 			func() {
@@ -741,7 +760,7 @@ func linkedCaptainsForSandbox(st *state.AppState, sb protocol.SandboxInstance) [
 // Keep sleeping Boat machines visible so their state and Wake action remain
 // discoverable even when the stopped-container filter is collapsed.
 func showSandboxByDefault(st *state.AppState, sb protocol.SandboxInstance) bool {
-	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State != "deleted" {
+	if sb.ProviderID.IsCloudVM() && sb.State != "deleted" {
 		return true
 	}
 	if st != nil && st.SandboxInstanceStatus(sb).Label == "Waking" {
@@ -1043,18 +1062,18 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 					wakeKey := nonEmpty(sbHostID, sbID)
-					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
+					tracksWake := sbProv.IsCloudVM() || sbProv == protocol.SandboxProviderDocker
 					transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
 						sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
 					start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
-					if !transitioning && (sbProv != protocol.SandboxProviderBoat || sbStatus.CanWake || sb.State == "error" || sb.State == "running") {
+					if !transitioning && (!sbProv.IsCloudVM() || sbStatus.CanWake || sb.State == "error" || sb.State == "running") {
 						key, icon, label, access := "sb-stop-", "stop.fill", "Stop", "Stop"
 						if start {
 							key, icon, label, access = "sb-start-", "play.fill", "Start / Resume", "Start"
 							if isSleepingDocker || sbStatus.CanWake {
 								label = "Wake"
 							}
-							if sbProv == protocol.SandboxProviderBoat && sbStatus.CanWake {
+							if sbProv.IsCloudVM() && sbStatus.CanWake {
 								access = label
 							}
 						}
@@ -1098,7 +1117,8 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						}).Label(access + " " + sbName)
 					}
 
-					if sbProv == protocol.SandboxProviderBoat {
+					caps := sandboxCapabilities(st, sbProv)
+					if caps.SupportsDesktopURL {
 						deskLbl := "Desktop"
 						if streamBusyKey == sbID+":desktop" {
 							deskLbl = "Opening…"
@@ -1106,7 +1126,8 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						setButton("sb-desktop-"+sbID, "macwindow", deskLbl, false, func() {
 							openBoatStream("desktop", "Desktop")
 						}).Label("Desktop " + sbName)
-
+					}
+					if caps.SupportsBrowserURL {
 						browserLbl := "Browser"
 						if streamBusyKey == sbID+":browser" {
 							browserLbl = "Opening…"
@@ -1116,11 +1137,10 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						}).Label("Browser " + sbName)
 					}
 
-					caps := sandboxCapabilities(st, sbProv)
 					if caps.SupportsFork {
 						setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 							var res protocol.SandboxCreateResult
-							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+							hubRPC(st, state.ProvisionTimeoutFor(sbProv), func(ctx context.Context, hub state.Backend) error {
 								return hub.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
 									ProviderID: sbProv,
 									SandboxID:  sbID,
@@ -1180,7 +1200,7 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 
 					// The hub says whether a Boat machine that is out of reach can go.
 					host, _ := st.HostByID(sbHostID)
-					captainStays := len(linkedCaps) > 0 && (sbProv != protocol.SandboxProviderBoat || host != nil && host.Status == protocol.HostStatusOnline)
+					captainStays := len(linkedCaps) > 0 && (!sbProv.IsCloudVM() || host != nil && host.Status == protocol.HostStatusOnline)
 					delBtn := setButton("sb-del-"+sbID, "trash", "Delete", true, func() {
 						if captainStays {
 							return
@@ -1332,7 +1352,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 							ss.SandboxCreating.Set(true)
 							var res protocol.SandboxCreateResult
-							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+							hubRPC(st, state.ProvisionTimeoutFor(params.ProviderID), func(ctx context.Context, hub state.Backend) error {
 								return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 							}, func(err error) {
 								ss.SandboxCreating.Set(false)

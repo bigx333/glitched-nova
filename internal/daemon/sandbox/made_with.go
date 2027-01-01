@@ -142,10 +142,11 @@ func (r *Registry) recordLogins(ctx context.Context, a Adapter, creds map[string
 }
 
 func otherLogin(provider protocol.SandboxProviderID, name string) error {
+	how := provider.HowToSignIn(name)
 	if name == "" {
-		return fmt.Errorf("%w: the login that is signed in can't use it. To use it, %s in Settings > Machines & sandboxes", ErrOtherLogin, provider.HowToSignIn(""))
+		return fmt.Errorf("%w: the login that is signed in can't use it. %s in Settings > Machines & sandboxes", ErrOtherLogin, strings.ToUpper(how[:1])+how[1:])
 	}
-	return fmt.Errorf("%w: %s in Settings > Machines & sandboxes to use it", ErrOtherLogin, provider.HowToSignIn(name))
+	return fmt.Errorf("%w: %s in Settings > Machines & sandboxes to use it", ErrOtherLogin, how)
 }
 
 // Login implements loginNamer.

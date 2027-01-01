@@ -51,6 +51,7 @@ type mockSandboxAdapter struct {
 	sandboxes        map[string]protocol.SandboxInstance
 	snapshots        []protocol.SandboxSnapshot
 	startCalls       atomic.Int32
+	knocks           atomic.Int32 // requests to the machines, through edgeEndpoint
 	stopCalls        atomic.Int32
 	failStop         atomic.Bool
 	failGet          atomic.Bool
@@ -400,6 +401,7 @@ func (m *mockSandboxAdapter) edgeEndpoint(novadURL string) sandbox.EndpointInfo 
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ErrorLog = log.New(io.Discard, "", 0)
 		edge = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m.knocks.Add(1)
 			if r.Header.Get("Cookie") != cookie {
 				http.Error(w, "the provider wants its cookie", http.StatusUnauthorized)
 				return
@@ -3413,7 +3415,7 @@ func TestPairingRedeemHardening(t *testing.T) {
 func TestSandboxWhoseStopFailedStaysConnected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderDocker, protocol.SandboxProviderBoat} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderDocker, protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox} {
 		t.Run(string(providerID), func(t *testing.T) {
 			adapter := newMockSandboxAdapter(t, providerID, startTestServer(t))
 			hubDir := t.TempDir()
