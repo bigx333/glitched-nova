@@ -313,7 +313,7 @@ func testStepsOfLaterMessages(t *testing.T, scrolled bool) {
 	if scrolled {
 		st.LoadEarlierItems(hub.thread, "s00000", nil)
 	}
-	for n := range 2 {
+	for n := range 3 {
 		message = hub.message(n + 2)
 		newest()
 		for range 140 {
