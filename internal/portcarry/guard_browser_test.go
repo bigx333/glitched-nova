@@ -68,6 +68,116 @@ const form = document.createElement("form"); form.action = "http://" + other + "
 document.documentElement.append(form); form.submit();
 })()</script>`
 
+// A browser is a Chrome that has shown that it works.
+type browser struct {
+	cmd      *exec.Cmd
+	out      string // the file with what it prints
+	began    time.Time
+	devtools string
+}
+
+// startBrowser starts Chrome with a profile and waits until it has loaded a page that
+// clears stored data. Chrome does that only about 3 s after its start, which no flag
+// changes, and on a busy machine it has hung. One that hangs is ended, and another gets
+// a go, with a profile of its own unless it has to be the one of a Chrome before.
+func startBrowser(t *testing.T, chrome, profile string) (b *browser, with string) {
+	t.Helper()
+	const tries, limit = 3, 20 * time.Second
+	var printed []string
+	for range tries {
+		with = profile
+		if with == "" {
+			own, err := os.MkdirTemp("", "nova-chrome-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(own) }) // What is left of one that was killed may still write.
+			with = own
+		}
+		b = launch(t, chrome, with, limit)
+		if b.devtools != "" {
+			return b, with
+		}
+		_ = b.cmd.Process.Kill()
+		_ = b.cmd.Wait()
+		printed = append(printed, b.printed())
+		t.Logf("Chrome loads no page after %s", limit)
+	}
+	t.Fatalf("Chrome didn't come up in %d tries. It printed:\n%s", tries, strings.Join(printed, "\n---\n"))
+	return nil, ""
+}
+
+// launch starts Chrome. It has no devtools if it isn't up within the limit.
+func launch(t *testing.T, chrome, profile string, limit time.Duration) *browser {
+	t.Helper()
+	up := make(chan struct{}, 10)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Clear-Site-Data", `"storage"`) // Only of this server.
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<script>fetch("/up")</script>`)
+		case "/up":
+			up <- struct{}{}
+		}
+	}))
+	defer ts.Close()
+	out, err := os.Create(filepath.Join(t.TempDir(), "chrome.log")) // A pipe would keep Wait until each process of it is gone.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	b := &browser{out: out.Name(), began: time.Now(), cmd: exec.Command(chrome, "--headless=new", "--enable-logging=stderr", "--no-sandbox", "--disable-gpu", "--no-first-run",
+		"--remote-debugging-port=0", "--user-data-dir="+profile, ts.URL)}
+	b.cmd.Stdout, b.cmd.Stderr = out, out
+	if err := b.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-up:
+		if _, at, ok := strings.Cut(b.log(), "DevTools listening on ws://"); ok {
+			b.devtools, _, _ = strings.Cut(at, "/")
+		}
+	case <-time.After(limit):
+	}
+	return b
+}
+
+// open goes to an address in a new tab, as if the user had typed it.
+func (b *browser) open(ctx context.Context, address string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+b.devtools+"/json/new?"+address, nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("Chrome opens no tab: %s", res.Status)
+	}
+	return nil
+}
+
+func (b *browser) log() string {
+	raw, _ := os.ReadFile(b.out)
+	return string(raw)
+}
+
+// printed is the end of the log, for whoever reads why the test failed.
+func (b *browser) printed() string {
+	lines := slices.DeleteFunc(strings.Split(b.log(), "\n"), func(l string) bool { return strings.Contains(l, ":dbus/") })
+	return b.began.Format("started at 15:04:05\n") + strings.Join(lines[max(0, len(lines)-60):], "\n")
+}
+
+func (b *browser) close() {
+	time.Sleep(time.Second) // for what it writes
+	_ = b.cmd.Process.Signal(os.Interrupt)
+	defer time.AfterFunc(10*time.Second, func() { _ = b.cmd.Process.Kill() }).Stop() // One that hangs.
+	_ = b.cmd.Wait()
+}
+
 // In a real browser, a page finds nothing of the one before it at the same
 // address, and can't take the cookie to another port. If something can't be
 // deleted, it isn't shown.
@@ -86,7 +196,7 @@ func TestGuardInABrowser(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { away <- r.URL.Path }))
 	defer other.Close()
 	_, otherPort, _ := net.SplitHostPort(other.Listener.Addr().String())
-	profile, port := t.TempDir(), 0
+	profile, port := "", 0
 
 	var last *Guarded
 	// show returns what the page of a server says once it is done, what the server
@@ -128,33 +238,23 @@ func TestGuardInABrowser(t *testing.T) {
 		} else {
 			port = now
 		}
-		out, err := os.Create(filepath.Join(t.TempDir(), "chrome.log")) // A pipe would keep Wait until each process of it is gone.
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
-		cmd := exec.Command(chrome, "--headless=new", "--enable-logging=stderr", "--no-sandbox", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0",
-			"--user-data-dir="+profile, g.Address(url.URL{Path: "/"}))
-		cmd.Stdout, cmd.Stderr = out, out
-		began := time.Now()
-		if err := cmd.Start(); err != nil {
-			t.Skip(err)
-		}
-		defer func() {
-			time.Sleep(time.Second) // for what it writes
-			_ = cmd.Process.Signal(os.Interrupt)
-			_ = cmd.Wait()
-		}()
+		var b *browser
+		b, profile = startBrowser(t, chrome, profile)
+		defer b.close()
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		defer cancel()
+		opened := b.open(ctx, g.Address(url.URL{Path: "/"}))
 		select {
 		case got := <-said:
 			return got, true, nil, ""
-		case <-time.After(wait):
+		case <-ctx.Done():
 			for range len(hit) {
 				asked = append(asked, <-hit)
 			}
-			raw, _ := os.ReadFile(out.Name())
-			lines := slices.DeleteFunc(strings.Split(string(raw), "\n"), func(l string) bool { return strings.Contains(l, ":dbus/") })
-			return nil, false, asked, began.Format("started at 15:04:05\n") + strings.Join(lines[max(0, len(lines)-60):], "\n")
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return nil, false, asked, fmt.Sprintf("%s\nopened at %s (%v), got the page that deletes: %v, is past it: %v",
+				b.printed(), time.Now().Add(-wait).Format("15:04:05"), opened, g.after || g.wiped, g.wiped)
 		}
 	}
 	for _, name := range []string{"one", "two"} {
@@ -170,12 +270,13 @@ func TestGuardInABrowser(t *testing.T) {
 	real := wipePage
 	defer func() { wipePage = real }()
 	wipePage = strings.Replace(real, "(async () => {", `indexedDB.databases = async () => [{ name: "stuck" }]; (async () => {`, 1)
-	if _, _, asked, _ := show("three", 5*time.Second); len(asked) > 0 {
+	_, _, asked, printed := show("three", 5*time.Second)
+	if len(asked) > 0 {
 		t.Errorf("it is shown though something is left: %q", asked)
 	}
 	last.mu.Lock()
 	defer last.mu.Unlock()
 	if !last.after || last.ticket == "" || last.wiped {
-		t.Error("the browser didn't get the page that deletes")
+		t.Errorf("the browser didn't get the page that deletes. Chrome printed:\n%s", printed)
 	}
 }
