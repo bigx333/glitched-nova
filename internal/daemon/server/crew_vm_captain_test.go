@@ -60,14 +60,22 @@ func (f *vmCaptainFixture) start(t *testing.T, p protocol.CrewStartParams) proto
 	return *th
 }
 
-// giveKirkFullAccess is the user's raise, once the Captain can use it. News of
-// its crew can start a turn by itself, and a turn keeps the access it began with.
+// giveKirkFullAccess is the user's raise, once the Captain can use it.
 func (f *vmCaptainFixture) giveKirkFullAccess(t *testing.T) {
 	t.Helper()
 	full := protocol.PermissionFullAccess
 	if _, err := f.app.ThreadUpdate(t.Context(), protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
 		t.Fatal(err)
 	}
+	f.waitNoLowerTurn(t)
+}
+
+// waitNoLowerTurn is for after the Captain's machine has it with full access. News
+// of its crew can start a turn by itself, and a turn keeps the access it began
+// with. A message that the user queued with less can still start such a turn.
+func (f *vmCaptainFixture) waitNoLowerTurn(t *testing.T) {
+	t.Helper()
+	full := protocol.PermissionFullAccess
 	eventually(t, 20*time.Second, func() bool {
 		own, err := f.vms[0].Store().GetThread(t.Context(), f.kirk.ID)
 		if err != nil {
@@ -294,6 +302,7 @@ func TestVMReachesOnlyItsOwnCrew(t *testing.T) {
 	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
 		t.Fatal(err)
 	}
+	f.waitNoLowerTurn(t) // The refusal has to be the hub's.
 	p := crewParams("Helper")
 	p.ShareWith, p.PermissionMode = painter.ID, full
 	_, err := f.agent.CaptainCrewStart(ctx, p)
@@ -627,7 +636,10 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 	eventually(t, 20*time.Second, func() bool {
 		var err error
 		mate, err = f.agent.ThreadGet(ctx, mateID)
-		return err == nil
+		if err != nil && !strings.Contains(err.Error(), "still starting") {
+			t.Fatal(err)
+		}
+		return err == nil && mate.Status != "starting"
 	}, "the mate doesn't start")
 	if mate.PermissionMode != full {
 		t.Errorf("the mate = %+v", mate)
@@ -644,6 +656,7 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 		wantRefusal(t, when, err, protocol.ErrCodeForbidden, "exceeds ceiling")
 	}
 	onVM()
+	f.waitNoLowerTurn(t) // The refusal has to be the hub's.
 	refused("on the VM's word")
 	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
 		t.Fatal(err)
