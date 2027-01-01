@@ -3200,27 +3200,34 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
-	goes, err := s.deletionPreview(ctx, []string{p.ID})
+	var th protocol.Thread
+	err := s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
+		goes, err := s.deletionPreview(ctx, []string{p.ID})
+		if err != nil {
+			return err
+		}
+		if err := errUnlessAgreedToAll(p, goes); err != nil {
+			return err
+		}
+		th, err = s.store.GetThread(ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		s.untrackNewbornCaptain(p.ID)
+		if th.Kind == protocol.ThreadKindCaptain {
+			s.releaseCrew(ctx, p.ID)
+		}
+		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
+			return err
+		}
+		s.engine.ClearPromptSuggestion(p.ID)
+		s.engine.CleanupThreadMCPConfig(p.ID)
+		s.engine.DeleteThreadSecrets(p.ID)
+		s.engine.WithdrawAsksAbout(ctx, p.ID)
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	if err := errUnlessAgreedToAll(p, goes); err != nil {
-		return err
-	}
-	s.untrackNewbornCaptain(p.ID)
-	th, _ := s.store.GetThread(ctx, p.ID)
-	if th.Kind == protocol.ThreadKindCaptain {
-		s.releaseCrew(ctx, p.ID)
-	}
-	_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
-	if err := s.cleanupSubagents(ctx, th, &p); err != nil {
-		return err
-	}
-	s.engine.ClearPromptSuggestion(p.ID)
-	s.engine.CleanupThreadMCPConfig(p.ID)
-	s.engine.DeleteThreadSecrets(p.ID)
-	s.engine.WithdrawAsksAbout(ctx, p.ID)
-	if err := s.engine.DeleteThreadRecord(ctx, p.ID, func(copies []protocol.WorkLoss) error { return errUnlessAgreed(p, copies) }); err != nil {
 		return err
 	}
 	if th.Subagent != nil {
@@ -4204,12 +4211,15 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 		})
 	}
 
-	_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
-	s.engine.CleanupThreadMCPConfig(watched.id)
-	s.engine.DeleteThreadSecrets(watched.id)
-	s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
-	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func(copies []protocol.WorkLoss) error {
-		return errUnlessAgreed(protocol.ThreadDeleteParams{}, copies)
+	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func() error {
+		if err := errUnlessAgreed(protocol.ThreadDeleteParams{}, s.snapshots.RollbackLosses(watched.id)); err != nil {
+			return err
+		}
+		_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
+		s.engine.CleanupThreadMCPConfig(watched.id)
+		s.engine.DeleteThreadSecrets(watched.id)
+		s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
+		return nil
 	}); derr != nil {
 		return
 	}
