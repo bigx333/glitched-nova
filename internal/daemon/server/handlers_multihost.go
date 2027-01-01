@@ -715,15 +715,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return st, nil
 
-	case protocol.MethodSandboxStarts:
-		p, err := decodeParams[protocol.SandboxStartsParams](req.Params)
+	case protocol.MethodSandboxAccount:
+		p, err := decodeParams[protocol.SandboxAccountParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
-		if !s.sandboxes.CountsStarts(p.ProviderID) {
-			return protocol.SandboxStarts{}, nil
-		}
-		return s.startsToday(ctx, p.ProviderID)
+		return s.sandboxAccount(ctx, p.ProviderID)
 
 	case protocol.MethodSandboxGitHubAccess:
 		p, err := decodeParams[protocol.SandboxGitHubAccessParams](req.Params)

@@ -32,7 +32,7 @@ type refusal struct {
 }
 
 type mockMobileBackend struct {
-	sandboxStarts protocol.SandboxStarts
+	sandboxAccount protocol.SandboxAccount
 	afterPlan protocol.PermissionMode // what a thread gets back
 	state.BaseBackend
 
@@ -120,8 +120,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 				{ID: "p3", Name: "iPhone", System: protocol.PushSystemIOS, SeenAt: time.Now()},
 			},
 		}, result)
-	case protocol.MethodSandboxStarts:
-		return copyJSON(m.sandboxStarts, result)
+	case protocol.MethodSandboxAccount:
+		return copyJSON(m.sandboxAccount, result)
 	case protocol.MethodSandboxGitHubAccess:
 		return copyJSON(m.githubAccess, result)
 	case protocol.MethodSearchFiles:

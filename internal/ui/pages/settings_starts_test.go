@@ -15,7 +15,7 @@ import (
 func TestStartsLeftInSettings(t *testing.T) {
 	b := newRecordingBackend()
 	wallet := 4.2
-	b.sandboxStarts = protocol.SandboxStarts{PerDay: 200, Left: 37, WalletDollars: &wallet}
+	b.sandboxAccount = protocol.SandboxAccount{StartsPerDay: 200, StartsLeft: 37, WalletDollars: &wallet}
 	st := seedPagesTestStateWithBackend(b)
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Available: true, Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
 	pg := pages.NewPages()

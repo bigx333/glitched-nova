@@ -348,11 +348,14 @@ func (a *BoatAdapter) resume(ctx context.Context, creds map[string]string, id st
 	return inst, gerr == nil, gerr
 }
 
-// StartsToday implements StartCounter. It only reads: what an extra start does is for
-// the user to choose at boat.dev.
-func (a *BoatAdapter) StartsToday(ctx context.Context, creds map[string]string) (protocol.SandboxStarts, error) {
+// CountsStarts implements StartCounter.
+func (a *BoatAdapter) CountsStarts() {}
+
+// Account implements AccountReader. It only reads: what an extra start does is for the
+// user to choose at boat.dev.
+func (a *BoatAdapter) Account(ctx context.Context, creds map[string]string) (protocol.SandboxAccount, error) {
 	if err := a.requireKey(creds); err != nil {
-		return protocol.SandboxStarts{}, err
+		return protocol.SandboxAccount{}, err
 	}
 	var resp struct {
 		Starts *struct {
@@ -368,17 +371,14 @@ func (a *BoatAdapter) StartsToday(ctx context.Context, creds map[string]string) 
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 	if _, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodGet, baseURL+"/limits", a.headers(creds), nil, &resp); err != nil {
-		return protocol.SandboxStarts{}, err
+		return protocol.SandboxAccount{}, err
 	}
-	var out protocol.SandboxStarts
+	var out protocol.SandboxAccount
 	if resp.Wallet != nil {
 		out.WalletDollars = resp.Wallet.Balance
 	}
-	switch s := resp.Starts; {
-	case s == nil:
-		return out, errors.New("boat.dev didn't say how many starts are left")
-	case s.Day != nil && !s.Unlimited:
-		out.PerDay, out.Left = s.Day.Limit, max(s.Day.Remaining, 0)
+	if s := resp.Starts; s != nil && s.Day != nil && !s.Unlimited {
+		out.StartsPerDay, out.StartsLeft = s.Day.Limit, max(s.Day.Remaining, 0)
 	}
 	return out, nil
 }

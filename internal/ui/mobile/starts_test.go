@@ -10,7 +10,7 @@ import (
 
 func TestPhoneShowsStartsLeft(t *testing.T) {
 	wallet := 4.2
-	be := &mockMobileBackend{sandboxStarts: protocol.SandboxStarts{PerDay: 200, Left: 37, WalletDollars: &wallet}}
+	be := &mockMobileBackend{sandboxAccount: protocol.SandboxAccount{StartsPerDay: 200, StartsLeft: 37, WalletDollars: &wallet}}
 	st := seededAppState(be, &mockMobileHubs{})
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Available: true, Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
 	five := 5

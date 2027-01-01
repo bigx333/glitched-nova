@@ -407,7 +407,7 @@ func TestMultiHostAndSandboxMethodScopes(t *testing.T) {
 		MethodSandboxSnapshotList,
 		MethodSandboxExec,
 		MethodSandboxGitHubAccess,
-		MethodSandboxStarts,
+		MethodSandboxAccount,
 		MethodThreadMoveHost,
 	}
 	for _, m := range fullOnly {

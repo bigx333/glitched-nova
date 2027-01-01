@@ -490,17 +490,22 @@ func (r *Registry) CountsStarts(providerID protocol.SandboxProviderID) bool {
 	return err == nil && ok
 }
 
-// StartsToday asks a provider that counts starts how many are left.
-func (r *Registry) StartsToday(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxStarts, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+// Account asks the provider what the account has left or uses. It is empty if the
+// provider doesn't implement AccountReader.
+func (r *Registry) Account(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxAccount, error) {
+	a, err := r.Adapter(providerID)
 	if err != nil {
-		return protocol.SandboxStarts{}, err
+		return protocol.SandboxAccount{}, err
 	}
-	sc, ok := a.(StartCounter)
+	reader, ok := a.(AccountReader)
 	if !ok {
-		return protocol.SandboxStarts{}, fmt.Errorf("%s doesn't count starts", providerID)
+		return protocol.SandboxAccount{}, nil
 	}
-	return sc.StartsToday(ctx, creds)
+	_, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return protocol.SandboxAccount{}, err
+	}
+	return reader.Account(ctx, creds)
 }
 
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.

@@ -140,10 +140,17 @@ type KeepAliver interface {
 	KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error
 }
 
+// AccountReader is an optional interface for providers that tell what the account has
+// left or uses.
+type AccountReader interface {
+	Account(ctx context.Context, creds map[string]string) (protocol.SandboxAccount, error)
+}
+
 // StartCounter is an optional interface for providers that allow only so many starts
-// a day, or charge for them.
+// a day, or charge for them. Their sandboxes stay up longer, by StartsLeft in Account.
 type StartCounter interface {
-	StartsToday(ctx context.Context, creds map[string]string) (protocol.SandboxStarts, error)
+	AccountReader
+	CountsStarts()
 }
 
 // TTLStarter is an optional interface for providers whose start/resume

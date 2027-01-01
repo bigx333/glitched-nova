@@ -129,7 +129,7 @@ const (
 	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
 	MethodSandboxGitHubAccess      = "sandbox.githubAccess"
-	MethodSandboxStarts            = "sandbox.starts"
+	MethodSandboxAccount           = "sandbox.account"
 
 	// launch.*
 	MethodLaunchStart   = "launch.start"
@@ -2480,9 +2480,9 @@ type SandboxDeleteCredentialsParams struct {
 	ProviderID SandboxProviderID `json:"providerId"`
 }
 
-// SandboxStartsParams asks for the SandboxStarts of a provider, which are zero if it
-// counts none. The hub asks the provider each time.
-type SandboxStartsParams struct {
+// SandboxAccountParams asks for the SandboxAccount at a provider, which is empty if
+// that tells nothing. The hub asks the provider each time.
+type SandboxAccountParams struct {
 	ProviderID SandboxProviderID `json:"providerId"`
 }
 

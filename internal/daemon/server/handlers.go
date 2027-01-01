@@ -587,7 +587,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodSandboxOAuthStatus,
 		protocol.MethodSandboxOAuthDisconnect,
 		protocol.MethodSandboxExec,
-		protocol.MethodSandboxStarts,
+		protocol.MethodSandboxAccount,
 		protocol.MethodSandboxGitHubAccess:
 		return s.handleSandboxRPC(ctx, req)
 

@@ -354,11 +354,11 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		ui.Show(func() bool {
 			st.Track(state.DomainData)
 			mins := st.Preferences.EffectiveSandboxAutoSleepMinutes()
-			return ss.boatStarts.Get().Few() && st.Preferences.SandboxAutoSleepChosen() && mins > 0 && mins < protocol.FewStartsAutoSleepMinutes
+			return ss.sandboxAccounts.Get()[boatID].FewStarts() && st.Preferences.SandboxAutoSleepChosen() && mins > 0 && mins < protocol.FewStartsAutoSleepMinutes
 		}, func() {
 			theme.Small.Apply(ui.Text(func() string {
-				s := ss.boatStarts.Get()
-				return fmt.Sprintf("Only %d of %d boat.dev starts are left today. A longer time, or Auto, would save some.", s.Left, s.PerDay)
+				a := ss.sandboxAccounts.Get()[boatID]
+				return fmt.Sprintf("Only %d of %d boat.dev starts are left today. A longer time, or Auto, would save some.", a.StartsLeft, a.StartsPerDay)
 			})).Key("set-sandbox-few-starts").
 				Style(style.Width(style.Fill), style.Padding(0, theme.Space16, theme.Space12, theme.Space16), style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }))
 		})

@@ -38,17 +38,17 @@ func (s *Server) sandboxIdleTime(meta *protocol.HostSandboxMeta, prefs protocol.
 	return threshold, disabled, explicit
 }
 
-// startsToday asks the provider how many starts are left, and remembers it for
-// fewStartsLeft.
-func (s *Server) startsToday(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxStarts, error) {
+// sandboxAccount asks the provider what the account has, and remembers for
+// fewStartsLeft whether it has few starts.
+func (s *Server) sandboxAccount(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxAccount, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	starts, err := s.sandboxes.StartsToday(ctx, providerID)
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("starts left at the sandbox provider", "provider", providerID, "err", err)
+	account, err := s.sandboxes.Account(ctx, providerID)
+	if err != nil {
+		slog.Warn("account at the sandbox provider", "provider", providerID, "err", err)
 	}
-	s.knownStarts.Store(providerID, knownStarts{time.Now(), err == nil && starts.Few()})
-	return starts, err
+	s.knownStarts.Store(providerID, knownStarts{time.Now(), err == nil && account.FewStarts()})
+	return account, err
 }
 
 // fewStartsLeft reports whether few starts are left. It is false if the provider
@@ -57,8 +57,8 @@ func (s *Server) fewStartsLeft(ctx context.Context, providerID protocol.SandboxP
 	if known, ok := s.knownStarts.Load(providerID); ok && time.Since(known.(knownStarts).at) < startsAskedEvery {
 		return known.(knownStarts).few
 	}
-	starts, err := s.startsToday(ctx, providerID)
-	return err == nil && starts.Few()
+	account, err := s.sandboxAccount(ctx, providerID)
+	return err == nil && account.FewStarts()
 }
 
 // --- Room under the limit on crew VMs ---

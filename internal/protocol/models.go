@@ -1999,7 +1999,7 @@ const DefaultSandboxAutoSleepMinutes = 5
 // is saved is worth more than the time that the machine stays up for it.
 const (
 	CountedStartsAutoSleepMinutes = 20
-	FewStartsAutoSleepMinutes     = 60 // while SandboxStarts.Few
+	FewStartsAutoSleepMinutes     = 60 // while SandboxAccount.FewStarts
 )
 
 // SandboxAutoSleepChosen reports whether the user has chosen a time, which then
@@ -2008,17 +2008,19 @@ func (p AppPreferences) SandboxAutoSleepChosen() bool {
 	return p.SandboxAutoSleepMinutes != nil || p.DockerAutoSleepMinutes != nil
 }
 
-// SandboxStarts is what a provider that counts the starts of machines still allows
-// within a day.
-type SandboxStarts struct {
-	PerDay int `json:"perDay,omitempty"` // 0 if there is no limit
-	Left   int `json:"left"`
+// SandboxAccount is what the account at a sandbox provider has left or uses. What the
+// provider doesn't say, or has no limit for, is left out.
+type SandboxAccount struct {
+	// StartsLeft is how many of StartsPerDay machines may still start within a day.
+	// It says nothing without StartsPerDay.
+	StartsPerDay int `json:"startsPerDay,omitempty"`
+	StartsLeft   int `json:"startsLeft,omitempty"`
 	// WalletDollars is what the account has for what its plan doesn't include.
 	WalletDollars *float64 `json:"walletDollars,omitempty"`
 }
 
-// Few reports whether less than a third is left.
-func (s SandboxStarts) Few() bool { return s.Left*3 < s.PerDay }
+// FewStarts reports whether less than a third of the day's starts is left.
+func (a SandboxAccount) FewStarts() bool { return a.StartsLeft*3 < a.StartsPerDay }
 
 // DefaultDockerAutoSleepMinutes is a backwards-compatible alias for
 // DefaultSandboxAutoSleepMinutes.

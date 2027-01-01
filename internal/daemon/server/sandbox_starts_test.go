@@ -22,13 +22,15 @@ type countingBoat struct {
 	asked atomic.Int32
 }
 
-func (a *countingBoat) StartsToday(context.Context, map[string]string) (protocol.SandboxStarts, error) {
+func (a *countingBoat) CountsStarts() {}
+
+func (a *countingBoat) Account(context.Context, map[string]string) (protocol.SandboxAccount, error) {
 	a.asked.Add(1)
 	left := int(a.left.Load())
 	if left < 0 {
-		return protocol.SandboxStarts{}, errors.New("no answer")
+		return protocol.SandboxAccount{}, errors.New("no answer")
 	}
-	return protocol.SandboxStarts{PerDay: 200, Left: left}, nil
+	return protocol.SandboxAccount{StartsPerDay: 200, StartsLeft: left}, nil
 }
 
 func newCountingHub(t *testing.T, left int) *sleepyHub {
@@ -136,15 +138,17 @@ func TestTheProvidersTimerLeavesTheHour(t *testing.T) {
 	}
 }
 
-func TestStartsLeftForTheApps(t *testing.T) {
+func TestSandboxAccountForTheApps(t *testing.T) {
 	t.Parallel()
 	h := newCountingHub(t, 37)
-	var got protocol.SandboxStarts
-	if err := h.cli.Call(t.Context(), protocol.MethodSandboxStarts, protocol.SandboxStartsParams{ProviderID: h.provider}, &got); err != nil || got.Left != 37 || got.PerDay != 200 {
+	var got protocol.SandboxAccount
+	if err := h.cli.Call(t.Context(), protocol.MethodSandboxAccount, protocol.SandboxAccountParams{ProviderID: h.provider}, &got); err != nil || got.StartsLeft != 37 || got.StartsPerDay != 200 {
 		t.Errorf("starts: %+v %v", got, err)
 	}
-	if err := h.cli.Call(t.Context(), protocol.MethodSandboxStarts, protocol.SandboxStartsParams{ProviderID: protocol.SandboxProviderDocker}, &got); err != nil {
-		t.Errorf("a provider that counts none: %v", err)
+	silent := newSleepyHub(t, protocol.SandboxProviderBoat)
+	got = protocol.SandboxAccount{}
+	if err := silent.cli.Call(t.Context(), protocol.MethodSandboxAccount, protocol.SandboxAccountParams{ProviderID: silent.provider}, &got); err != nil || got != (protocol.SandboxAccount{}) {
+		t.Errorf("a provider that tells nothing: %+v %v", got, err)
 	}
 }
 
