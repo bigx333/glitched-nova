@@ -67,6 +67,22 @@ func newCardRig(t *testing.T, steers bool, scripts ...provider.MockTurnScript) *
 	return r
 }
 
+// restart keeps the store, but recovers on a fresh engine before starting
+// its workers, in the same order as Server.Start.
+func (r *cardRig) restart() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	if err := r.eng.Shutdown(ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	r.mock = provider.NewMockAdapter()
+	r.eng = newCardEngine(r.t, r.st, r.mock)
+	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(ctx)
+}
+
 func (r *cardRig) start() {
 	r.t.Helper()
 	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "work"}); err != nil {

@@ -241,9 +241,7 @@ func TestRepeatOfASecretAnswerThatWasntTaken(t *testing.T) {
 			t.Errorf("try %d: answered %v, %v", i+1, answered, err)
 		}
 	}
-	if _, err := r.eng.RecoverOnBoot(t.Context()); err != nil { // It can't close it either.
-		t.Fatal(err)
-	}
+	r.restart() // The new daemon can't close it either.
 	if _, answered, err := r.eng.AnswerRequest(t.Context(), "cmd", protocol.RequestResolveParams{ID: card.ID, Resolution: secretAnswer}); err != nil || answered {
 		t.Errorf("after a restart: answered %v, %v", answered, err)
 	}

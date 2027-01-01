@@ -36,7 +36,8 @@ func codexPlanThread(t *testing.T, behavior string) (*Engine, protocol.Thread, s
 	testscript.Write(t, bin, `#!/bin/sh
 n=0
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  id=${line#*'"id":'} # Without another process, which takes long on a busy machine.
+  id=${id%%[!0-9]*}
   case "$line" in
   *'"method":"collaborationMode/list"'*)
     printf '{"id":%s,"result":{"data":[{"mode":"plan"},{"mode":"default"}]}}\n' "$id" ;;
@@ -193,7 +194,7 @@ func TestCodexPlanMissingSandbox(t *testing.T) {
 	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 5*time.Second, func() bool {
+	waitUntil(t, 30*time.Second, func() bool {
 		runs, _ := eng.store.ListRuns(ctx, th.ID)
 		return len(runs) == 1 && runs[0].Status == protocol.RunStatusFailed
 	}, "missing sandbox did not fail the run")

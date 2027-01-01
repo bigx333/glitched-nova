@@ -13,6 +13,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -158,26 +159,32 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 // Only the call that asked can take the answer. Without it the question closes,
 // instead of the answer going out as a message, which is stored.
 func TestSecretAnswerWithoutItsCallIsNotUsed(t *testing.T) {
-	ctx := t.Context()
-	r := newCardRig(t, true, heldTurn())
 	for name, late := range map[string]bool{"open": false, "closed by a restart": true} {
-		req, err := r.eng.CreateRuntimeRequest(ctx, protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: protocol.RequestKindClarify, Questions: asksSecret().Requests[0].Questions})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if late {
-			if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newCardRig(t, true, heldTurn())
+			req, err := r.eng.CreateRuntimeRequest(ctx, protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: protocol.RequestKindClarify, Questions: asksSecret().Requests[0].Questions})
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		got, answered, err := r.eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
-		if err != nil || answered || got.Status != protocol.RequestStatusDismissed {
-			t.Errorf("%s: answered %v, %s, %v", name, answered, got.Status, err)
-		}
-	}
-	msgs, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
-	if err != nil || len(msgs.Messages) != 0 {
-		t.Errorf("messages %+v, %v", msgs.Messages, err)
+			if late {
+				r.restart()
+				if card, err := r.st.GetRuntimeRequest(ctx, req.ID); err != nil || card.Status != protocol.RequestStatusDismissed {
+					t.Fatalf("after recovery the question is %s, %v", card.Status, err)
+				}
+			}
+			got, answered, err := r.eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
+			if err != nil || answered || got.Status != protocol.RequestStatusDismissed {
+				t.Errorf("answered %v, %s, %v", answered, got.Status, err)
+			}
+			if state, err := r.st.RequestAnswerState(ctx, req.ID); err != nil || state != store.AnswerNone {
+				t.Errorf("answer state %q, %v", state, err)
+			}
+			msgs, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
+			if err != nil || len(msgs.Messages) != 0 || len(msgs.Queue) != 0 {
+				t.Errorf("%d messages and %d queued, %v", len(msgs.Messages), len(msgs.Queue), err)
+			}
+		})
 	}
 }
 

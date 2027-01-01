@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,5 +111,73 @@ func TestCodexOnlyOffersFinishedPlan(t *testing.T) {
 		if len(evs) != 2 || evs[0].RuntimeRequest == nil || evs[0].RuntimeRequest.Request.Status != protocol.RequestStatusCanceled || evs[1].TurnCompleted == nil || evs[1].TurnCompleted.Outcome != "interrupted" {
 			t.Errorf("stop: %+v", evs)
 		}
+	}
+}
+
+// watchedInput calls closing before it closes.
+type watchedInput struct {
+	io.WriteCloser
+	closing func()
+}
+
+func (w watchedInput) Close() error {
+	w.closing()
+	return w.WriteCloser.Close()
+}
+
+// If Codex can't begin to carry out the plan, its session is closed. It may quit at
+// once and without an error then, so by that time the turn has to have failed.
+func TestCodexPlanFailsBeforeItsSessionCloses(t *testing.T) {
+	for name, wait := range map[string]time.Duration{"no sandbox": 5 * time.Second, "no answer": 300 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "codex")
+			testscript.Write(t, bin, `#!/bin/sh
+while IFS= read -r line; do
+  id=${line#*'"id":'}
+  id=${id%%[!0-9]*}
+  case "$line" in
+  *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"own"},"model":"gpt-x"}}\n' "$id" ;;
+  *'"method":"collaborationMode/list"'*) printf '{"id":%s,"result":{"data":[{"mode":"plan"},{"mode":"default"}]}}\n' "$id" ;;
+  *'"method":"turn/start"'*)
+    printf '{"id":%s,"result":{"turn":{"id":"t"}}}\n' "$id"
+    echo '{"method":"item/completed","params":{"threadId":"own","turnId":"t","item":{"id":"p","type":"plan","text":"Do it"}}}'
+    echo '{"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}' ;;
+  *'"method":"config/read"'*) [ "$CASE" = "no answer" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  *'"id":'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+`)
+			adapter := NewCodexAdapter(CodexConfig{BinaryPath: bin, Env: map[string]string{"CASE": name, "CODEX_HOME": dir}})
+			sess, err := adapter.StartSession(t.Context(), SessionRequest{PermissionMode: protocol.PermissionPlan}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+			if err := sess.SendTurn(t.Context(), TurnInput{Text: "Plan it"}); err != nil {
+				t.Fatal(err)
+			}
+			req := waitEvent(t, sess.Events(), EventRuntimeRequest, 10*time.Second).RuntimeRequest.Request
+			s := sess.(*codexSession)
+			open := make(chan string, 1)
+			s.writeMu.Lock()
+			s.stdin = watchedInput{s.stdin, func() {
+				s.stateMu.Lock()
+				defer s.stateMu.Unlock()
+				open <- s.activeTurnID
+			}}
+			s.writeMu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), wait)
+			defer cancel()
+			if err := s.RespondRequest(ctx, req.ID, map[string]any{"decision": "allow", "afterPlan": string(protocol.PermissionAutoEdit)}); err == nil {
+				t.Error("the plan began")
+			}
+			if turn := <-open; turn != "" {
+				t.Errorf("turn %s was still open as the session closed", turn)
+			}
+			if end := waitEvent(t, sess.Events(), EventTurnCompleted, 10*time.Second).TurnCompleted; end.Outcome != "error" || end.Error == "" {
+				t.Errorf("the turn ended as %+v", end)
+			}
+		})
 	}
 }

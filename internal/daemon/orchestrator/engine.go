@@ -843,8 +843,9 @@ func (e *Engine) ActiveRunCount() int {
 	return count
 }
 
-// ActiveRunCountForProvider returns the number of threads with an active
-// in-flight run or a starting session of providerID, trimmed and in any case.
+// ActiveRunCountForProvider returns how much of providerID, trimmed and in any
+// case, is at work: threads with an active in-flight run, and turns and sessions
+// that start. There is no gap between those, but one may count twice meanwhile.
 func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	target := strings.TrimSpace(providerID)
 	if target == "" {
@@ -3409,6 +3410,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
+	defer e.countStart(adapter.DriverID())() // Until the turn itself counts.
 	step("checked")
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
 	as, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{startsRun: p.RunID})
@@ -3804,6 +3806,13 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	if as == nil || e.closed.Load() {
 		return false
 	}
+	started := e.countStart(as.providerID) // Before the turn no longer counts.
+	again := false
+	defer func() {
+		if !again {
+			started()
+		}
+	}()
 	as.mu.Lock()
 	if as.activeRunID == "" ||
 		ended != nil && *ended != as.turnLocked() ||
@@ -3838,7 +3847,11 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
 
-	e.workersWG.Go(func() { e.retryTurnWithSession(as, retry, next) })
+	again = true
+	e.workersWG.Go(func() {
+		defer started()
+		e.retryTurnWithSession(as, retry, next)
+	})
 	return true
 }
 

@@ -86,6 +86,24 @@ func (e *Engine) waitToStart(ctx context.Context, threadID, runID string, ready 
 	return false
 }
 
+// countStart counts a start of providerID as its work until started is called.
+func (e *Engine) countStart(providerID string) (started func()) {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	return e.countStartLocked(providerID)
+}
+
+// countStartLocked is countStart for who has sessionsMu.
+func (e *Engine) countStartLocked(providerID string) (started func()) {
+	key := strings.ToLower(strings.TrimSpace(providerID))
+	e.starting[key]++
+	return func() {
+		e.sessionsMu.Lock()
+		e.starting[key]--
+		e.sessionsMu.Unlock()
+	}
+}
+
 // beginStart counts a session of providerID as starting until started is
 // called. While Nova replaces the provider's program, it waits.
 func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID string) (started func(), err error) {
@@ -94,13 +112,8 @@ func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID str
 		e.sessionsMu.Lock()
 		updated := e.updating[key]
 		if updated == nil {
-			e.starting[key]++
-			e.sessionsMu.Unlock()
-			return func() {
-				e.sessionsMu.Lock()
-				e.starting[key]--
-				e.sessionsMu.Unlock()
-			}, nil
+			defer e.sessionsMu.Unlock()
+			return e.countStartLocked(providerID), nil
 		}
 		e.sessionsMu.Unlock()
 		if !e.waitToStart(ctx, threadID, runID, updated) {
