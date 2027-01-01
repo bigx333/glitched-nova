@@ -229,8 +229,12 @@ func (s *AppState) askBeforeEdit(a rollbackAsk, p protocol.ThreadRollbackPreview
 		a.send(nil) // An older Nova can't say, or there is nothing to restore.
 		return
 	case err != nil:
+		why := rpcMessage(err)
+		if rpcErr := (*protocol.RPCError)(nil); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodePrecondition {
+			why = "Nova can't tell which files changed since this message: " + why
+		}
 		m = &ModalState{Kind: "confirm", Title: "Send without restoring files?", ConfirmLabel: "Send",
-			Body:      "Nova can't tell which files changed since this message: " + rpcMessage(err) + "\n\nIf you send it, the files stay as they are now.",
+			Body:      why + "\n\nIf you send it, the files stay as they are now.",
 			OnConfirm: s.ifSameHub(func() { a.send(nil) })}
 	default:
 		m = RollbackQuestion(p, "the last checkpoint before this message, from "+p.CheckpointAt.Local().Format("Jan 2, 15:04"))

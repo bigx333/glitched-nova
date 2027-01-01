@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -538,15 +539,18 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 	}
 }
 
-// Threads that have left had more to say than fits into one answer.
-func TestLastReportsArriveInParts(t *testing.T) {
-	const n = 60
+// lastReports gives a machine n threads that have left and still have something to
+// say, more than fits into one answer. The hub collects nothing until unlock. rows
+// counts in the store of either.
+func lastReports(t *testing.T, n int) (f *crewFixture, hostID string, rows func(st *store.Store, query string) int, unlock func()) {
+	t.Helper()
 	ctx := t.Context()
-	f := newCrewFixture(t, 1)
+	f = newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	hub, vm := f.hub.Store(), f.vms[0].Store()
 	painter := f.spawn(t, crewParams("Painter"))
-	unlock := f.hub.LockCrewOn(painter.HostID)
+	f.waitTold(t, "Painter")
+	unlock = f.hub.LockCrewOn(painter.HostID)
 	for i := range n {
 		id := fmt.Sprintf("thr_left_%02d", i)
 		if err := errors.Join(
@@ -556,19 +560,76 @@ func TestLastReportsArriveInParts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	unlock()
-	count := func(st *store.Store, query string) string {
+	return f, painter.HostID, func(st *store.Store, query string) int {
+		t.Helper()
 		rows, err := st.ReadQuery(ctx, query)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprint(rows.Values[0][0])
+		n, err := strconv.Atoi(fmt.Sprint(rows.Values[0][0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}, unlock
+}
+
+const (
+	reportsLeft = `SELECT COUNT(*) FROM crew_outbox`
+	linksLeft   = `SELECT COUNT(*) FROM crew_links WHERE leaving`
+	reportsHere = `SELECT COUNT(*) FROM crew_inbox WHERE thread_id LIKE 'thr_left_%'`
+)
+
+// The hub collects by itself until it has all of them. However long that takes on
+// a busy machine, something has to move on.
+func TestHubCollectsAllLastReports(t *testing.T) {
+	const n = 60
+	f, _, count, unlock := lastReports(t, n)
+	unlock()
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	left, moved := 2*n+1, time.Now()
+	for left > 0 {
+		now := count(vm, reportsLeft) + count(hub, linksLeft)
+		if now < left {
+			left, moved = now, time.Now()
+		} else if time.Since(moved) > 30*time.Second {
+			t.Fatalf("nothing has moved for 30 s: %d reports and %d links remain", count(vm, reportsLeft), count(hub, linksLeft))
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	eventually(t, 20*time.Second, func() bool {
-		return count(vm, `SELECT COUNT(*) FROM crew_outbox`) == "0" && count(hub, `SELECT COUNT(*) FROM crew_links WHERE leaving`) == "0"
-	}, "the machine still has reports, or the hub links")
-	if got := count(hub, `SELECT COUNT(*) FROM crew_inbox WHERE thread_id LIKE 'thr_left_%'`); got != fmt.Sprint(n) {
-		t.Errorf("%s of %d reports arrived", got, n)
+	if got := count(hub, reportsHere); got != n {
+		t.Errorf("%d of %d reports arrived", got, n)
+	}
+}
+
+// Threads that have left had more to say than fits into one answer.
+func TestLastReportsArriveInParts(t *testing.T) {
+	const n = 60
+	f, hostID, count, unlock := lastReports(t, n)
+	defer unlock()
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	// One answer after the other, to see what each does.
+	for left := n; ; {
+		found, settled, err := f.hub.CollectCrewBatch(t.Context(), hostID)
+		if err != nil || found != settled || found > left || left > 0 && found == 0 {
+			t.Fatalf("%d left: got %d reports, settled %d: %v", left, found, settled, err)
+		}
+		if left == 0 {
+			break // An empty answer lets the last links go.
+		}
+		if left == n && found == n {
+			t.Fatal("all the reports fit in one answer")
+		}
+		if got := count(hub, linksLeft); got != left {
+			t.Fatalf("%d links remain, want %d for the reports in this answer and those still waiting", got, left)
+		}
+		left -= found
+	}
+	if out, links := count(vm, reportsLeft), count(hub, linksLeft); out != 0 || links != 0 {
+		t.Errorf("%d reports and %d links remain", out, links)
+	}
+	if got := count(hub, reportsHere); got != n {
+		t.Errorf("%d of %d reports arrived", got, n)
 	}
 }
 
@@ -581,6 +642,8 @@ func TestMessagesHaveALargestSize(t *testing.T) {
 	close(f.adapter.gate)
 	painter := f.spawn(t, crewParams("Painter"))
 	f.waitTold(t, "Painter")
+	// Keep the collector from clearing the outbox during the refusal checks.
+	defer f.hub.LockCrewOn(painter.HostID)()
 	captain, crew := f.agent(t, f.captain.ID), newAgentClient(t, f.vms[0], painter.ID)
 	other := f.newCaptain(t, "Gemini")
 	for _, c := range []struct {
@@ -606,6 +669,11 @@ func TestMessagesHaveALargestSize(t *testing.T) {
 	if _, err := crew.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.captain.ID, State: "final", Summary: text}); err != nil {
 		t.Fatal(err)
 	}
+	// The escaped report alone is 6 MiB. Collect it without racing the
+	// background poller's deadline, then check delivery through the app.
+	if found, settled, err := f.hub.CollectCrewBatch(ctx, painter.HostID); err != nil || found != 1 || settled != 1 {
+		t.Fatalf("largest message: got %d reports, settled %d: %v", found, settled, err)
+	}
 	f.waitTold(t, "The largest")
 
 	if err := f.hub.TellSender(ctx, store.WaitingMessage{
@@ -614,7 +682,20 @@ func TestMessagesHaveALargestSize(t *testing.T) {
 	}, "It is gone."); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "was not delivered", "The largest") == 1 }, "the sender was never told")
+	// Look only between deliveries, instead of fetching the large notice again and
+	// again while one is under way.
+	eventually(t, 20*time.Second, func() bool {
+		unlock, ok := f.hub.TryLockDelivery(painter.HostID)
+		if !ok {
+			return false
+		}
+		unlock()
+		waiting, err := f.hub.Store().MessagesWaitingHere(ctx, []string{painter.ID})
+		return err == nil && len(waiting) == 0
+	}, "the notice to the sender is still waiting")
+	if got := told(t, f.app, painter.ID, "was not delivered", "The largest"); got != 1 {
+		t.Errorf("the sender was told %d times, want once", got)
+	}
 }
 
 // A thread that isn't in a machine's answer has left only if its reports would be.

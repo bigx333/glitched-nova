@@ -78,3 +78,20 @@ func TestFollowRepo(t *testing.T) {
 		t.Errorf("the other worktree belongs to %s", got)
 	}
 }
+
+func TestSameCheckout(t *testing.T) {
+	f := newFolderRig(t)
+	ctx, r := context.Background(), NewRunner()
+	sub, link := filepath.Join(f.repo, "sub"), f.at("link")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.repo, link); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]bool{f.repo: true, sub: true, link: true, f.worktree("a"): false, f.at("gone"): false, t.TempDir(): false} {
+		if got := r.SameCheckout(ctx, f.repo, dir); got != want {
+			t.Errorf("%s: %v", dir, got)
+		}
+	}
+}

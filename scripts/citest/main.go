@@ -385,7 +385,9 @@ func why(output string) string {
 
 // writeFailures prints the output of what failed or didn't end.
 func (r *report) writeFailures(w io.Writer) {
-	fmt.Fprint(w, r.build.String())
+	if r.build.Len() > 0 {
+		fmt.Fprintf(w, "\n##### The go command said\n%s", r.build.String())
+	}
 	for _, path := range slices.Sorted(maps.Keys(r.pkgs)) {
 		o := r.pkgs[path]
 		bad := false

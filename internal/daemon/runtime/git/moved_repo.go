@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,17 @@ func SameFolder(a, b string) bool {
 	x, errX := os.Stat(a)
 	y, errY := os.Stat(b)
 	return errX == nil && errY == nil && os.SameFile(x, y)
+}
+
+// SameCheckout reports whether both folders are in one checkout, the main one of a
+// repository or one of its worktrees.
+func (r *Runner) SameCheckout(ctx context.Context, a, b string) bool {
+	if SameFolder(a, b) {
+		return true
+	}
+	x, errX := r.topLevel(ctx, a)
+	y, errY := r.topLevel(ctx, b)
+	return errX == nil && errY == nil && SameFolder(x, y)
 }
 
 // RealPathOfGone is a path without links, as Git names it, also of a folder that

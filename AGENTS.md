@@ -30,6 +30,7 @@ Most of the app's visual identity lives in these files:
 - Run one slow UI package: `scripts/test-shards.sh ./cmd/nova`
 - Before opening a PR or pushing to one, run the full suite as CI does on a Mac: `CGO_ENABLED=0 go test -race -count=1 ./...`
 - CI runs the full suite on Linux for each push (`ci.yml`), and on a Mac for `main` and for PRs that touch what depends on macOS or have the label `test on mac` (`macos.yml`). Both also run by hand for a branch. `scripts/citest` divides the tests and checks that all of them ran.
+- Test several approved PRs together on GitHub before merging them: `scripts/test-group.sh <name> <pr>@<approved commit>...`. After `gh run rerun --failed` on its run, `scripts/test-group.sh --run <run ID>` gives the result again.
 - Run MyGo static checks: `go tool mygo vet .`
 - Type-check the phone app for Android and iOS, without an NDK or Xcode: `go run ./scripts/phonetypes`
 - Load MyGo version-matched guidance: `go tool mygo skills`

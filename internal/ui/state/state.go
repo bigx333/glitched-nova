@@ -4143,7 +4143,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		received := time.Now()
 		if idx >= 0 {
 			it := &items[idx]
-			if protocol.CompareStepVersions(protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}, *it) < 0 {
+			// An undated delta can still add details to the current phase.
+			update := protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}
+			if (!d.Timestamp.IsZero() || ta.Phase != it.Phase) && protocol.CompareStepVersions(update, *it) < 0 {
 				return
 			}
 			if !d.Timestamp.IsZero() {

@@ -1108,7 +1108,7 @@ func navTextWidth(s TextStyle, text string) float32 {
 // much room the title leaves over, which is negative if it doesn't fit on one
 // line. width is that of the bar.
 func navBar(key string, width func() float32, title func() string, leading func(), trailing func(spare func() float32)) {
-	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
+	theme.SurfaceColumn(theme.Roles.Panel).Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
 		spare := func() float32 {
 			return width() - 2*(navPad+navGap) - navTextWidth(NavTitle, title()) - lead.Size().Get().Width - trail.Size().Get().Width
@@ -2138,7 +2138,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						w := room.Peek().Width
 						return toastCut(Body, latest.Title, 1, w) || toastCut(Meta, latest.Body, lines(), w)
 					}
-					toast := ui.Row().Key("mobile-toast-"+latest.ID).KeepFocus().
+					toast := theme.SurfaceRow(theme.Roles.Popover).Key("mobile-toast-"+latest.ID).KeepFocus().
 						Style(style.MinHeight(HitMin), style.NoShrink(true), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 						OnClick(func() {
 							if st.ToastOpen(latest.ID) || !cut() {
@@ -2176,7 +2176,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 											Label(Body, latest.Title, theme.Roles.Text).Style(style.MaxLines(1))
 										}
 										if latest.Body != "" {
-											Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(lines))
+											Label(Meta, latest.Body, theme.OnPopover(theme.Roles.TextSecondary)).Style(style.MaxLines(lines))
 										}
 									})
 									return
@@ -2191,7 +2191,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 								})).Children(func() {
 									ui.Column().Style(style.Gap(1)).Children(func() {
 										Label(Body, latest.Title, theme.Roles.Text)
-										Label(Meta, latest.Body, theme.Roles.TextSecondary)
+										Label(Meta, latest.Body, theme.OnPopover(theme.Roles.TextSecondary))
 									})
 								})
 							})

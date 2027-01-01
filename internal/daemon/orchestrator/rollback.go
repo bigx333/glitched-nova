@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -23,7 +24,8 @@ func (e *Engine) rollbackFolder(ctx context.Context, thread protocol.Thread) str
 }
 
 // rollbackTarget returns the checkpoint with that ID and what it restores. Its
-// Dir is "" if there are no files to restore.
+// Dir is "" if there are no files to restore. It refuses if the thread worked in
+// another checkout then: every rollback of files gets its folder here.
 func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, checkpointID string) (git.RollbackTarget, error) {
 	t := git.RollbackTarget{ThreadID: thread.ID}
 	cp, err := e.store.GetCheckpoint(ctx, checkpointID)
@@ -36,6 +38,17 @@ func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, che
 	if dir := e.rollbackFolder(ctx, thread); e.git != nil && e.snapshots != nil && dir != "" && cp.TreeSHA != "" {
 		if !e.git.SnapshotUsable(ctx, dir, cp.StorePath, cp.TreeSHA) {
 			return t, fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
+		}
+		made, err := e.store.CheckpointFolder(ctx, cp)
+		if err != nil {
+			return t, err
+		}
+		if made != "" && !e.git.SameCheckout(ctx, made, dir) {
+			msg := "These files belong to " + made + ", where this thread worked then. Move the thread back there to roll them back."
+			if _, err := os.Stat(made); errors.Is(err, os.ErrNotExist) {
+				msg = "These files were saved for " + made + ", which isn't there any more. Newer turns can be rolled back."
+			}
+			return t, protocol.NewRPCError(protocol.ErrCodePrecondition, msg, false)
 		}
 		t.Dir = dir
 	}
@@ -137,6 +150,9 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 }
 
 func (e *Engine) rollbackLocked(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) (*protocol.RollbackUndo, error) {
+	if _, deleting := e.deleting.Load(p.ThreadID); deleting {
+		return nil, errThreadDeleting()
+	}
 	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
@@ -237,16 +253,25 @@ func (e *Engine) rollbackUndo(ctx context.Context, thread protocol.Thread) *prot
 	return e.snapshots.RollbackUndo(ctx, thread.ID, dir)
 }
 
-// DeleteThreadRecord deletes a thread with its snapshots, and with the copies of
-// its rollbacks if mayGo doesn't refuse to lose what is only in them. No rollback
-// can come in between, and none can start once the thread is gone.
-func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, mayGo func(copies []protocol.WorkLoss) error) error {
-	defer e.threadLocks.Lock(threadID)()
-	if e.snapshots != nil {
-		if err := mayGo(e.snapshots.RollbackLosses(threadID)); err != nil {
-			return err
-		}
+func errThreadDeleting() error {
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, "this thread is being deleted", false)
+}
+
+// DeleteThreadRecord keeps rollback and Undo out while prepare checks what
+// would be lost and tears the thread down. If prepare refuses, both can run again.
+func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, prepare func() error) error {
+	if _, deleting := e.deleting.LoadOrStore(threadID, true); deleting {
+		return errThreadDeleting()
 	}
+	defer e.deleting.Delete(threadID)
+
+	// Wait for a rollback or Undo that already passed the check under the
+	// thread lock. StopThread and the end of a run need that lock themselves.
+	e.threadLocks.Lock(threadID)()
+	if err := prepare(); err != nil {
+		return err
+	}
+	defer e.threadLocks.Lock(threadID)()
 	if err := e.store.DeleteThread(ctx, threadID); err != nil {
 		return err
 	}
@@ -260,6 +285,9 @@ func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, mayGo 
 func (e *Engine) UndoRollback(ctx context.Context, commandID string, p protocol.ThreadRollbackUndoParams) error {
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+	if _, deleting := e.deleting.Load(p.ThreadID); deleting {
+		return errThreadDeleting()
+	}
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.rollbackUndo"); err != nil || rec != nil {
 		return err
 	}
