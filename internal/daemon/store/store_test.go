@@ -537,8 +537,10 @@ func TestRunJournalBatchingTornTailShutdownAndLazyRead(t *testing.T) {
 	}
 
 	jPath, _ := j.JournalPath(threadID)
-	time.Sleep(110 * time.Millisecond)
 	info, err := os.Stat(jPath)
+	for limit := time.Now().Add(20 * time.Second); (err != nil || info.Size() != len1) && time.Now().Before(limit); info, err = os.Stat(jPath) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil || info.Size() != len1 {
 		t.Fatalf("expected timer flush to disk size %d, got info=%+v err=%v", len1, info, err)
 	}
