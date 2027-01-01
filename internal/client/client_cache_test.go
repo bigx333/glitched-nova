@@ -441,9 +441,10 @@ func TestCachedRunUsesOldestLoadedBoundary(t *testing.T) {
 	p.BeforeID = ""
 	save(newer)
 	p.Limit = 2
+	small.Span = 1 // The app counts the steps if the hub doesn't.
 	got, ok := c.LoadThreadHistory(ctx, "hub", p)
 	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 || got.Earlier[0] != small {
-		t.Fatalf("expected one failure before b: %+v", got)
+		t.Fatalf("expected one failure before b: %+v", got.Earlier)
 	}
 	p.BeforeItems = &small.TurnItemCursor
 	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
@@ -494,7 +495,7 @@ func TestCacheJoinsLatePageAtCurrentStep(t *testing.T) {
 	p.BeforeID, p.Limit, p.ExtendSteps = "", 3, nil
 	got, ok := c.LoadThreadHistory(ctx, "hub", p)
 	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 {
-		t.Fatalf("incomplete saved history: %+v", got)
+		t.Fatalf("incomplete saved history: %+v", got.Earlier)
 	}
 	if g := got.Earlier[0]; g.ThroughID != "m2" || g.Limit != 2 || g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
 		t.Fatalf("stale saved extension: %+v", g)
@@ -571,13 +572,13 @@ func TestCopyWithMissingStepsRepairsItself(t *testing.T) {
 		t.Fatalf("after loading them: %d steps, gaps %+v", len(got.TurnItems), got.Earlier)
 	}
 
-	// An older hub gives no counts. Its copy is read again while it seems to lack some.
+	// An older hub gives no counts. The app then works them out.
 	save(c, p, page)
 	save(c, p, holed)
 	gap.Span, gap.At = 0, 0
 	latest.Earlier = []protocol.EarlierItems{gap}
 	save(c, p, latest)
-	if got = load(c); got.HighSeq != 0 {
-		t.Fatalf("a copy of an older hub that lacks steps is at %d", got.HighSeq)
+	if got = load(c); got.HighSeq != 7 || len(got.Earlier) != 1 || got.Earlier[0].Rows != 15 {
+		t.Fatalf("with an older hub the copy is at %d, gaps %+v", got.HighSeq, got.Earlier)
 	}
 }

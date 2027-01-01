@@ -23,12 +23,18 @@ type storeHub struct {
 	all    []protocol.TurnItem
 	reads  int
 	saved  *client.ClientCache
+	old    bool   // doesn't count the steps
 	during func() // runs once, while an answer is on its way
 }
 
 func (h *storeHub) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	h.reads++
 	res, err := h.st.ListMessages(ctx, p)
+	for i := range res.Earlier {
+		if h.old {
+			res.Earlier[i].Span, res.Earlier[i].At = 0, 0
+		}
+	}
 	if err == nil {
 		err = h.saved.SaveThreadHistory(ctx, "hub", p, res)
 	}
@@ -123,11 +129,14 @@ func TestLongTurnLosesNoSteps(t *testing.T) {
 	for _, c := range []struct {
 		seed     uint64
 		unlinked bool // some calls have no message
-	}{{0, false}, {1, true}, {187, false}, {205, false}, {542, false}, {59, false}, {104, true}, {110, true}, {147, true}, {149, true}, {356, true}} {
+		old      bool // the hub doesn't count the steps
+	}{{seed: 0}, {seed: 187}, {seed: 205}, {seed: 542}, {seed: 59}, {seed: 1, unlinked: true}, {seed: 104, unlinked: true}, {seed: 110, unlinked: true},
+		{seed: 147, unlinked: true}, {seed: 149, unlinked: true}, {seed: 356, unlinked: true}, {seed: 117, old: true}, {seed: 120, old: true}} {
 		seed := c.seed
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			hub, st := newStoreHub(t)
+			hub.old = c.old
 			r := rand.New(rand.NewPCG(seed, 915))
 			messages, pause := 0, 40
 			if seed%3 == 2 {

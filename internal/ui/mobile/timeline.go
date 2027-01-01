@@ -141,7 +141,7 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 			continue
 		}
 		items := toolview.MergeTodos(row.entry.Items)
-		before := chat.StepsBefore(items, row.entry.Earlier)
+		before := chat.StepsBefore(row.entry.Items, items, row.entry.Earlier)
 		for i, it := range items {
 			for _, gap := range before[it.ID] {
 				out.add("load-"+gap.FirstID, chatRow{earlier: &gap})

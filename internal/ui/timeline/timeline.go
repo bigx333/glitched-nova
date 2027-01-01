@@ -542,7 +542,8 @@ func placeEarlier(entries []Entry, msgs []protocol.Message, gap protocol.Earlier
 			}
 			if inside := has(e, gap.FirstID); inside || !gap.Mixed && gap.SamePlace(it) {
 				entries[i].Earlier = append(e.Earlier, gap)
-				if !inside && len(e.Earlier) == 0 {
+				// If the first is here, the row that has it is named after it.
+				if len(e.Earlier) == 0 && !slices.ContainsFunc(entries, func(e Entry) bool { return has(e, gap.FirstID) }) {
 					entries[i].Key = "cluster-" + gap.FirstID
 				}
 				return entries

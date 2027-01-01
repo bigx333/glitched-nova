@@ -572,7 +572,6 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	}
 
 	partial := len(res.Earlier) != 0
-	unsure := false
 	if partial {
 		window := p
 		if p.ExtendSteps != nil {
@@ -580,29 +579,26 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			// the older messages were requested.
 			window.BeforeID, window.Limit = p.ExtendSteps.BeforeID, p.ExtendSteps.Limit
 		}
-		if old, ok := loadHistory(ctx, db, key, threadID, window); ok {
-			// Only store the rows sent. Earlier replies already have their
-			// own rows on disk, even when a hidden call has changed.
-			page := res
-			if p.ExtendSteps != nil {
-				old.Earlier = slices.DeleteFunc(old.Earlier, func(g protocol.EarlierItems) bool {
-					return g.RunID != p.ExtendSteps.RunID
-				})
-			}
-			if pastGap {
-				old.Messages, old.Earlier = nil, nil
-			}
-			unsure = res.LacksUncounted(old.TurnItems)
-			messages := slices.Concat(slices.DeleteFunc(old.Messages, func(m protocol.Message) bool {
-				return slices.ContainsFunc(res.Messages, func(sent protocol.Message) bool { return sent.ID == m.ID })
-			}), res.Messages)
-			slices.SortStableFunc(messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
-			page.MergeSteps(old.TurnItems, old.Earlier, messages...)
-			res.Earlier = page.Earlier
+		old, _ := loadHistory(ctx, db, key, threadID, window)
+		// Only store the rows sent. Earlier replies already have their
+		// own rows on disk, even when a hidden call has changed.
+		page := res
+		if p.ExtendSteps != nil {
+			old.Earlier = slices.DeleteFunc(old.Earlier, func(g protocol.EarlierItems) bool {
+				return g.RunID != p.ExtendSteps.RunID
+			})
 		}
+		if pastGap {
+			old.Messages, old.Earlier = nil, nil
+		}
+		messages := slices.Concat(slices.DeleteFunc(old.Messages, func(m protocol.Message) bool {
+			return slices.ContainsFunc(res.Messages, func(sent protocol.Message) bool { return sent.ID == m.ID })
+		}), res.Messages)
+		slices.SortStableFunc(messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		page.MergeSteps(old.TurnItems, old.Earlier, messages...)
+		res.Earlier = page.Earlier
 		// Without a message to carry the cursor, ask for a fresh page next time.
-		// Also if an older hub didn't count the steps and some seem to be missing.
-		if len(res.Messages) == 0 || unsure {
+		if len(res.Messages) == 0 {
 			res.HighSeq = 0
 		}
 	}
@@ -798,7 +794,7 @@ func saveEarlierSteps(ctx context.Context, db *sqlite.DB, key, threadID string, 
 			if gap.TurnItemCursor != cursor || !gap.AdvancedBy(res) {
 				continue
 			}
-			msg.Earlier = slices.Replace(msg.Earlier, i, i+1, res.Earlier...)
+			msg.Earlier = slices.Replace(msg.Earlier, i, i+1, gap.Rest(res)...)
 			payload, err := json.Marshal(msg)
 			if err != nil {
 				return err

@@ -37,7 +37,7 @@ type EarlierItems struct {
 	// Span is how many steps the page has of the run from FirstID up to
 	// BeforeItemID, those sent among them, and At how many the run has before
 	// BeforeItemID on all pages. So the app can tell whether it has them all.
-	// They are 0 if the hub doesn't know.
+	// They are 0 if the hub doesn't know. MergeSteps then works out Span.
 	Span int `json:"span,omitempty"`
 	At   int `json:"at,omitempty"`
 
@@ -209,8 +209,11 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 	for i, msg := range messages {
 		m.messages[msg.ID], m.last[msg.RunID] = i, i
 	}
-	for _, group := range [][]EarlierItems{earlier, page.Earlier} {
+	for n, group := range [][]EarlierItems{earlier, page.Earlier} {
 		for _, g := range group {
+			if n == 1 && g.Span == 0 {
+				g.Span = m.span(g, *page)
+			}
 			if g.NewerMessages > 0 {
 				i := m.prefix(g.RunID)
 				if i >= 0 {
@@ -228,27 +231,16 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 	page.TurnItems, page.Earlier = rows, m.gaps
 }
 
-// LacksUncounted reports whether saved has the first step of a gap of page that an
-// older hub didn't count, but too few of the others.
-func (page MessageListResult) LacksUncounted(saved []TurnItem) bool {
-	sent := make(map[string]TurnItem, len(page.TurnItems))
-	for _, it := range page.TurnItems {
-		sent[it.ID] = it
+// Rest returns what page, which has steps of g, leaves of it. A hub that doesn't
+// count them may have sent others between those before, so there can be fewer.
+func (g EarlierItems) Rest(page MessageListResult) []EarlierItems {
+	rest := slices.Clone(page.Earlier)
+	for i := range rest {
+		if rest[i].Span == 0 {
+			rest[i].Span = max(g.Span-len(page.TurnItems), 0)
+		}
 	}
-	return slices.ContainsFunc(page.Earlier, func(g EarlierItems) bool {
-		i := slices.IndexFunc(saved, func(it TurnItem) bool { return it.ID == g.FirstID })
-		end, ok := sent[g.BeforeItemID]
-		if g.Span > 0 || i < 0 || !ok {
-			return false
-		}
-		n := 0
-		for _, it := range saved {
-			if _, apart := sent[it.ID]; !apart && it.RunID == g.RunID && CompareTurnItems(it, saved[i]) >= 0 && CompareTurnItems(it, end) < 0 {
-				n++
-			}
-		}
-		return n < g.Rows
-	})
+	return rest
 }
 
 // gapMerge finds out which steps are missing in rows. A run can lack some in
@@ -324,6 +316,25 @@ func (m *gapMerge) spanBetween(g *EarlierItems, older []Message) {
 	}
 }
 
+// span is what a hub that doesn't count the steps would say of g on page: those it
+// left out and those it sent between them. It is 0 if that can't be told.
+func (m *gapMerge) span(g EarlierItems, page MessageListResult) int {
+	end := m.end(g)
+	if g.NewerMessages > 0 {
+		end = len(m.rows) // It is all the messages have.
+	}
+	if len(page.Messages) == 0 || end < 0 {
+		return 0
+	}
+	n := g.Rows
+	for _, it := range page.TurnItems {
+		if at := m.at[it.ID]; it.RunID == g.RunID && m.at[g.FirstID] <= at && at < end {
+			n++
+		}
+	}
+	return n
+}
+
 // counted returns how many of the rows are in g.
 func (m *gapMerge) counted(g EarlierItems) (n int) {
 	end := m.end(g)
@@ -347,7 +358,7 @@ func (m *gapMerge) prefix(run string) int {
 }
 
 // missing returns how many steps of a gap aren't here. It is -1 if that isn't
-// known but the first isn't here, and 0 if it is: an older hub gives no counts.
+// known but the first isn't here, and 0 if it is.
 func (m *gapMerge) missing(g EarlierItems) int {
 	_, ok := m.at[g.FirstID]
 	switch {
@@ -410,19 +421,21 @@ func (m *gapMerge) add(g EarlierItems) {
 				continue // There are loaded steps between them.
 			}
 			g = m.join(g, old)
-		case e <= end && m.before(g, old):
+		case e < end && m.before(g, old):
 			g = m.join(old, g)
+		case e == end && m.before(old, g):
+			return // A narrower refresh leaves out messages that are in this gap.
 		case e == end:
-			return
 		case e < end && m.joined(old, g):
 			return
 		case e < end && between(old, g) >= 0 && m.covers(g, m.rows[e]):
 			// The steps from the end of an older gap on were loaded once. If some are
 			// missing now, they are a gap of their own, which starts there.
 			if at, ok := m.at[g.FirstID]; !ok || at < e {
-				g.FirstID = old.BeforeItemID
 				// The count between them has those of other messages too.
-				g.Span = between(old, g) - m.loaded(g.RunID, e, end) + m.counted(g)
+				n := between(old, g)
+				g.FirstID = old.BeforeItemID
+				g.Span = n - m.loaded(g.RunID, e, end) + m.counted(g)
 				g.Rows, g.Calls = min(g.Rows, m.missing(g)), min(g.Calls, m.missing(g))
 			}
 			continue

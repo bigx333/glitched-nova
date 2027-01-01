@@ -281,3 +281,33 @@ func TestChildOfHiddenStepIsNotATopLevelFailure(t *testing.T) {
 		t.Fatal("lost the child transcript")
 	}
 }
+
+// The first step of a gap can be here already, in a row of its own. No two rows
+// have the same key then, or one of them wouldn't show.
+func TestEarlierStepsInASplitRun(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveMessages[chat] = []protocol.Message{{ID: "m", RunID: "r", ThreadID: chat, Role: protocol.RoleAssistant, Text: "Done", CreatedAt: start}}
+	add := func(id string, kind protocol.TurnItemKind) {
+		st.ActiveTurnItems[chat] = append(st.ActiveTurnItems[chat], protocol.TurnItem{ID: id, RunID: "r", MessageID: "m", ThreadID: chat, Kind: kind, Phase: protocol.TurnPhaseDone, Title: id, CreatedAt: start.Add(time.Duration(len(id)+int(id[0])) * time.Millisecond)})
+	}
+	add("a", protocol.TurnItemCommand)
+	add("b", protocol.TurnItemKindNotification)
+	add("c", protocol.TurnItemCommand)
+	add("e", protocol.TurnItemCommand)
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a", BeforeItemID: "e"}, MessageID: "m", Rows: 1, Calls: 1, Span: 4}
+	st.EarlierSteps[chat] = []protocol.EarlierItems{gap}
+	keys, gaps, rows := map[string]bool{}, 0, 0
+	for _, e := range timeline.Rows(st, chat, nil) {
+		if keys[e.Key] {
+			t.Errorf("two rows are %q", e.Key)
+		}
+		keys[e.Key] = true
+		gaps += len(e.Earlier)
+		if e.Kind == timeline.KindActivityCluster {
+			rows++
+		}
+	}
+	if gaps != 1 || rows != 2 {
+		t.Fatalf("%d gaps in %d rows", gaps, rows)
+	}
+}

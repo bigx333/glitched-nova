@@ -2342,7 +2342,7 @@ func renderActivityCluster(
 									mygostyle.Background(func() mygostyle.Color { return pFn().Border }),
 								)
 						}
-						items := toolview.MergeTodos(items)
+						all, items := items, toolview.MergeTodos(items)
 						names := panes.ToolNames(st, threadID)
 						// The titles have names of threads, which change.
 						ui.DynamicOn(func() string {
@@ -2353,7 +2353,7 @@ func renderActivityCluster(
 							}
 							return titles.String()
 						}, func(string) {
-							before := chat.StepsBefore(items, earlier)
+							before := chat.StepsBefore(all, items, earlier)
 							for i, item := range items {
 								for _, gap := range before[item.ID] {
 									ts.Find.Place.EarlierSteps(st, gap.FirstID, clusterKey, true, theme.SizeDefault.Height())

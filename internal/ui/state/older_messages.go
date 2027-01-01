@@ -170,6 +170,7 @@ func (s *AppState) LoadEarlierItems(threadID, firstID string, added func()) {
 			return
 		}
 		// The reply goes up to the gap's end, and says what is left of it.
+		page.Earlier = gaps[i].Rest(page)
 		s.EarlierSteps[threadID] = slices.Delete(slices.Clone(gaps), i, i+1)
 		s.mergeOlderSteps(threadID, page)
 		if added != nil {
@@ -181,14 +182,11 @@ func (s *AppState) LoadEarlierItems(threadID, firstID string, added func()) {
 // pageOfStep returns the page that has a step which isn't here, as it changed: that
 // of gap, which may lack it, or the newest one if its message came after that.
 func (s *AppState) pageOfStep(threadID string, gap protocol.EarlierItems, messageID string) protocol.TurnItemCursor {
-	before := s.stepWindow(threadID, gap.TurnItemCursor).BeforeID
-	if before == "" || messageID == "" {
-		return gap.TurnItemCursor
-	}
-	msgs := s.ActiveMessages[threadID]
+	msgs, before := s.ActiveMessages[threadID], s.stepWindow(threadID, gap.TurnItemCursor).BeforeID
 	end := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == before })
-	if at := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == messageID }); at >= 0 && at < end {
-		return gap.TurnItemCursor
+	if end < 0 || slices.ContainsFunc(msgs[:end], func(m protocol.Message) bool { return m.ID == messageID }) ||
+		messageID == "" && !slices.ContainsFunc(msgs[end:], func(m protocol.Message) bool { return m.RunID == gap.RunID }) {
+		return gap.TurnItemCursor // A step without a message goes with the last one of the run.
 	}
 	return protocol.TurnItemCursor{RunID: gap.RunID}
 }

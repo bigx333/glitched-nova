@@ -88,16 +88,21 @@ func StepGaps(keys []string, entry func(key string) timeline.Entry, messages []p
 }
 
 // StepsBefore returns the gaps of an open row by the call that each comes before.
-// That is the first one if the next step isn't a row of its own.
-func StepsBefore(items []protocol.TurnItem, gaps []protocol.EarlierItems) map[string][]protocol.EarlierItems {
-	if len(items) == 0 || len(gaps) == 0 {
+// That is the first one if the next step isn't in the row. shown has the calls that
+// have a line: of to-do lists that follow each other only the last has one.
+func StepsBefore(items, shown []protocol.TurnItem, gaps []protocol.EarlierItems) map[string][]protocol.EarlierItems {
+	if len(shown) == 0 || len(gaps) == 0 {
 		return nil
 	}
 	before := map[string][]protocol.EarlierItems{}
 	for _, g := range gaps {
-		id := items[0].ID
-		if slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return it.ID == g.BeforeItemID }) {
-			id = g.BeforeItemID
+		id := shown[0].ID
+		at := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == g.BeforeItemID })
+		for ; at >= 0 && at < len(items); at++ {
+			if slices.ContainsFunc(shown, func(it protocol.TurnItem) bool { return it.ID == items[at].ID }) {
+				id = items[at].ID
+				break
+			}
 		}
 		before[id] = append(before[id], g)
 	}
