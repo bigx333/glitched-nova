@@ -235,6 +235,7 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
+	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion.
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
@@ -258,6 +259,7 @@ type Engine struct {
 	stopEpochs   map[string]uint64
 	stoppedRuns  map[string]string // The run of each thread that was last stopped.
 	turnEpochs   map[string]uint64 // The stop count of each thread as its last turn began.
+	askedNow     sync.Map          // Thread ID to askedNow.
 
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
@@ -343,6 +345,7 @@ type activeSession struct {
 	permissionMode    protocol.PermissionMode
 	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
+	folder            string // cwd without links, as its process keeps it.
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
@@ -907,11 +910,16 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err != nil {
 		return report, fmt.Errorf("find active runs: %w", err)
 	}
-	recovered, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted)
+	// The checkpoint of a turn that was cut off is made like any other, by the lane
+	// of its thread, and so before the turn that the thread goes on with. It has the
+	// folder as it is by then, also what others changed since the daemon died.
+	recovered, aborted, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted, func(run protocol.Run, folder string) *store.EffectInput {
+		return e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: run.ThreadID, RunID: run.ID, TurnIndex: run.Ordinal, WorktreePath: folder, Folder: folder}, e.nowFn())
+	})
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
-	report.AbortedRuns = int64(len(recovered))
+	report.AbortedRuns = aborted
 	e.publishStored(recovered)
 
 	// Cancel any pending process-bound runtime requests from dead runs.
@@ -1239,6 +1247,7 @@ type turnStartEffectPayload struct {
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
 
+	startID int64 // Of the effect.
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
 	hasAnswers bool   // Text or carried has any.
@@ -1269,6 +1278,8 @@ type checkpointCaptureEffectPayload struct {
 	RunID        string `json:"runId"`
 	TurnIndex    int    `json:"turnIndex"`
 	WorktreePath string `json:"worktreePath"`
+	// Folder is where WorktreePath led when the agent began to work there.
+	Folder string `json:"folder,omitempty"`
 }
 
 type titleGenerateEffectPayload struct {
@@ -1495,7 +1506,11 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		}
 		if e.retryingEnd(thread.ID) || delivery == "interrupt" && e.endingWait(thread.ID) {
-			return enqueue()
+			res, err := enqueue()
+			if err == nil && delivery == "interrupt" {
+				e.sendsNext(thread.ID, res.Queued.ID, e.threadStopEpoch(thread.ID))
+			}
+			return res, err
 		}
 		switch delivery {
 		case "queue":
@@ -2844,6 +2859,8 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	defer func() {
 		if err == nil {
 			e.releaseQueue(context.WithoutCancel(ctx), threadID)
+		} else if endNotStored(err) { // It is still in the queue, and the turn was told to stop.
+			e.sendsNext(threadID, itemID, e.threadStopEpoch(threadID))
 		}
 	}()
 
@@ -3324,6 +3341,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
+		payload.startID = ef.ID
 		err := e.runProviderTurnStart(ctx, payload)
 		if err != nil && ctx.Err() == nil { // It isn't tried again.
 			e.failRunImmediately(ctx, protocol.Thread{ID: payload.ThreadID}, payload.RunID, "", err.Error())
@@ -3612,6 +3630,9 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
+	if p.CwdOverride == "" {
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	}
 	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {
@@ -4201,6 +4222,7 @@ func (e *Engine) ensureSessionAttempt(
 	if err := e.mayStartAfterLimit(ctx, forRun, login); err != nil {
 		return nil, err
 	}
+	folder := git.RealPathOfGone(cwd)
 	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
@@ -4240,6 +4262,7 @@ func (e *Engine) ensureSessionAttempt(
 		permissionMode:    req.PermissionMode,
 		mayHaveFull:       req.MayHaveFull(),
 		cwd:               cwd,
+		folder:            folder,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
 		providerSessionID: sess.ProviderSessionID(),
@@ -5920,21 +5943,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		Timestamp: now,
 	}
 
-	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
-		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
-			ThreadID:     as.threadID,
-			RunID:        runID,
-			TurnIndex:    turnOrdinal,
-			WorktreePath: as.cwd,
-		})
-		update.Checkpoint = &store.EffectInput{
-			ThreadID:    as.threadID,
-			Kind:        EffectCheckpointCapture,
-			Payload:     cpPayload,
-			ReplaySafe:  true,
-			MaxAttempts: 3,
-			AvailableAt: now,
-		}
+	if !isolatedWorktree {
+		update.Checkpoint = e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: as.threadID, RunID: runID, TurnIndex: turnOrdinal, WorktreePath: as.cwd, Folder: as.folder}, now)
 	}
 
 	if !e.commitEnd(ctx, as, update, threadHint, turnEndDelta) {
@@ -6101,7 +6111,8 @@ func (e *Engine) publishStored(events []store.StoredEvent) {
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
 // dequeued, if set, runs once that drain has taken the message, or right away
-// when there is no drain.
+// when there is no drain. After a run that didn't complete, only what was to
+// interrupt it goes out, see sendAskedLocked.
 func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
 	if runStatus == protocol.RunStatusCompleted {
 		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
@@ -6132,6 +6143,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if dequeued != nil {
 		dequeued()
 	}
+	e.sendWhatWasAsked(as.threadID)
 	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
 		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
 	}
@@ -6195,8 +6207,9 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 					return
 				}
-				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-				next = nextQueued(queue)
+				if queue, err := e.store.ListQueuedMessages(ctx, threadID); err == nil {
+					next = e.nextToSend(threadID, queue)
+				}
 				if next != nil && next.EditID != "" {
 					e.holdForEdit(ctx, *next)
 					next = nil
@@ -6211,6 +6224,7 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			done(next != nil || told)
 		}
 		if next == nil {
+			e.sendAskedLocked(ctx, threadID) // It may have been sent after a stop.
 			return
 		}
 		e.sendQueuedLocked(ctx, projectID, *next)
@@ -6772,15 +6786,25 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	return true
 }
 
+// checkpointRequest has the thread's lane make a checkpoint of the folder after a turn.
+func (e *Engine) checkpointRequest(p checkpointCaptureEffectPayload, now time.Time) *store.EffectInput {
+	if e.snapshots == nil || p.WorktreePath == "" {
+		return nil
+	}
+	payload, _ := json.Marshal(p)
+	return &store.EffectInput{ThreadID: p.ThreadID, Kind: EffectCheckpointCapture, Payload: payload, ReplaySafe: true, MaxAttempts: 3, AvailableAt: now}
+}
+
 var errNoCheckpoint = errors.New("no checkpoint for this workspace")
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {
 	if e.snapshots == nil || p.WorktreePath == "" {
 		return errNoCheckpoint
 	}
+	dir := cmp.Or(p.Folder, p.WorktreePath)
 	// Skip non-git workspaces cleanly.
 	if e.git != nil {
-		if _, err := e.git.CheckoutIdentity(ctx, p.WorktreePath); err != nil {
+		if _, err := e.git.CheckoutIdentity(ctx, dir); err != nil {
 			if git.IsNotRepo(err) {
 				return errNoCheckpoint
 			}
@@ -6794,7 +6818,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		ThreadID:     p.ThreadID,
 		RunID:        p.RunID,
 		TurnIndex:    p.TurnIndex,
-		WorktreePath: p.WorktreePath,
+		WorktreePath: dir,
 		Priority:     git.PriorityBackground,
 	})
 	if err != nil {
@@ -6818,7 +6842,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	}
 	if len(prevCPs) > 0 {
 		prev := prevCPs[len(prevCPs)-1]
-		usable := e.git == nil || e.git.SnapshotUsable(ctx, p.WorktreePath, prev.StorePath, prev.TreeSHA)
+		usable := e.git == nil || e.git.SnapshotUsable(ctx, dir, prev.StorePath, prev.TreeSHA)
 		if prev.TreeSHA != "" && usable {
 			fromSHA = prev.TreeSHA
 		}
@@ -6830,7 +6854,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	var diffStat protocol.DiffStat
 	var changedPaths []string
 	if fromSHA != "" && snapRes.Checkpoint.TreeSHA != "" && fromSHA != snapRes.Checkpoint.TreeSHA {
-		if bundle, derr := e.snapshots.DiffTrees(ctx, p.WorktreePath, objDirs, fromSHA, snapRes.Checkpoint.TreeSHA, ""); derr == nil {
+		if bundle, derr := e.snapshots.DiffTrees(ctx, dir, objDirs, fromSHA, snapRes.Checkpoint.TreeSHA, ""); derr == nil {
 			diffStat = bundle.Diff.DiffStat
 			for _, f := range bundle.Diff.Files {
 				changedPaths = append(changedPaths, f.Path)
@@ -7032,6 +7056,7 @@ func (e *Engine) endBeforeDispatch(thread protocol.Thread, runID string, status 
 	}
 	e.syncKeepAwake()
 	e.notifyThreadRunEnd(thread.ID, runID, status, reason)
+	e.sendWhatWasAsked(thread.ID)
 	return true
 }
 

@@ -368,3 +368,48 @@ func TestFailedReplacementKeepsTheTurnsMode(t *testing.T) {
 		t.Fatalf("the turn is taken for %q", begun)
 	}
 }
+
+// A rollback that got in first must finish before deletion checks its copies.
+func TestDeletionWaitsForRollback(t *testing.T) {
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter())
+	ctx := t.Context()
+	cp, err := st.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: th.ID, TreeSHA: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := protocol.ThreadRollbackParams{ThreadID: th.ID, CheckpointID: cp.ID}
+	refused := errors.New("not agreed")
+	done := make(chan error, 1)
+	eng.SetOnHint(func(h protocol.HintEvent) {
+		if h.Table != protocol.TableCheckpoints || h.Op != protocol.HintDelete {
+			return
+		}
+		// The rollback still holds the thread lock and has yet to record its receipt.
+		go func() {
+			done <- eng.DeleteThreadRecord(ctx, th.ID, func() error {
+				if rec, err := st.EventSink().GetReceipt(ctx, "back"); err != nil || rec == nil {
+					t.Errorf("deletion started cleanup before rollback finished: %v", err)
+				}
+				return refused
+			})
+		}()
+		waitUntil(t, 5*time.Second, func() bool {
+			return eng.threadLocks.Waiting(th.ID) > 0 || len(done) > 0
+		}, "deletion did not start")
+	})
+	if _, err := eng.RollbackThread(ctx, "back", back); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetOnHint(func(protocol.HintEvent) {})
+	select {
+	case err := <-done:
+		if !errors.Is(err, refused) {
+			t.Fatalf("deletion returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deletion never finished")
+	}
+	if _, err := eng.RollbackThread(ctx, "again", back); err != nil {
+		t.Fatalf("rollback after refused deletion: %v", err)
+	}
+}

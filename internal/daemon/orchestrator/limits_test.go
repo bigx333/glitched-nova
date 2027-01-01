@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -401,29 +402,53 @@ func TestLimitsOfTwoAccounts(t *testing.T) {
 
 // Many threads at one reset go on a few at a time, and no more than the user allows.
 func TestLimitedRunsGoOnAFewAtATime(t *testing.T) {
-	pauseFor(t, 400*time.Millisecond)
-	clock := newTestClock()
-	reset := clock.now().Add(time.Hour)
-	st, eng, _ := limitedThreads(t, clock, map[string]time.Time{"a": reset, "b": reset, "c": reset, "d": reset, "e": reset})
-	if _, err := st.UpdatePreferences(t.Context(), []byte(`{"maxConcurrentAgents":4}`)); err != nil {
+	// On a cold cache SQLite's download needs the real clock for TLS.
+	if err := sqlite.Load(); err != nil {
 		t.Fatal(err)
 	}
-	clock.move(2 * time.Hour)
-	eng.wakeAtLimitReset()
-	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() > 0 }, "none goes on")
-	eng.wakeAtLimitReset() // Another run ends meanwhile.
-	time.Sleep(150 * time.Millisecond)
-	if n := eng.ActiveRunCount(); n != continuedAtOnce {
-		t.Errorf("%d go on at once, want %d", n, continuedAtOnce)
-	}
-	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 4 }, "the fourth doesn't go on")
-	time.Sleep(3 * continuePause)
-	if n := eng.ActiveRunCount(); n != 4 {
-		t.Errorf("%d go on, though the user allows 4", n)
-	}
-	if left, err := st.RunsAtLimitReset(t.Context()); err != nil || len(left) != 1 {
-		t.Errorf("%d are left to go on, want 1, %v", len(left), err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		pauseFor(t, 400*time.Millisecond)
+		clock := newTestClock()
+		reset := clock.now().Add(time.Hour)
+		st, eng, _ := limitedThreads(t, clock, map[string]time.Time{"a": reset, "b": reset, "c": reset, "d": reset, "e": reset})
+		if _, err := st.UpdatePreferences(t.Context(), []byte(`{"maxConcurrentAgents":4}`)); err != nil {
+			t.Fatal(err)
+		}
+		clock.move(2 * time.Hour)
+		eng.wakeAtLimitReset()
+		waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() >= continuedAtOnce }, "the first batch didn't start")
+
+		// A second wake mustn't start the next batch before the pause is over.
+		eng.wakeAtLimitReset()
+		synctest.Wait()
+		if n := eng.ActiveRunCount(); n != continuedAtOnce {
+			t.Fatalf("%d go on at once, want %d", n, continuedAtOnce)
+		}
+		waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() >= 4 }, "the fourth doesn't go on")
+
+		// Let the worker retry while all four slots are still taken.
+		time.Sleep(3 * continuePause)
+		synctest.Wait()
+		running, err := st.ThreadsWithRuns(t.Context())
+		if err != nil || len(running) != 4 {
+			t.Fatalf("%d go on, though the user allows 4, %v", len(running), err)
+		}
+		left, err := st.RunsAtLimitReset(t.Context())
+		if err != nil || len(left) != 1 {
+			t.Fatalf("%d are left to go on, want 1, %v", len(left), err)
+		}
+
+		// Only when a run ends can the fifth take its place.
+		if err := eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: running[0]}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return !eng.hasActiveRun(running[0]) && eng.hasActiveRun(left[0].ThreadID)
+		}, "the fifth didn't go on after one run ended")
+		if n := eng.ActiveRunCount(); n != 4 {
+			t.Errorf("%d go on after one run ended, want 4", n)
+		}
+	})
 }
 
 // What holds at the reset stays: a setting or a model that changes later starts no

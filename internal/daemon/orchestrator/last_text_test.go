@@ -51,7 +51,12 @@ type lastTextRig struct {
 
 func newLastTextRig(t *testing.T) *lastTextRig {
 	t.Helper()
-	eng, st, mock := newMockEngine(t, provider.MockTurnScript{WaitUntilStopped: true})
+	return newLastTextRigWith(t, provider.MockTurnScript{WaitUntilStopped: true})
+}
+
+func newLastTextRigWith(t *testing.T, script provider.MockTurnScript) *lastTextRig {
+	t.Helper()
+	eng, st, mock := newMockEngine(t, script)
 	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatal(err)

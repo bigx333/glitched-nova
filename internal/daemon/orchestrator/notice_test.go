@@ -40,12 +40,7 @@ func TestNoticeIsSaidOnceInAThread(t *testing.T) {
 		if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
 			t.Fatal(err)
 		}
-		waitUntil(t, 5*time.Second, func() bool { return !eng.hasActiveRun(th.ID) }, "the turn doesn't end")
-		got, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got.Messages
+		return settledThreadMessages(t, ctx, st, eng, th.ID)
 	}
 	for _, title := range []string{"one", "two"} {
 		msgs := say(title)
