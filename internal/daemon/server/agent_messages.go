@@ -159,8 +159,12 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	}
 	s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
 	s.deliverWaiting(m.HostID)
+	until := " is awake. "
+	if !m.Wakes() {
+		until = " is awake for something else. "
+	}
 	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
-		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. " + strings.TrimLeft(held+" ", " ") + "Don't send it again: you are told if it can't be delivered."}
+		Title: "Kept until " + s.machineName(ctx, m.HostID) + until + strings.TrimLeft(held+" ", " ") + "Don't send it again: you are told if it can't be delivered."}
 	res.Result.Queued = &m.Shown
 	if m.Agent.Message {
 		return res.Result, nil
@@ -168,9 +172,10 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	return res, nil
 }
 
-// placeForWaiting holds an agent's message to the limit on crew VMs until done.
+// placeForWaiting holds an agent's message that wakes its machine, if any, to the
+// limit on crew VMs until done.
 func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (done func(), limited bool, err error) {
-	if m.Agent == nil {
+	if m == nil || m.Agent == nil {
 		return func() {}, false, nil
 	}
 	var refused *protocol.RPCError

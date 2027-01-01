@@ -35,6 +35,7 @@ type sleepyHub struct {
 	provider protocol.SandboxProviderID
 	creds    *sandbox.SecretStore
 	box      *gatedBoat
+	counts   *countingBoat // box for a hub that is to know how many starts are left
 	boxID    string
 	thread   string
 	asleep   bool // for open
@@ -78,9 +79,13 @@ func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *
 
 func (h *sleepyHub) start() {
 	h.t.Helper()
+	var box sandbox.Adapter = h.box
+	if h.counts != nil {
+		box = h.counts
+	}
 	hub, err := server.New(server.Config{
 		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes: sandbox.NewRegistry(h.creds, h.box), NovadBinaryPath: stubNovadBinary(h.t),
+		Sandboxes: sandbox.NewRegistry(h.creds, box), NovadBinaryPath: stubNovadBinary(h.t),
 		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
 	})
 	if err != nil {

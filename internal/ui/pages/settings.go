@@ -137,9 +137,10 @@ type settingsPageState struct {
 	BoatOAuthBusy           *ui.Signal[bool]
 	BoatOAuthEmail          *ui.Signal[string]
 	BoatChallenge           *ui.Signal[*boatauth.Challenge]
-	ShowBoat                *ui.Signal[bool] // its account
-	boatClient              *ui.Signal[bool] // the hub can sign in without a code
-	boatClientSaves         int              // an older answer about boatClient doesn't count
+	ShowBoat                *ui.Signal[bool]                                                   // its account
+	boatClient              *ui.Signal[bool]                                                   // the hub can sign in without a code
+	sandboxAccounts         *ui.Signal[map[protocol.SandboxProviderID]protocol.SandboxAccount] // see followSandboxAccount
+	boatClientSaves         int                                                                // an older answer about boatClient doesn't count
 	boatShown               bool
 	BoatOAuthStatusErr      *ui.Signal[string]
 	boatOAuthLocalListener  *boatLocalOAuthListener
@@ -274,6 +275,7 @@ func newSettingsPageState() *settingsPageState {
 		BoatChallenge:           ui.NewSignal[*boatauth.Challenge](nil),
 		BoatOAuthStatusErr:      ui.NewSignal(""),
 		ShowBoat:                ui.NewSignal(false),
+		sandboxAccounts:         ui.NewSignalFunc[map[protocol.SandboxProviderID]protocol.SandboxAccount](nil, nil),
 		boatClient:              ui.NewSignal(false),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),

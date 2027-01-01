@@ -226,6 +226,9 @@ func (a *BoatAdapter) Create(ctx context.Context, creds map[string]string, param
 	var resp boatCreateSandboxResponse
 	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes", hdrs, reqBody, &resp)
 	if err != nil {
+		if e, ok := errors.AsType[*APIError](err); ok {
+			e.Size = reqBody.Type
+		}
 		return protocol.SandboxInstance{}, err
 	}
 	ReportProgress(ctx, "create_sandbox", "Creating cloud VM", "Boat.dev VM created", "done")
@@ -339,6 +342,9 @@ func (a *BoatAdapter) resume(ctx context.Context, creds map[string]string, id st
 		FreshMachine: fresh,
 	}, &resp)
 	if err != nil {
+		if e, ok := errors.AsType[*APIError](err); ok {
+			e.Size, e.Exists = cur.Size, true
+		}
 		return protocol.SandboxInstance{}, false, err
 	}
 	if resp.Sandbox != nil {
@@ -346,6 +352,41 @@ func (a *BoatAdapter) resume(ctx context.Context, creds map[string]string, id st
 	}
 	inst, gerr := a.Get(ctx, creds, id)
 	return inst, gerr == nil, gerr
+}
+
+// CountsStarts implements StartCounter.
+func (a *BoatAdapter) CountsStarts() {}
+
+// Account implements AccountReader. It only reads: what an extra start does is for the
+// user to choose at boat.dev.
+func (a *BoatAdapter) Account(ctx context.Context, creds map[string]string) (protocol.SandboxAccount, error) {
+	if err := a.requireKey(creds); err != nil {
+		return protocol.SandboxAccount{}, err
+	}
+	var resp struct {
+		Starts *struct {
+			Unlimited bool `json:"unlimited"`
+			Day       *struct {
+				Limit     int `json:"limit"`
+				Remaining int `json:"remaining"`
+			} `json:"day"`
+		} `json:"starts"`
+		Wallet *struct {
+			Balance *float64 `json:"balanceDollars"`
+		} `json:"wallet"`
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	if _, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodGet, baseURL+"/limits", a.headers(creds), nil, &resp); err != nil {
+		return protocol.SandboxAccount{}, err
+	}
+	var out protocol.SandboxAccount
+	if resp.Wallet != nil {
+		out.WalletDollars = resp.Wallet.Balance
+	}
+	if s := resp.Starts; s != nil && s.Day != nil && !s.Unlimited {
+		out.StartsPerDay, out.StartsLeft = s.Day.Limit, max(s.Day.Remaining, 0)
+	}
+	return out, nil
 }
 
 // KeepAlive implements KeepAliver via PATCH /sandboxes/{sandboxId} with ttlSeconds.
@@ -629,6 +670,8 @@ func (a *BoatAdapter) Fork(ctx context.Context, creds map[string]string, id, nam
 			strings.Contains(strings.ToLower(apiErr.Message), "snapshot_data_expired") ||
 			strings.Contains(strings.ToLower(apiErr.Body), "snapshot_data_expired")) {
 			return protocol.SandboxInstance{}, fmt.Errorf("%w: %v", ErrSandboxNotFound, err)
+		} else if apiErr != nil {
+			apiErr.Size, apiErr.Exists = source.Size, true
 		}
 		return protocol.SandboxInstance{}, err
 	}

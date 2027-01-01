@@ -208,14 +208,25 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 		if m == nil {
 			return err
 		}
-		done, limited, err := s.placeForWaiting(ctx, m)
+		waker, err := s.store.WakingMessage(ctx, hostID)
+		if err != nil {
+			return err
+		}
+		done, limited, err := s.placeForWaiting(ctx, waker)
 		if err != nil {
 			return err
 		} else if limited {
 			continue
 		}
 		sent := false
-		awake, cause := s.wakeForWaiting(ctx, hostID)
+		awake, cause := s.wakeForWaiting(ctx, hostID, waker != nil)
+		if waker == nil && errors.Is(cause, errMachineAsleep) {
+			done()
+			s.waiting.mu.Lock()
+			s.waiting.wakes[hostID] = 0 // That was no try.
+			s.waiting.mu.Unlock()
+			return nil // The next message that wakes it takes them along, and so does its connection.
+		}
 		if cause == nil {
 			if sent, err = s.takeWaiting(ctx, m); err != nil || !sent {
 				done()
@@ -426,7 +437,7 @@ func whyNotReached(err error) (reason string, temporary bool) {
 		return "The hub is not signed in to the sandbox provider. Sign in in Settings > Machines & sandboxes.", false
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusPaymentRequired:
 		return "The sandbox provider's account is out of credits.", false
-	case errors.As(err, &provider) && provider.StatusCode == http.StatusTooManyRequests:
+	case errors.As(err, &provider) && (provider.StatusCode == http.StatusTooManyRequests || provider.IsFinal()):
 		return provider.Explain()
 	case errors.Is(err, hosts.ErrNotProven):
 		return "Something else than this machine's Nova answers at its address, so the hub sent it no login. Stop the machine and start it again.", true
@@ -448,12 +459,12 @@ func whyHostFailed(err error) string {
 	return reason
 }
 
-// wakeForWaiting is one attempt to reach a machine. The send has to use the returned
+// wakeForWaiting is one attempt to reach a machine, which starts it only with wake. The send has to use the returned
 // context, which wakes the machine no more: the next attempt decides that anew.
-func (s *Server) wakeForWaiting(ctx context.Context, hostID string) (context.Context, error) {
+func (s *Server) wakeForWaiting(ctx context.Context, hostID string, wake bool) (context.Context, error) {
 	tryCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
 	defer cancel()
-	ready, err := s.prepareHost(tryCtx, hostID, true)
+	ready, err := s.prepareHost(tryCtx, hostID, wake)
 	if err != nil {
 		return ctx, err
 	}

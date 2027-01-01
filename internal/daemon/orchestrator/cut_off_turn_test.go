@@ -274,3 +274,84 @@ func TestKilledTurnWithoutItsFolder(t *testing.T) {
 		}
 	})
 }
+
+// A daemon that dies between the checkpoint of a turn and the note that it is made
+// leaves neither, so that the next one doesn't make a second with later changes.
+func TestCheckpointIsStoredWithItsJob(t *testing.T) {
+	ctx := context.Background()
+	r := newKilledRig(t, true)
+	r.recover()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: sql}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE effect_outbox SET max_attempts = 100 WHERE kind = 'checkpoint.capture'`) // For a slow machine.
+	exec(`CREATE TRIGGER die BEFORE UPDATE ON effect_outbox WHEN NEW.kind = 'checkpoint.capture' AND NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'killed'); END`)
+	r.StartEffectWorkers(ctx)
+	waitUntil(t, 10*time.Second, func() bool {
+		jobs, err := r.st.EventSink().ListOutboxEffects(ctx, r.id, "")
+		return err == nil && slices.ContainsFunc(jobs, func(j store.OutboxEffect) bool {
+			return j.Kind == EffectCheckpointCapture && strings.Contains(j.LastError, "killed")
+		})
+	}, "the job didn't fail")
+	if cps, err := r.st.ListCheckpoints(ctx, r.id); err != nil || len(cps) != 1 || len(r.turnFiles()) != 1 {
+		t.Errorf("%d checkpoints and changes %v are stored without the job's end, %v", len(cps), r.turnFiles(), err)
+	}
+	exec(`DROP TRIGGER die`)
+	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "the checkpoint isn't made later")
+	if cps, err := r.st.ListCheckpoints(ctx, r.id); err != nil || len(cps) != 2 || len(r.turnFiles()) != 2 {
+		t.Errorf("%d checkpoints and changes %v, %v", len(cps), r.turnFiles(), err)
+	}
+}
+
+// A daemon that dies before the thread has gone on leaves a run without a turn. The
+// turn before it is still the latest.
+func TestRollbackAfterARunThatNeverBegan(t *testing.T) {
+	ctx := context.Background()
+	r := newKilledRig(t, true)
+	r.recover()
+	r.StartEffectWorkers(ctx)
+	waitUntil(t, 10*time.Second, func() bool { return !r.endUnstored(r.id) }, "no checkpoint is made")
+	if err := r.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	e, _ := r.engine(r.st) // Without workers, so it begins no turn.
+	if _, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.id, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	e, _ = r.engine(r.st)
+	if _, err := e.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := r.st.ListRuns(ctx, r.id); err != nil || len(runs) != 3 || runs[2].Status != protocol.RunStatusAborted {
+		t.Fatalf("the runs are %+v, %v", runs, err)
+	}
+	r.write("a.txt", "by the user\n")
+	p, err := e.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RollbackThread(ctx, "", protocol.ThreadRollbackParams{ThreadID: r.id, CheckpointID: p.CheckpointID, State: p.State}); err != nil || r.read("a.txt") != "two\n" {
+		t.Errorf("rolled back to %q, %v", r.read("a.txt"), err)
+	}
+}
+
+// The run of a turn that the provider begins by itself has its turn from the start.
+func TestKilledAsTheProviderBeginsATurn(t *testing.T) {
+	ctx := context.Background()
+	r := newKilledRig(t, true)
+	r.recover()
+	if _, err := r.createFollowUpRun(ctx, &activeSession{threadID: r.id, providerID: provider.MockDriverID, modelID: "mock-fast"}, protocol.RunByItself); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := r.engine(r.st)
+	if _, err := e.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedEnds(t, e, r.id); got != "turn_end, run_end, turn_end, run_end, turn_end, run_end" {
+		t.Errorf("the event log has %q", got)
+	}
+}

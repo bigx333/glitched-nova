@@ -187,7 +187,7 @@ func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 			return
 		}
 		prefs, err := s.store.GetPreferences(ctx)
-		threshold, autoSleepDisabled, explicitAutoStop := effectiveSandboxAutoStop(h.Sandbox, prefs, err == nil)
+		threshold, autoSleepDisabled, explicitAutoStop := s.sandboxIdleTime(h.Sandbox, prefs, err == nil, idleWithFewStarts)
 		// Only live work or recent explicit activity should extend Boat's TTL.
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)

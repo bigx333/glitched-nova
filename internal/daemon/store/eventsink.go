@@ -586,13 +586,7 @@ func (e *EventSink) RetireOutboxEffect(ctx context.Context, id int64) error {
 }
 
 func (e *EventSink) finishOutboxEffect(ctx context.Context, id int64, status OutboxStatus) error {
-	nowNS := timeToInt64(nowUTC())
-	results, err := e.store.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL:  `UPDATE effect_outbox SET status = ?, last_error = '', updated_at = ? WHERE id = ?`,
-			Args: []any{string(status), nowNS, id},
-		},
-	})
+	results, err := e.store.WriteTx(ctx, []sqlite.Statement{finishedEffect(id, status)})
 	if err != nil {
 		return err
 	}
@@ -600,6 +594,13 @@ func (e *EventSink) finishOutboxEffect(ctx context.Context, id int64, status Out
 		return ErrNotFound
 	}
 	return nil
+}
+
+func finishedEffect(id int64, status OutboxStatus) sqlite.Statement {
+	return sqlite.Statement{
+		SQL:  `UPDATE effect_outbox SET status = ?, last_error = '', updated_at = ? WHERE id = ?`,
+		Args: []any{string(status), timeToInt64(nowUTC()), id},
+	}
 }
 
 // FailOutboxEffect records a failed attempt on an outbox effect. If attempts <
@@ -673,15 +674,19 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 // LatestCheckpointStatus looks up the capture of the newest settled turn,
 // never one for a previous run. The run and its optional capture commit
 // together, so no matching job means none, even after a restart. A wait
-// already stored its turn, though the run can end later.
+// already stored its turn, though the run can end later. A run that a restart ended
+// before its turn began changed nothing, so the one before it counts, if there is one.
 func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string) (OutboxStatus, error) {
-	rows, err := e.store.readQuery(ctx, `SELECT COALESCE(
+	rows, err := e.store.readQuery(ctx, `SELECT COALESCE((SELECT COALESCE(
 		(SELECT status FROM effect_outbox WHERE thread_id = r.thread_id AND kind = ?
 		 AND json_extract(payload_json, '$.runId') = r.id ORDER BY id DESC LIMIT 1),
 		(SELECT 'completed' FROM checkpoints WHERE thread_id = r.thread_id AND run_id = r.id LIMIT 1),
 		'retired')
 		FROM runs r WHERE thread_id = ? AND status NOT IN ('starting', 'running')
-		ORDER BY ordinal DESC LIMIT 1`, EffectCheckpointCapture, threadID)
+		AND NOT EXISTS (SELECT 1 FROM effect_outbox s WHERE s.thread_id = r.thread_id AND s.kind = ?
+			AND json_extract(s.payload_json, '$.runId') = r.id AND json_extract(s.payload_json, '$.neverBegan') = 1)
+		ORDER BY ordinal DESC LIMIT 1), 'retired')
+		FROM runs WHERE thread_id = ? AND status NOT IN ('starting', 'running') LIMIT 1`, EffectCheckpointCapture, threadID, EffectTurnStart, threadID)
 	if err != nil || len(rows.Values) == 0 {
 		return "", err
 	}

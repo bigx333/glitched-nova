@@ -2000,6 +2000,33 @@ func (p AppPreferences) MessageDelivery() string {
 // before managed Docker and Boat sandboxes automatically sleep.
 const DefaultSandboxAutoSleepMinutes = 5
 
+// A provider that counts starts, such as boat.dev, gets these instead: a start that
+// is saved is worth more than the time that the machine stays up for it.
+const (
+	CountedStartsAutoSleepMinutes = 20
+	FewStartsAutoSleepMinutes     = 60 // while SandboxAccount.FewStarts
+)
+
+// SandboxAutoSleepChosen reports whether the user has chosen a time, which then
+// counts for every provider.
+func (p AppPreferences) SandboxAutoSleepChosen() bool {
+	return p.SandboxAutoSleepMinutes != nil || p.DockerAutoSleepMinutes != nil
+}
+
+// SandboxAccount is what the account at a sandbox provider has left or uses. What the
+// provider doesn't say, or has no limit for, is left out.
+type SandboxAccount struct {
+	// StartsLeft is how many of StartsPerDay machines may still start within a day.
+	// It says nothing without StartsPerDay.
+	StartsPerDay int `json:"startsPerDay,omitempty"`
+	StartsLeft   int `json:"startsLeft,omitempty"`
+	// WalletDollars is what the account has for what its plan doesn't include.
+	WalletDollars *float64 `json:"walletDollars,omitempty"`
+}
+
+// FewStarts reports whether less than a third of the day's starts is left.
+func (a SandboxAccount) FewStarts() bool { return a.StartsLeft*3 < a.StartsPerDay }
+
 // DefaultDockerAutoSleepMinutes is a backwards-compatible alias for
 // DefaultSandboxAutoSleepMinutes.
 const DefaultDockerAutoSleepMinutes = DefaultSandboxAutoSleepMinutes

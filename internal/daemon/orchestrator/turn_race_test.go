@@ -413,3 +413,40 @@ func TestDeletionWaitsForRollback(t *testing.T) {
 		t.Fatalf("rollback after refused deletion: %v", err)
 	}
 }
+
+// A deletion that nobody waits for any more ends, though a thread is busy, and
+// one that is refused leaves the threads as they were.
+func TestHoldForDeletionGivesUpWhole(t *testing.T) {
+	eng, _, th := newRaceEngine(t, provider.NewMockAdapter())
+	held := func(id string) bool { _, ok := eng.deleting.Load(id); return ok }
+	unlock := eng.threadLocks.Lock(th.ID)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := eng.HoldForDeletion(ctx, "other", th.ID)
+		done <- err
+	}()
+	waitUntil(t, 5*time.Second, func() bool { return eng.threadLocks.Waiting(th.ID) > 0 }, "it doesn't wait")
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || held("other") || held(th.ID) {
+			t.Errorf("ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it still waits after the request ended")
+	}
+	unlock()
+
+	_, release, err := eng.HoldForDeletion(t.Context(), th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := eng.HoldForDeletion(t.Context(), "other", th.ID); err == nil || held("other") || !held(th.ID) {
+		t.Errorf("a second deletion: %v", err)
+	}
+	release()
+	if held(th.ID) {
+		t.Error("still held")
+	}
+}

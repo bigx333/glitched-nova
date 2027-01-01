@@ -50,6 +50,14 @@ func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time
 	s.reapIdleSandboxesOnce(ctx, now)
 }
 
+// SandboxIdleSince has a sandbox idle for d.
+func (s *Server) SandboxIdleSince(hostID string, d time.Duration) {
+	s.sandboxActivityMu.Lock()
+	defer s.sandboxActivityMu.Unlock()
+	s.sandboxLastActivity[hostID] = time.Now().Add(-d)
+	delete(s.sandboxLastBusy, hostID)
+}
+
 // RenewBoatsForTest runs one pass of renewing Boat machines.
 func (s *Server) RenewBoatsForTest(ctx context.Context, now time.Time) { s.renewBoats(ctx, now) }
 
@@ -82,7 +90,7 @@ func (s *Server) PrepareMessageHostForTest(ctx context.Context, hostID string) e
 
 // DeliverOnceForTest is one attempt to deliver a message that waits.
 func (s *Server) DeliverOnceForTest(ctx context.Context, hostID string, p protocol.MessageSendParams) error {
-	awake, err := s.wakeForWaiting(ctx, hostID)
+	awake, err := s.wakeForWaiting(ctx, hostID, true)
 	if err != nil {
 		return err
 	}
