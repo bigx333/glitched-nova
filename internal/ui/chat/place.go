@@ -165,7 +165,7 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 				p.back = nil
 				box := el.LayoutBounds()
 				y := back.At(box)
-				if g := p.grown; g != nil && g.key == back.Key {
+				if g := p.grown; g != nil && g.at != nil && g.key == back.Key {
 					y = *g.at + g.rest - box.H
 				}
 				list.ScrollBy(box.Y - view.Y - y)
