@@ -1213,15 +1213,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		ctx = context.WithoutCancel(ctx)
 		stopCtx, cancel := context.WithTimeout(ctx, sandboxStopTimeout(providerID))
 		defer cancel()
-		wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 		if hostID != "" && s.hosts != nil {
 			_, _ = s.hosts.Disconnect(stopCtx, hostID)
 		}
 		inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 		if err != nil {
-			if wasConnected {
-				s.reconnectRunningSandbox(hostID)
-			}
+			s.reconnectRunningSandbox(hostID)
 			return nil, err
 		}
 		if inst.ProviderID == "" {
@@ -2821,7 +2818,6 @@ func (s *Server) sleepSandboxHostIfIdle(
 	// still-running container and persists it as online, and the next reaper pass
 	// stops it a second time.
 	var err error
-	wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 	if hostID != "" && s.hosts != nil {
 		if checkIdle != nil || stillIdle != nil {
 			stopped, err = s.hosts.DisconnectIfIdleAndRun(stopCtx, hostID, checkIdle, stillIdle, stopAndPersist)
@@ -2836,9 +2832,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 	}
 	if err != nil {
 		sleepErr = err
-		if wasConnected {
-			s.reconnectRunningSandbox(hostID)
-		}
+		s.reconnectRunningSandbox(hostID)
 		return err
 	}
 	if cachePtr != nil && savedSB.HostID != "" {
@@ -2856,17 +2850,43 @@ func (s *Server) sleepSandboxHostIfIdle(
 }
 
 // reconnectRunningSandbox connects again to a sandbox that couldn't be stopped.
-// It runs on, and would show as offline with its threads out of reach.
+// It runs on, and would show as offline with its threads out of reach. The stop may
+// have ended a connection that was just being made again, so it tries more than once.
 func (s *Server) reconnectRunningSandbox(hostID string) {
+	if s.hosts == nil || hostID == "" {
+		return
+	}
 	s.goCleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := s.hosts.Connect(ctx, hostID); err != nil {
-			slog.Warn("reconnect sandbox after a failed stop", "host", hostID, "err", err)
-			return
+		for _, pause := range append([]time.Duration{0}, waitingPauses...) {
+			select {
+			case <-s.bgCtx.Done():
+				return
+			case <-time.After(pause):
+			}
+			if s.reconnectIfRunning(hostID) {
+				return
+			}
 		}
-		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
 	})
+}
+
+// reconnectIfRunning reports whether hostID is connected, or need not be.
+func (s *Server) reconnectIfRunning(hostID string) bool {
+	ctx, cancel := context.WithTimeout(hosts.WithoutWaking(s.bgCtx, hostID), 30*time.Second)
+	defer cancel()
+	h, err := s.store.GetHost(ctx, hostID)
+	if err != nil || h.Sandbox == nil {
+		return true
+	}
+	if state, err := s.sandboxProviderState(ctx, h); isSandboxNotFound(err) || err == nil && state != sandbox.StateRunning {
+		return true
+	}
+	if _, err := s.hosts.Connect(ctx, hostID); err != nil {
+		slog.Warn("reconnect sandbox after a failed stop", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+		return errors.Is(err, errMachineAsleep) || errors.Is(err, hosts.ErrHostDisabled) || errors.Is(err, hosts.ErrHostNotFound)
+	}
+	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
+	return true
 }
 
 // --- Sandbox Activity Tracking, Idle Auto-Sleep Reaper & Sleeping Thread Cache ---
