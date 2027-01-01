@@ -2337,7 +2337,7 @@ func ErrorRecoveryHint(errMsg string) string {
 	// What the sandbox provider refused. The machine and the connection are fine.
 	case strings.Contains(lower, "has deleted the saved disk"):
 		return "Go on in a new thread on another machine."
-	case errorMatchesAny(lower, "plan doesn't include the", "allows no more starts until", "refused because of billing", "refused because a limit is reached"):
+	case errorMatchesAny(lower, "plan doesn't include the", "allows no more starts until", "lets this machine rest until", "refused because of billing", "refused because a limit is reached"):
 		return "Retry once that has changed, or delete this if no longer needed."
 	case strings.Contains(lower, "git could not clone") && errorMatchesAny(lower, "no space left on device", "disk quota exceeded"):
 		return "The disk is full. Free some space or use a machine with a larger disk, then retry."

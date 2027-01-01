@@ -23,7 +23,9 @@ func TestHintForARefusalOfTheProvider(t *testing.T) {
 			t.Errorf("%q: %q", text, hint)
 		}
 	}
-	if hint := ErrorRecoveryHint("boat.dev allows no more starts until 3:04 PM."); strings.Contains(hint, "reached") {
-		t.Error(hint)
+	for _, text := range []string{"boat.dev allows no more starts until 3:04 PM.", "InstaBox lets this machine rest until 3:04 PM: It ran for 480 minutes."} {
+		if hint := ErrorRecoveryHint(text); !strings.HasPrefix(hint, "Retry once that has changed") {
+			t.Error(text, hint)
+		}
 	}
 }
