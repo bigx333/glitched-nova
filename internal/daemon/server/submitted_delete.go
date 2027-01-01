@@ -188,7 +188,10 @@ func (s *Server) errUnlessDeletable(ctx context.Context, boxes []protocol.Sandbo
 		if !errors.Is(err, sandbox.ErrOtherLogin) {
 			err = errSandboxUnreachable()
 		}
-		return fmt.Errorf("the sandbox %q could not be deleted: %w", b.Name, err)
+		// Only this error's own text reaches the user, who didn't pick the sandbox.
+		refused := *mapRPCError(err)
+		refused.Message = fmt.Sprintf("The sandbox %q could not be deleted: %s", b.Name, refused.Message)
+		return &refused
 	}
 	return nil
 }

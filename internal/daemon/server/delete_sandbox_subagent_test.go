@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestDeletingAThreadLeavesTheSandboxOfItsSubagentAsleep(t *testing.T) {
 				stop()
 			} else {
 				_ = h.peer.Shutdown(h.ctx)
-				if err := remove(); err == nil || !strings.Contains(err.Error(), "Nova can't reach this sandbox, so an agent may still be at work in it. Stop the sandbox first") {
+				if err := remove(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("The sandbox %q could not be deleted: ", host.Name)+"Nova can't reach this sandbox, so an agent may still be at work in it. Stop the sandbox first") {
 					t.Fatalf("the deletion with an unreachable sandbox: %v", err)
 				}
 				for _, id := range family {
