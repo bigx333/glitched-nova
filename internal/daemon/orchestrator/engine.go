@@ -1046,6 +1046,18 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	go e.compactLoop(wctx)
 }
 
+// goWorker runs fn beside its caller. Shutdown waits for it, unless it has begun
+// before.
+func (e *Engine) goWorker(fn func()) {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	if e.closed.Load() {
+		go fn()
+		return
+	}
+	e.workersWG.Go(fn)
+}
+
 // Shutdown gracefully terminates all active sessions, writes shutdown markers
 // to RunJournal, stops EffectWorkers, and closes the realtime hubs.
 func (e *Engine) Shutdown(ctx context.Context) error {
@@ -3263,7 +3275,7 @@ func (e *Engine) wakeLane(threadID string) {
 
 	e.lanesMu.Lock()
 	ctx := e.workersCtx
-	if ctx == nil {
+	if ctx == nil || e.closed.Load() {
 		e.lanesMu.Unlock()
 		return
 	}

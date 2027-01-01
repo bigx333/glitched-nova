@@ -17,6 +17,9 @@ type SandboxAction struct {
 
 func (a *SandboxAction) Timeout() time.Duration {
 	if !a.Start {
+		if a.Sandbox.ProviderID == protocol.SandboxProviderDocker {
+			return protocol.DockerSandboxStopTimeout
+		}
 		return 15 * time.Second
 	}
 	if a.Sandbox.ProviderID == protocol.SandboxProviderBoat {
