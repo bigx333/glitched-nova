@@ -110,3 +110,37 @@ func TestStartEndsTheWaitOfACancelledMessage(t *testing.T) {
 	h.box.finish <- nil
 	h.awaitArrived("Use more red")
 }
+
+// Nova doesn't try again by itself what no wait solves. The message stays for the user.
+func TestStartThatBoatRefusesForGood(t *testing.T) {
+	t.Parallel()
+	for want, refusal := range map[string]*sandbox.APIError{
+		"deleted the saved disk of this sandbox":            {StatusCode: http.StatusConflict, Code: "snapshot_data_expired"},
+		`this sandbox needs. It has the size "large". Move`: {StatusCode: http.StatusForbidden, Code: "machine_class_plan_required", Size: "large", Exists: true},
+	} {
+		t.Run(refusal.Code, func(t *testing.T) {
+			t.Parallel()
+			refusal.Provider = protocol.SandboxProviderBoat
+			h := newSleepyHub(t, protocol.SandboxProviderBoat)
+			h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
+			h.sleep()
+			id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+			h.awaitWake()
+			h.box.finish <- refusal
+			waitUntil(t, "the reason", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, want) })
+			h.checkAsleep()
+			if host, err := h.hub.Store().GetHost(t.Context(), h.hostID); err != nil || !strings.Contains(host.LastError, want) {
+				t.Errorf("under the sandbox: %q %v", host.LastError, err)
+			}
+			h.box.finish <- refusal
+			if _, err := h.cli.SandboxStart(t.Context(), protocol.SandboxActionParams{ProviderID: h.provider, SandboxID: h.boxID}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the user's start says %v", err)
+			}
+			h.awaitWake()
+			h.retry(id)
+			h.awaitWake()
+			h.box.finish <- nil
+			h.awaitArrived("hello")
+		})
+	}
+}
