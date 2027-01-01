@@ -900,6 +900,11 @@ func TestEngine_FailedResumeKeepsConversation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			eng.atStart = func(step, _ string) { // Also as the turn starts over.
+				if step != "claimed" && eng.ActiveRunCountForProvider(provider.MockDriverID) == 0 {
+					t.Errorf("at %q the provider counts as idle", step)
+				}
+			}
 			eng.StartEffectWorkers(ctx)
 			defer func() { _ = eng.Shutdown(context.Background()) }()
 			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Resume", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})

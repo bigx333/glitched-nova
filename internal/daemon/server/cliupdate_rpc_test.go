@@ -47,6 +47,7 @@ type fakeCLIAdapter struct {
 	available  bool
 
 	holdTurnCh chan struct{} // when non-nil, SendTurn waits for close before settling
+	started    func()        // when non-nil, called once a session has started, before its turn
 }
 
 func (a *fakeCLIAdapter) DriverID() string { return a.id }
@@ -89,6 +90,11 @@ func (a *fakeCLIAdapter) StartSession(ctx context.Context, req provider.SessionR
 		events:     make(chan provider.AgentEvent, 16),
 		done:       make(chan struct{}),
 		holdCh:     hold,
+		started: sync.OnceFunc(func() {
+			if a.started != nil {
+				a.started()
+			}
+		}),
 	}
 	sess.emit(provider.AgentEvent{
 		Kind:      provider.EventSessionStarted,
@@ -108,6 +114,7 @@ type fakeCLISession struct {
 	events     chan provider.AgentEvent
 	done       chan struct{}
 	holdCh     chan struct{}
+	started    func()
 	closeOnce  sync.Once
 
 	// emitMu orders sends on events before Close closes it: the engine may
@@ -129,7 +136,12 @@ func (s *fakeCLISession) emit(ev provider.AgentEvent) {
 }
 
 func (s *fakeCLISession) Events() <-chan provider.AgentEvent { return s.events }
-func (s *fakeCLISession) ProviderSessionID() string          { return s.id }
+
+// ProviderSessionID is what the engine asks for first once the session has started.
+func (s *fakeCLISession) ProviderSessionID() string {
+	s.started()
+	return s.id
+}
 func (s *fakeCLISession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	return nil
 }
@@ -358,8 +370,14 @@ func TestServer_CLIUpdatesLocalCheckManualAndMockUpdate(t *testing.T) {
 }
 
 func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
-	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Run("turn runs", func(t *testing.T) { testCLIUpdateBusy(t, false) })
+	t.Run("turn is about to run", func(t *testing.T) { testCLIUpdateBusy(t, true) })
+}
+
+// testCLIUpdateBusy asks for updates during a turn. With early, the first ones come
+// as its session has started and the turn has not.
+func testCLIUpdateBusy(t *testing.T, early bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	home := resolvedTempDir(t)
@@ -375,6 +393,15 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		holdTurnCh: releaseTurn,
 	}
 
+	reached, begin := make(chan struct{}), make(chan struct{})
+	letBegin := sync.OnceFunc(func() { close(begin) })
+	if early {
+		claudeAdapter.started = func() {
+			close(reached)
+			<-begin
+		}
+	}
+
 	lookup := &fakeCLILookup{answers: map[string]string{"claude-code": "2.1.330"}}
 	var runnerCalls atomic.Int32
 
@@ -388,6 +415,11 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		CLIHomeDir:              home,
 		DisableCLIUpdateChecker: true,
 		CLIRunUpdate: func(ctx context.Context, command, env []string) (string, error) {
+			select {
+			case <-releaseTurn:
+			default:
+				t.Error("updater ran while the turn was held")
+			}
 			runnerCalls.Add(1)
 			claudeAdapter.SetVersion("2.1.330")
 			return "updated", nil
@@ -400,6 +432,7 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		t.Fatalf("server.Start: %v", err)
 	}
 	defer srv.Shutdown(context.Background())
+	defer letBegin() // Shutdown waits for the turn's start.
 
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
@@ -428,12 +461,21 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		t.Fatalf("MessageSend: %v", err)
 	}
 
-	deadline := time.Now().Add(4 * time.Second)
-	for srv.Engine().ActiveRunCountForProvider("claude") == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
+	turnRuns := func() bool {
+		runID, _ := srv.Engine().ActiveTurnContext(th.ID)
+		return runID != ""
 	}
-	if srv.Engine().ActiveRunCountForProvider("claude") == 0 {
-		t.Fatal("timed out waiting for active claude run")
+	if early {
+		select {
+		case <-reached:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the claude session")
+		}
+		if turnRuns() {
+			t.Fatal("the turn runs already")
+		}
+	} else {
+		eventually(t, 4*time.Second, func() bool { return srv.Engine().ActiveRunCountForProvider("claude") > 0 }, "timed out waiting for active claude run")
 	}
 
 	// 1. Immediate update without whenIdle MUST be rejected with Busy: true.
@@ -453,6 +495,8 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		res *protocol.ProviderUpdateCLIResult
 		err error
 	}
+	hub := srv.Engine().Hub()
+	before := hub.SubscriberCount()
 	doneCh := make(chan resPair, 1)
 	go func() {
 		r, uerr := cli.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
@@ -462,7 +506,18 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 		doneCh <- resPair{res: r, err: uerr}
 	}()
 
-	time.Sleep(80 * time.Millisecond)
+	// waitProviderIdle subscribes to turn ends. Until it has done so,
+	// releasing the turn could let an ordinary idle update pass this test.
+	eventually(t, 4*time.Second, func() bool {
+		select {
+		case got := <-doneCh:
+			t.Fatalf("whenIdle returned during the turn: %+v, %v", got.res, got.err)
+		default:
+		}
+		return hub.SubscriberCount() > before
+	}, "whenIdle didn't wait for the turn to end")
+	letBegin()
+	eventually(t, 4*time.Second, turnRuns, "timed out waiting for active claude turn")
 	if runnerCalls.Load() != 0 {
 		t.Fatalf("updater ran while turn was still active!")
 	}

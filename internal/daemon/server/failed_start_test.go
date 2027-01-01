@@ -500,9 +500,11 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 	}
 	has := func(id, text string) {
 		t.Helper()
-		if !userSaid(t, f.hub, id, text) {
-			t.Errorf("the thread doesn't have the message %q", text)
-		}
+		// The second message may move from the queue to the chat between
+		// the two reads in ListMessages.
+		eventually(t, 5*time.Second, func() bool {
+			return userSaid(t, f.hub, id, text)
+		}, "the thread doesn't have the message "+text)
 	}
 	start := func(title string) (protocol.CrewStartParams, *protocol.CrewStartResult, error) {
 		p := crewParams(title)
