@@ -935,6 +935,7 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+	Reason      string       `json:"reason,omitempty"` // why a waiting message waits on, if the machine was tried
 	// Held says that it was queued before Nova restarted, and that the user has to send
 	// it, or another message, before it goes out.
 	Held bool `json:"held,omitempty"`

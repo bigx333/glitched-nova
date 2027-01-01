@@ -45,9 +45,16 @@ type waitingDelivery struct {
 	sending map[string]string        // the message on its way to each machine
 	news    map[string]chan struct{} // holds a value if a machine is worth another try now
 	wakes   map[string]int           // tries in a row that did not reach each machine
+	held    map[string]heldStart     // the machines whose provider allows no start for now
 	pauses  []time.Duration
 
 	answers map[string]protocol.RequestResolveParams // those with InMemory set, by command ID
+}
+
+// heldStart is a start that the provider refused until a time that it named.
+type heldStart struct {
+	until time.Time // by the wall clock, which goes on while the hub sleeps
+	why   string
 }
 
 // inSendOrder has run wait for the sends to the same thread that came before
@@ -242,11 +249,52 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 			return err
 		}
 		s.tellSenders(ctx, hostID)
+		if s.waitWhileHeld(ctx, hostID, news) {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 		case <-news:
 		case <-time.After(pause):
 		}
+	}
+}
+
+// waitWhileHeld waits until the provider of a machine allows a start again, or the
+// machine is online all the same. It reports false if no start was refused.
+func (s *Server) waitWhileHeld(ctx context.Context, hostID string, news <-chan struct{}) bool {
+	s.waiting.mu.Lock()
+	held, was := s.waiting.held[hostID]
+	s.waiting.mu.Unlock()
+	if !was {
+		return false
+	}
+	s.waitersChanged(ctx, hostID)
+	for still := true; still && ctx.Err() == nil && time.Until(held.until) > 0; {
+		select {
+		case <-ctx.Done():
+		case <-news: // Another message is no reason to ask the provider again.
+		case <-time.After(min(time.Until(held.until), time.Minute)):
+		}
+		s.waiting.mu.Lock()
+		_, still = s.waiting.held[hostID]
+		s.waiting.mu.Unlock()
+	}
+	s.waiting.mu.Lock()
+	delete(s.waiting.held, hostID)
+	s.waiting.mu.Unlock()
+	s.waitersChanged(ctx, hostID)
+	return true
+}
+
+// waitersChanged is waitingChanged for all threads that wait for a machine.
+func (s *Server) waitersChanged(ctx context.Context, hostID string) {
+	threads, err := s.store.ThreadsWaitingFor(ctx, hostID)
+	if err != nil && ctx.Err() == nil {
+		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+	}
+	for _, id := range threads {
+		s.waitingChanged(ctx, hostID, id)
 	}
 }
 
@@ -297,7 +345,12 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 		why = "not logged, as it may quote a credential"
 	}
 	slog.Warn("messages waiting for a machine", "host", m.HostID, "sent", sent, "tries", tries, "temporary", temporary, "err", why)
+	var refused *sandbox.APIError
 	switch {
+	case !sent && errors.As(cause, &refused) && !refused.RetryAt.IsZero() && (tries == 0 || len(w.news[m.HostID]) == 0): // Or it came online meanwhile.
+		// That was no try, and another one before then is refused too.
+		w.wakes[m.HostID] = max(tries-1, 0)
+		w.held[m.HostID], news = heldStart{refused.RetryAt.Round(0), reason}, w.news[m.HostID]
 	case tries == 0: // The user asked for it meanwhile.
 	case !temporary && sent:
 		err = s.failSend(ctx, m, reason)
@@ -334,7 +387,16 @@ func (s *Server) whyNotDelivered(ctx context.Context, m *store.WaitingMessage, e
 		}
 		return "The machine did not accept this message.", false
 	}
-	if reason, temporary = whyNotReached(err); temporary {
+	reason, temporary = whyNotReached(err)
+	var limit *sandbox.APIError
+	if errors.As(err, &limit) && !limit.RetryAt.IsZero() {
+		at := protocol.UTCMinute(limit.RetryAt)
+		if strings.Contains(reason, at) {
+			return reason + " Nova tries again then.", true
+		}
+		return strings.TrimSuffix(reason, ".") + ". Nova tries again at " + at + ".", true
+	}
+	if temporary {
 		reason += whenOnline
 	}
 	return reason, temporary
@@ -364,6 +426,8 @@ func whyNotReached(err error) (reason string, temporary bool) {
 		return "The hub is not signed in to the sandbox provider. Sign in in Settings > Machines & sandboxes.", false
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusPaymentRequired:
 		return "The sandbox provider's account is out of credits.", false
+	case errors.As(err, &provider) && provider.StatusCode == http.StatusTooManyRequests:
+		return provider.Explain()
 	case errors.Is(err, hosts.ErrNotProven):
 		return "Something else than this machine's Nova answers at its address, so the hub sent it no login. Stop the machine and start it again.", true
 	case errors.Is(err, hosts.ErrTokenRefused):
@@ -453,11 +517,14 @@ func (s *Server) failWaiting(ctx context.Context, hostID, threadID, reason strin
 // user asks for threadID. For other threads, a send that failed stays so.
 func (s *Server) retryWaiting(ctx context.Context, hostID, threadID string) error {
 	s.waiting.mu.Lock()
+	_, free := s.waiting.held[hostID]
 	if threadID != "" {
-		s.waiting.wakes[hostID] = 0
+		s.waiting.wakes[hostID], free = 0, false
+	} else {
+		delete(s.waiting.held, hostID)
 	}
 	threads, err := s.store.RetryWaitingMessages(ctx, hostID, threadID)
-	if news := s.waiting.news[hostID]; len(threads) > 0 && len(news) < cap(news) {
+	if news := s.waiting.news[hostID]; (len(threads) > 0 || free) && len(news) < cap(news) {
 		news <- struct{}{}
 	}
 	s.waiting.mu.Unlock()
@@ -562,7 +629,12 @@ func (s *Server) withWaiting(ctx context.Context, threadID string, queue []proto
 		slog.Error("messages waiting for a machine", "thread", threadID, "err", err)
 	}
 	queue = slices.Clip(queue)
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
 	for _, m := range list {
+		if m.Shown.Error == "" {
+			m.Shown.Reason = s.waiting.held[m.HostID].why
+		}
 		m.Shown.Position = len(queue)
 		queue = append(queue, m.Shown)
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -186,6 +187,8 @@ type APIError struct {
 	Code       string
 	Message    string
 	Body       string
+	// RetryAt is when the provider takes the same request again, if it says so.
+	RetryAt time.Time
 }
 
 func (e *APIError) Error() string {
@@ -278,7 +281,7 @@ func doJSONRequest(
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, raw, parseAPIError(provider, resp.StatusCode, raw)
+		return resp.StatusCode, raw, withRetryAt(parseAPIError(provider, resp.StatusCode, raw), resp.Header.Get("Retry-After"))
 	}
 
 	if respOut != nil && len(bytes.TrimSpace(raw)) > 0 {
@@ -304,8 +307,10 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 		apiErr.Message = strings.TrimSpace(envelope.Message)
 		switch v := envelope.Error.(type) {
 		case string:
-			if apiErr.Message == "" {
-				apiErr.Message = strings.TrimSpace(v)
+			if v = strings.TrimSpace(v); apiErr.Message == "" {
+				apiErr.Message = v
+			} else if apiErr.Code == "" {
+				apiErr.Code = v // {"error": "rate_limited", "message": "…"}
 			}
 		case map[string]any:
 			if apiErr.Code == "" {
@@ -328,6 +333,34 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 		apiErr.Body = trimmed
 	}
 	return apiErr
+}
+
+// What Boat says with a 429.
+const (
+	tooManyStarts = "rate_limited"
+	trialIsUsedUp = "trial_compute_limit_reached" // That doesn't pass.
+)
+
+// maxRetryAfter is the longest wait in seconds that a provider can ask for.
+const maxRetryAfter = 31 * 24 * 60 * 60
+
+// withRetryAt adds to a refusal for a limit when the provider takes the request
+// again. Without a word about it, that is in a minute.
+func withRetryAt(err error, retryAfter string) error {
+	e, ok := errors.AsType[*APIError](err)
+	if !ok || e.StatusCode != http.StatusTooManyRequests || e.Code == trialIsUsedUp {
+		return err
+	}
+	wait, perr := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64)
+	if perr != nil || wait < 0 {
+		wait = 60
+	}
+	least := int64(1)
+	if e.Code != tooManyStarts { // Nobody knows when a place is free.
+		least = 30
+	}
+	e.RetryAt = time.Now().Add(time.Duration(min(max(wait, least), maxRetryAfter)) * time.Second)
+	return err
 }
 
 func redactURLForError(rawURL string) string {
@@ -446,7 +479,8 @@ func cloneStringMap(in map[string]string) map[string]string {
 }
 
 // Explain says in words why the provider refused, or "" when only its own
-// message can tell. retry reports whether the same request may work later.
+// message can tell. A time in it is a protocol.UTCMinute. retry
+// reports whether the same request may work later.
 func (e *APIError) Explain() (text string, retry bool) {
 	why := e.Message
 	if why == "" {
@@ -457,8 +491,10 @@ func (e *APIError) Explain() (text string, retry bool) {
 	switch {
 	case e.StatusCode == http.StatusPaymentRequired:
 		return fmt.Sprintf("%s refused because of billing or credit: %s", name, why), false
+	case code == tooManyStarts && !e.RetryAt.IsZero():
+		return fmt.Sprintf("%s allows no more starts until %s.", name, protocol.UTCMinute(e.RetryAt)), true
 	case strings.Contains(code, "limit") || strings.Contains(code, "quota") || e.StatusCode == http.StatusTooManyRequests:
-		return fmt.Sprintf("%s refused because a limit is reached: %s", name, why), e.StatusCode == http.StatusTooManyRequests
+		return fmt.Sprintf("%s refused because a limit is reached: %s", name, why), e.StatusCode == http.StatusTooManyRequests && code != trialIsUsedUp
 	case e.StatusCode >= 500:
 		return fmt.Sprintf("%s has a problem right now (%d): %s", name, e.StatusCode, why), true
 	}
