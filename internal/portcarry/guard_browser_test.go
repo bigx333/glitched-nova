@@ -135,7 +135,7 @@ func launch(t *testing.T, chrome, profile string, limit time.Duration) *browser 
 	}
 	select {
 	case <-up:
-		if _, at, ok := strings.Cut(b.printed(), "DevTools listening on ws://"); ok {
+		if _, at, ok := strings.Cut(b.log(), "DevTools listening on ws://"); ok {
 			b.devtools, _, _ = strings.Cut(at, "/")
 		}
 	case <-time.After(limit):
@@ -160,15 +160,21 @@ func (b *browser) open(ctx context.Context, address string) error {
 	return nil
 }
 
-func (b *browser) printed() string {
+func (b *browser) log() string {
 	raw, _ := os.ReadFile(b.out)
-	lines := slices.DeleteFunc(strings.Split(string(raw), "\n"), func(l string) bool { return strings.Contains(l, ":dbus/") })
+	return string(raw)
+}
+
+// printed is the end of the log, for whoever reads why the test failed.
+func (b *browser) printed() string {
+	lines := slices.DeleteFunc(strings.Split(b.log(), "\n"), func(l string) bool { return strings.Contains(l, ":dbus/") })
 	return b.began.Format("started at 15:04:05\n") + strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
 func (b *browser) close() {
 	time.Sleep(time.Second) // for what it writes
 	_ = b.cmd.Process.Signal(os.Interrupt)
+	defer time.AfterFunc(10*time.Second, func() { _ = b.cmd.Process.Kill() }).Stop() // One that hangs.
 	_ = b.cmd.Wait()
 }
 
@@ -264,12 +270,13 @@ func TestGuardInABrowser(t *testing.T) {
 	real := wipePage
 	defer func() { wipePage = real }()
 	wipePage = strings.Replace(real, "(async () => {", `indexedDB.databases = async () => [{ name: "stuck" }]; (async () => {`, 1)
-	if _, _, asked, _ := show("three", 5*time.Second); len(asked) > 0 {
+	_, _, asked, printed := show("three", 5*time.Second)
+	if len(asked) > 0 {
 		t.Errorf("it is shown though something is left: %q", asked)
 	}
 	last.mu.Lock()
 	defer last.mu.Unlock()
 	if !last.after || last.ticket == "" || last.wiped {
-		t.Error("the browser didn't get the page that deletes")
+		t.Errorf("the browser didn't get the page that deletes. Chrome printed:\n%s", printed)
 	}
 }
