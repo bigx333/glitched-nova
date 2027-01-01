@@ -70,6 +70,37 @@ func (h *Hub) Open(st *state.AppState, threadID string) {
 	st.ApplyMessageList(threadID, h.Page(protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true}))
 }
 
+// Work has the agent make n more calls in the last turn, and tells st of them. Of
+// those told as lost st gets no word.
+func (h *Hub) Work(st *state.AppState, n int, lost bool) {
+	last := h.Full.TurnItems[len(h.Full.TurnItems)-1]
+	prefix := last.ID[:strings.LastIndex(last.ID, "-")+1]
+	for range n {
+		last.Ordinal++
+		last.CreatedAt = last.CreatedAt.Add(time.Millisecond)
+		last.ID, last.UpdatedAt = fmt.Sprintf("%s%04d", prefix, last.Ordinal), last.CreatedAt
+		last.Title = fmt.Sprintf("Step %s.%d.", strings.TrimSuffix(strings.TrimPrefix(prefix, "run-"), "-"), last.Ordinal)
+		h.Full.TurnItems = append(h.Full.TurnItems, last)
+		if !lost {
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{ThreadID: last.ThreadID, RunID: last.RunID, Kind: protocol.DeltaToolActivity, Timestamp: last.CreatedAt,
+				ToolActivity: &protocol.ToolActivityDelta{ItemID: last.ID, MessageID: last.MessageID, Kind: last.Kind, Phase: last.Phase, Title: last.Title, Input: last.InputSummary}}})
+		}
+	}
+}
+
+// Unmarked returns the steps that st lacks without knowing it.
+func (h *Hub) Unmarked(st *state.AppState, threadID string) (ids []string) {
+	for _, it := range h.Full.TurnItems {
+		if !slices.ContainsFunc(st.ActiveTurnItems[threadID], func(have protocol.TurnItem) bool { return have.ID == it.ID }) &&
+			!slices.ContainsFunc(st.EarlierSteps[threadID], func(g protocol.EarlierItems) bool {
+				return it.ID >= g.FirstID && (g.BeforeItemID == "" || it.ID < g.BeforeItemID)
+			}) {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
 // Settle draws frames until nothing more is read. It fails if a text whose label
 // starts with one of watch, and that is in view, moves from one frame to the next,
 // or if there is something to press for the steps.

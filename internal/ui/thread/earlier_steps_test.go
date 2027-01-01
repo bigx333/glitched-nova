@@ -200,6 +200,47 @@ func TestEarlierStepsOfLongRunLoadInParts(t *testing.T) {
 	}
 }
 
+// A turn goes on while the reader is up in it, and the app isn't told of some of
+// its calls. They load as the reader comes by, and those on screen stay there.
+func TestLongTurnWhileScrolledUp(t *testing.T) {
+	hub, st, tt := stepsChat(t, 1, 200)
+	openRow(t, tt, "Ran 200 commands")
+	scroll := func(dy float32) {
+		for range 200 {
+			if missing(st) == 0 {
+				return
+			}
+			tt.Scroll(ui.Point{X: 400, Y: 300}, 0, dy)
+			tt.Frame()
+			hub.Settle(t, tt, 60, 480, "Step")
+		}
+	}
+	scroll(-500)
+	for range 2 {
+		st.Dispatch(func() {
+			hub.Work(st, 20, true)
+			hub.Work(st, 120, false)
+		})
+		tt.Frame()
+		st.Dispatch(func() { hub.Open(st, stepsThread) })
+		tt.Frame()
+		if ids := hub.Unmarked(st, stepsThread); len(ids) > 0 {
+			t.Fatalf("lacks %v without knowing it, gaps %+v", ids, st.EarlierSteps[stepsThread])
+		}
+		hub.Settle(t, tt, 60, 480, "Step")
+	}
+	scroll(500)
+	scroll(-500)
+	if n := len(st.TurnItemsFor(stepsThread)); missing(st) != 0 || n != 480 {
+		t.Fatalf("%d of 480 steps, gaps %+v: %q", n, st.EarlierSteps[stepsThread], tt.Texts())
+	}
+	for i, it := range st.TurnItemsFor(stepsThread) {
+		if it.Ordinal != i {
+			t.Fatalf("step %d is at %d", it.Ordinal, i)
+		}
+	}
+}
+
 // openRow waits until the row has all its height.
 func openRow(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
