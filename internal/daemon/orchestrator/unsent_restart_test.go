@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -15,8 +17,8 @@ import (
 
 // endAsItStarts has the daemon end while a session starts for what begin sends, and
 // leaves r with the next one, which has recovered but not begun to work. It is killed,
-// or shut down. during runs before that.
-func (r *cardRig) endAsItStarts(killed bool, begin func(), during ...func()) {
+// or shut down. What is in then runs before that, and, if it has two, during the shutdown.
+func (r *cardRig) endAsItStarts(killed bool, begin func(), then ...func()) {
 	r.t.Helper()
 	ctx := context.Background()
 	dir := r.t.TempDir()
@@ -33,8 +35,8 @@ func (r *cardRig) endAsItStarts(killed bool, begin func(), during ...func()) {
 	case <-time.After(10 * time.Second):
 		r.t.Fatal("no session starts")
 	}
-	for _, do := range during {
-		do()
+	if len(then) > 0 {
+		then[0]()
 	}
 	if killed {
 		copyStore(r.t, r.st, dir)
@@ -44,6 +46,9 @@ func (r *cardRig) endAsItStarts(killed bool, begin func(), during ...func()) {
 	go func() { down <- r.eng.Shutdown(ctx) }()
 	waitUntil(r.t, 5*time.Second, func() bool { return r.eng.closed.Load() }, "no shutdown")
 	time.Sleep(50 * time.Millisecond) // The workers' context ends.
+	if len(then) > 1 {
+		then[1]()
+	}
 	close(goOn)
 	if err := <-down; err != nil {
 		r.t.Fatal(err)
@@ -108,6 +113,30 @@ func (r *cardRig) notify(text string) {
 	}
 }
 
+// goOn presses Continue.
+func (r *cardRig) goOn() {
+	r.t.Helper()
+	ctx := context.Background()
+	runs, err := r.st.ListRuns(ctx, r.th.ID)
+	if err != nil || len(runs) == 0 {
+		r.t.Fatalf("runs %+v, %v", runs, err)
+	}
+	cutOff := runs[len(runs)-1].ID
+	for range 2 { // In two apps.
+		if _, err := r.eng.SendMessage(ctx, protocol.ContinueID(cutOff), protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.ContinuePrompt, AfterRun: cutOff, StartedBy: protocol.RunByUser}); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+// cutOffLongAgo is as if Nova had been off for 13 hours.
+func (r *cardRig) cutOffLongAgo() {
+	r.t.Helper()
+	if _, err := r.st.WriteTx(context.Background(), []sqlite.Statement{{SQL: `UPDATE runs SET completed_at = completed_at - ?`, Args: []any{int64(13 * time.Hour)}}}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // shows checks that the chat has the user's message text once, and nothing else of them.
 func (r *cardRig) shows(texts ...string) {
 	r.t.Helper()
@@ -159,15 +188,7 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			if got := r.told(); len(got) != 0 {
 				t.Fatalf("it went on a second time by itself: %q", got)
 			}
-			th, err := r.st.GetThread(ctx, r.th.ID)
-			if err != nil || th.LastRunCutOff == "" {
-				t.Fatalf("no Continue: %+v, %v", th, err)
-			}
-			for range 2 { // Two apps.
-				if _, err := r.eng.SendMessage(ctx, protocol.ContinueID(th.LastRunCutOff), protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.ContinuePrompt, AfterRun: th.LastRunCutOff, StartedBy: protocol.RunByUser}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			r.goOn()
 			r.gets("fix it")
 			r.shows("fix it")
 		})
@@ -224,6 +245,50 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("fix it", "and test it")
 			r.shows("fix it", "and test it")
 		})
+		run("answer, continued by the user first", func(t *testing.T, r *cardRig) {
+			card := r.card(protocol.RequestKindClarify, false)
+			r.endAsItStarts(killed, func() { r.answer(card.ID) })
+			r.goOn()
+			r.eng.StartEffectWorkers(ctx)
+			r.gets(cardAnswer)
+			r.waitState(card.ID, store.AnswerDelivered)
+		})
+		run("old message", func(t *testing.T, r *cardRig) {
+			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.cutOffLongAgo()
+			r.eng.StartEffectWorkers(ctx)
+			time.Sleep(200 * time.Millisecond)
+			if got := r.told(); len(got) != 0 {
+				t.Fatalf("it went out by itself: %q", got)
+			}
+			r.shows("fix it")
+			if th, err := r.st.GetThread(ctx, r.th.ID); err != nil || th.LastRunCutOff == "" {
+				t.Fatalf("no Continue: %+v, %v", th, err)
+			}
+			r.goOn()
+			r.gets("fix it")
+			r.shows("fix it")
+		})
+		run("old message, then a report", func(t *testing.T, r *cardRig) {
+			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.cutOffLongAgo()
+			r.notify("the crew is done")
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("the crew is done")
+			if got := r.told(); strings.Contains(got[0], "fix it") {
+				t.Errorf("the old message went out by itself: %q", got)
+			}
+			r.shows("fix it")
+			r.send("and test it")
+			r.gets("the crew is done", "fix it", "and test it")
+		})
+		run("old message, then another", func(t *testing.T, r *cardRig) {
+			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.cutOffLongAgo()
+			r.eng.StartEffectWorkers(ctx)
+			r.send("and test it")
+			r.gets("fix it", "and test it")
+		})
 		run("stopped message", func(t *testing.T, r *cardRig) {
 			r.endAsItStarts(killed, func() { r.send("fix it") }, func() {
 				if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
@@ -237,6 +302,143 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 				t.Errorf("the agent got the stopped message: %q", got)
 			}
 		})
+	}
+}
+
+// What the user does with a message that no agent got counts, not what it was.
+func TestChangingAMessageThatWasNeverSent(t *testing.T) {
+	ctx := context.Background()
+	start := func(t *testing.T) (*cardRig, protocol.Message) {
+		r := newCardRig(t, false)
+		if _, err := r.st.CreateAttachment(ctx, protocol.Attachment{ID: "att", ThreadID: r.th.ID, Filename: "shot.png", MimeType: "image/png"}); err != nil {
+			t.Fatal(err)
+		}
+		r.endAsItStarts(true, func() { r.send("fix it", "att") })
+		list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+		if err != nil || len(list.Messages) == 0 || list.Messages[0].Role != protocol.RoleUser {
+			t.Fatalf("messages %+v, %v", list.Messages, err)
+		}
+		return r, list.Messages[0]
+	}
+	once := func(t *testing.T, r *cardRig, text string) {
+		t.Helper()
+		r.eng.StartEffectWorkers(ctx)
+		r.gets(text)
+		r.shows(text)
+		if turn := r.mock.Sessions()[0].SentTurns()[0]; turn.Text != text || len(turn.Attachments) != 1 {
+			t.Errorf("the agent got %+v", turn)
+		}
+	}
+	t.Run("edit", func(t *testing.T) {
+		r, msg := start(t)
+		if _, err := r.eng.EditMessage(ctx, "", protocol.MessageEditParams{ThreadID: r.th.ID, MessageID: msg.ID, Text: "leave it"}); err != nil {
+			t.Fatal(err)
+		}
+		once(t, r, "leave it")
+	})
+	t.Run("retry", func(t *testing.T) {
+		r, msg := start(t)
+		retry := func() {
+			t.Helper()
+			if _, err := r.eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: r.th.ID, MessageID: msg.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		retry()
+		once(t, r, "fix it")
+		retry()
+		waitUntil(t, 10*time.Second, func() bool { return len(r.told()) == 2 }, "no retry of a message that was sent")
+		r.waitIdle()
+		r.shows("fix it", "fix it")
+	})
+}
+
+// A message stays limited to the access it was sent with.
+func TestRestartWhileASessionStartsKeepsTheAccess(t *testing.T) {
+	ctx := context.Background()
+	for name, then := range map[string]func(r *cardRig){
+		"by itself":      func(*cardRig) {},
+		"by the user":    (*cardRig).goOn,
+		"with a message": func(r *cardRig) { r.send("and test it") },
+		"with a report":  func(r *cardRig) { r.notify("the crew is done") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCardRig(t, false)
+			full := protocol.PermissionFullAccess
+			if _, err := r.st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: r.th.ID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			r.endAsItStarts(true, func() { // As out of the queue.
+				if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "fix it", FromQueue: "q", ProviderID: r.th.ProviderID, ModelID: "mock-slow", PermissionMode: protocol.PermissionPlan, StartedBy: protocol.RunByUser}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			then(r)
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("fix it")
+			runs, err := r.st.ListRuns(ctx, r.th.ID)
+			if err != nil || len(runs) != 2 || name == "by itself" && runs[1].ModelID != "mock-slow" {
+				t.Fatalf("runs %+v, %v", runs, err)
+			}
+			if mode := r.mock.Sessions()[0].Request().PermissionMode; mode != protocol.PermissionPlan {
+				t.Errorf("it went out with %s", mode)
+			}
+			r.send("thanks")
+			r.gets("thanks")
+			th, err := r.st.GetThread(ctx, r.th.ID)
+			if sessions := r.mock.Sessions(); err != nil || th.PermissionMode != full || sessions[len(sessions)-1].Request().PermissionMode != full {
+				t.Errorf("the next turn has less too: %+v, %v", th, err)
+			}
+		})
+	}
+}
+
+// No start follows a close for good, so that ends the run.
+func TestDeletionWhileASessionStarts(t *testing.T) {
+	r := newCardRig(t, false)
+	starting, goOn := make(chan struct{}), make(chan struct{})
+	r.eng.atStart = func(step, _ string) {
+		if step == "session" {
+			close(starting)
+			<-goOn
+		}
+	}
+	r.send("fix it")
+	<-starting
+	go func() {
+		for !r.eng.closed.Load() {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		close(goOn)
+	}()
+	interrupted, err := closeForDeletion(r.eng)
+	if err != nil || len(interrupted) != 1 {
+		t.Fatalf("interrupted %+v, %v", interrupted, err)
+	}
+	if runs, err := r.st.ListRuns(context.Background(), r.th.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusInterrupted {
+		t.Errorf("runs %+v, %v", runs, err)
+	}
+}
+
+// A Stop that comes while Nova shuts down counts: the message doesn't go out later.
+func TestStopDuringAShutdownHoldsAfterIt(t *testing.T) {
+	r := newCardRig(t, false)
+	r.endAsItStarts(false, func() { r.send("fix it") }, func() {}, func() {
+		if err := r.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.eng.StartEffectWorkers(context.Background())
+	time.Sleep(200 * time.Millisecond)
+	runs, err := r.st.ListRuns(context.Background(), r.th.ID)
+	if got := r.told(); err != nil || len(got) != 0 || len(runs) != 1 || runs[0].Status != protocol.RunStatusInterrupted {
+		t.Fatalf("the agent got %q; runs %+v, %v", got, runs, err)
+	}
+	r.send("something else")
+	r.gets("something else")
+	if got := r.told(); strings.Contains(got[0], "fix it") {
+		t.Errorf("the agent got the stopped message: %q", got)
 	}
 }
 
@@ -269,6 +471,7 @@ func TestRestartWhileASessionStartsTellsCrewNewsOnce(t *testing.T) {
 	}
 	w.start()
 	r := &cardRig{t: t, st: w.st, eng: w.eng, mock: w.mock, th: w.captain}
+	waitUntil(t, 10*time.Second, func() bool { return len(r.told()) > 0 }, "the turn doesn't go on")
 	waitUntil(t, 10*time.Second, func() bool {
 		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID) // As the server does every few seconds.
 		return w.unread() == 0

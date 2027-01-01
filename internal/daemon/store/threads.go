@@ -1799,6 +1799,16 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 	return out, nil
 }
 
+// RunOfShownMessage returns the run that a message belongs to, or "" if its chat doesn't
+// show it, such as another version of it.
+func (s *Store) RunOfShownMessage(ctx context.Context, id string) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT run_id FROM messages WHERE id = ? AND is_active = 1`, id)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
 // RunIsByUser notes that the user's words have come into a run.
 func RunIsByUser(runID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE runs SET started_by = ? WHERE id = ?`, Args: []any{string(protocol.RunByUser), runID}}
@@ -2129,6 +2139,10 @@ func StopRuns(threadID string) []sqlite.Statement {
 		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
 	}
 }
+
+// GoesOnWithin is how long after it was cut off a run may still go on by itself, see
+// cutLongAgo.
+const GoesOnWithin = 12 * time.Hour
 
 const (
 	// A run that was cut off goes on by itself while its continues is empty. That is

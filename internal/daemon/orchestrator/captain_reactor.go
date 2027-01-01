@@ -681,6 +681,9 @@ func (e *Engine) startNotificationTurnAsLocked(
 		Continues:  as.continues,
 	}
 
+	if as.cwd == "" {
+		permMode = e.accessForUnsent(ctx, existingRuns, permMode, false, true)
+	}
 	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
@@ -692,6 +695,7 @@ func (e *Engine) startNotificationTurnAsLocked(
 		Effort:        string(effort),
 		Speed:         string(speed),
 		Permission:    string(permMode),
+		Limited:       permMode.AllowsLess(e.cappedAccess(ctx, thread.ID, "")),
 		RunOrdinal:    ordinal,
 		Notification:  notification,
 		CwdOverride:   as.cwd,

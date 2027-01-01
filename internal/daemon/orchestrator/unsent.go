@@ -54,17 +54,100 @@ func (e *Engine) neverSent(ctx context.Context, threadID, runID string) (*turnSt
 	if start.UserMessageID == "" {
 		return start, nil, nil
 	}
+	if in, err := e.store.RunOfShownMessage(ctx, start.UserMessageID); err != nil || in == "" {
+		return nil, nil, err // The chat shows another version.
+	}
 	msg, err := e.store.GetMessage(ctx, start.UserMessageID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil, nil
-	} else if err != nil {
+	if err != nil {
 		return nil, nil, err
 	}
 	return start, &msg, nil
 }
 
-// carryUnsent adds to a turn about to start what the runs right before it were to send,
-// if a restart ended them before their agent got it.
+// isOld says whether a run was cut off so long ago that it doesn't go on by itself.
+func (e *Engine) isOld(run protocol.Run) bool {
+	return run.CompletedAt == nil || e.nowFn().Sub(*run.CompletedAt) > store.GoesOnWithin
+}
+
+// An unsentRun never told its agent what its start has.
+type unsentRun struct {
+	protocol.Run
+	start *turnStartEffectPayload
+}
+
+// unsentIn returns which of the runs have something that is still to go out, in order,
+// other than the message messageID and the content of the run inPlaceOf. A user's
+// message waits until a run sends it, and only while the chat shows it. Anything else
+// waits for the next turn only. What is old goes with a message only, not by itself.
+func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage bool, messageID, inPlaceOf string) []unsentRun {
+	starts := make(map[string]*turnStartEffectPayload)
+	for _, run := range runs {
+		start, err := e.unsentStart(ctx, run)
+		if err != nil {
+			log.Printf("orchestrator: read what run %s was to send: %v", run.ID, err)
+		} else if start != nil {
+			starts[run.ID] = start
+		}
+	}
+	var out []unsentRun
+	began := false
+	has := map[string]bool{messageID: true, inPlaceOf: true}
+	for _, run := range slices.Backward(runs) {
+		start := starts[run.ID]
+		if start == nil {
+			began = true
+			continue
+		}
+		skip := has[run.ID]
+		has[start.InPlaceOf] = true
+		switch {
+		case skip, !withMessage && e.isOld(run), start.CwdOverride != "", start.Text == protocol.ContinuePrompt, start.Text == protocol.LimitContinuePrompt:
+			continue
+		case start.News, isAnswer(start.UserMessageID):
+			continue // They are still unread, or owed, and go out by themselves.
+		case start.UserMessageID == "":
+			if began {
+				continue
+			}
+		default:
+			if has[start.UserMessageID] {
+				continue
+			}
+			has[start.UserMessageID] = true
+			if in, err := e.store.RunOfShownMessage(ctx, start.UserMessageID); err != nil || starts[in] == nil {
+				continue
+			}
+		}
+		out = append(out, unsentRun{run, start})
+	}
+	slices.Reverse(out)
+	return out
+}
+
+func isAnswer(messageID string) bool {
+	return strings.HasPrefix(messageID, protocol.AnswerMessageID(""))
+}
+
+// accessForUnsent is mode, or less if a turn about to be stored sends something that
+// was to get less: a message with an access of its own, and anything if Nova sends it
+// by itself.
+func (e *Engine) accessForUnsent(ctx context.Context, runs []protocol.Run, mode protocol.PermissionMode, withMessage, byItself bool) protocol.PermissionMode {
+	for _, u := range e.unsentIn(ctx, runs, withMessage, "", "") {
+		if had := protocol.PermissionMode(u.start.Permission); (u.start.Limited || byItself) && had.AllowsLess(mode) {
+			mode = had
+		}
+	}
+	return mode
+}
+
+// isUnsent says whether the user's message msg has yet to go out.
+func (e *Engine) isUnsent(ctx context.Context, msg protocol.Message) (bool, error) {
+	runs, err := e.store.ListRuns(ctx, msg.ThreadID)
+	return slices.ContainsFunc(e.unsentIn(ctx, runs, true, "", ""), func(u unsentRun) bool { return u.start.UserMessageID == msg.ID }), err
+}
+
+// carryUnsent adds to a turn about to start what runs before it were to send, if a
+// restart ended them before their agent got it.
 func (e *Engine) carryUnsent(ctx context.Context, thread protocol.Thread, p *turnStartEffectPayload) {
 	if p.CwdOverride != "" {
 		return // Another conversation.
@@ -74,35 +157,20 @@ func (e *Engine) carryUnsent(ctx context.Context, thread protocol.Thread, p *tur
 		log.Printf("orchestrator: read what thread %s has yet to send: %v", thread.ID, err)
 		return
 	}
-	has := map[string]bool{p.InPlaceOf: true} // The runs whose content is in the turn already.
+	runs = runs[:max(0, slices.IndexFunc(runs, func(r protocol.Run) bool { return r.ID == p.RunID }))]
 	var texts, attachments []string
 	var shown []sqlite.Statement
-	for i := slices.IndexFunc(runs, func(r protocol.Run) bool { return r.ID == p.RunID }) - 1; i >= 0; i-- {
-		start, err := e.unsentStart(ctx, runs[i])
-		if err != nil {
-			log.Printf("orchestrator: read what run %s was to send: %v", runs[i].ID, err)
-		}
-		if start == nil {
-			break
-		}
-		skip := has[start.RunID]
-		has[start.InPlaceOf] = true
-		switch {
-		case skip, start.CwdOverride != "", start.Text == protocol.ContinuePrompt:
-			continue
-		case start.News, strings.HasPrefix(start.UserMessageID, protocol.AnswerMessageID("")):
-			continue // They are still unread, or owed, and go out by themselves.
-		}
-		text := start.Text
-		if !start.Notification {
+	for _, u := range e.unsentIn(ctx, runs, p.UserMessageID != "" && !isAnswer(p.UserMessageID), p.UserMessageID, p.InPlaceOf) {
+		text := u.start.Text
+		if !u.start.Notification {
 			text = e.appendLinkedThreadContext(ctx, thread.ID, text)
 		}
 		texts = append(texts, "Nova restarted before you got this:\n\n"+text)
-		attachments = append(slices.Clone(start.AttachmentIDs), attachments...)
-		if start.UserMessageID != "" { // It is this run's now, not history.
-			shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, start.UserMessageID}})
+		attachments = append(attachments, u.start.AttachmentIDs...)
+		if u.start.UserMessageID != "" { // It is this run's now, not history.
+			shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, u.start.UserMessageID}})
 		}
-		if runs[i].StartedBy == protocol.RunByUser {
+		if u.StartedBy == protocol.RunByUser {
 			shown = append(shown, store.RunIsByUser(p.RunID))
 		}
 	}
@@ -114,7 +182,6 @@ func (e *Engine) carryUnsent(ctx context.Context, thread protocol.Thread, p *tur
 			log.Printf("orchestrator: note what run %s sends too: %v", p.RunID, err)
 		}
 	}
-	slices.Reverse(texts)
 	if p.carried != "" {
 		texts = append(texts, p.carried)
 	}
