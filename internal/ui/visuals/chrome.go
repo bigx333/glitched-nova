@@ -594,7 +594,7 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 		})
 
 		// Top lightbox toolbar
-		ui.Row().Key("visual-lightbox-bar").Style(
+		theme.SurfaceRow(theme.Roles.Popover).Key("visual-lightbox-bar").Style(
 			s.Width(s.Fill),
 			s.Height(44),
 			s.Padding(0, theme.Space12, 0, theme.Space16),
