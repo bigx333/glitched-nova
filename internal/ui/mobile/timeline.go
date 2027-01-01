@@ -104,7 +104,13 @@ func buildChatRows(st *state.AppState, opened map[string]bool, folds *chat.Folds
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan, timeline.KindAnswers, timeline.KindTurn:
+		case timeline.KindActivityCluster:
+			row := chatRow{entry: e}
+			if len(e.Items) == 0 && len(e.Earlier) > 0 { // They go to several places, when they are here.
+				row.earlier = &e.Earlier[0]
+			}
+			add(e.Key, row)
+		case timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard, timeline.KindPlan, timeline.KindAnswers, timeline.KindTurn:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent
@@ -131,7 +137,7 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 	for _, k := range r.keys {
 		row := r.byKey[k]
 		out.add(k, row)
-		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) && !opened[k] {
+		if row.entry.Kind != timeline.KindActivityCluster || row.earlier != nil || !clusterOpen(opened, row.entry.Items) {
 			continue
 		}
 		for _, gap := range row.entry.Earlier {
@@ -227,12 +233,17 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				}
 				return all
 			}, slices.Equal).Get
-			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin}
+			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin,
+				Gaps: ui.NewMemoFunc(func() []chat.StepGap {
+					now := rows.Get()
+					return chat.StepGaps(now.keys, func(k string) timeline.Entry { return now.byKey[k].entry }, st.MessagesFor(threadID))
+				}, nil).Get,
+			}
 			s.find.Place = place
 			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.earlier != nil {
-					chat.EarlierItemsButton(st, threadID, row.earlier.FirstID, HitMin, func(ui.Element) { s.holdChat() })
+					place.EarlierSteps(st, row.earlier.FirstID, k, false, HitMin)
 					return
 				}
 				if row.call.title != "" {
@@ -545,7 +556,7 @@ func cardSlice(el ui.Element, top, bottom func() bool) ui.Element {
 func renderActivityCluster(s *Shell, key string, entry func() timeline.Entry) {
 	isOpen := func() bool {
 		_ = s.track()
-		return clusterOpen(s.ExpandedItems, entry().Items) || s.ExpandedItems[key]
+		return clusterOpen(s.ExpandedItems, entry().Items)
 	}
 	statsFn := ui.NewMemo(func() timeline.ClusterStats { e := entry(); return timeline.Stats(e.Items, e.Earlier...) }).Get
 
@@ -560,11 +571,7 @@ func renderActivityCluster(s *Shell, key string, entry func() timeline.Entry) {
 				mygo.Haptics.Selection()
 				s.holdChat()
 				items := entry().Items
-				if len(items) == 0 {
-					s.ExpandedItems[key] = !s.ExpandedItems[key]
-				} else {
-					setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
-				}
+				setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
 				s.touch()
 			})
 		PressFill(head, theme.Palette{}).Children(func() {

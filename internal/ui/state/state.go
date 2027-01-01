@@ -413,6 +413,7 @@ type AppState struct {
 	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	EarlierSteps               map[string][]protocol.EarlierItems
+	stepLoads                  map[[2]string]stepLoad // by thread and FirstID, see LoadEarlierItems
 	refreshingSteps            map[protocol.TurnItemCursor]bool
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage

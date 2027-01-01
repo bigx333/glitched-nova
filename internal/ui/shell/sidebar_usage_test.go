@@ -114,6 +114,16 @@ func usageIcon(tt *ui.Tester, label string) (ui.AccessInfo, ui.Rect, bool) {
 	return a, r, true
 }
 
+// usageIcons counts the ring buttons.
+func usageIcons(tt *ui.Tester) (n int) {
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleButton && strings.HasSuffix(a.Name, " usage limits") && a.Name != "Refresh usage limits" {
+			n++
+		}
+	}
+	return n
+}
+
 func mustUsageIcon(t *testing.T, tt *ui.Tester, label string) (string, ui.Rect) {
 	t.Helper()
 	a, r, ok := usageIcon(tt, label)
@@ -359,12 +369,12 @@ func TestSidebarUsagePopoverClosesWhenAccountGoes(t *testing.T) {
 
 func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
 	_, tt, _, _ := usageFooterSized(t, 800, usageHosts, state.NavTop, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3), remoteLimits("claude", 5, 6), remoteLimits("codex", 7, 8))
-	if !tt.HasText("Local Workspace") {
-		t.Fatalf("expected top-nav footer; texts=%q", tt.Texts())
+	if tt.HasText("Local Workspace") {
+		t.Fatalf("the footer says nothing about a workspace; texts=%q", tt.Texts())
 	}
 	settings, _ := tt.Find("Settings (⌘,)")
 	prevRight := float32(0)
-	for _, label := range []string{claudeIcon, codexIcon, "Claude Code · VPS usage limits", "Codex · VPS usage limits"} {
+	for _, label := range []string{claudeIcon, codexIcon} {
 		_, r := mustUsageIcon(t, tt, label)
 		if r.Y+r.H/2 != settings.Y+settings.H/2 || r.X+r.W > settings.X || r.X < prevRight {
 			t.Fatalf("%q %+v must sit in order on the footer row before Settings %+v", label, r, settings)
@@ -376,7 +386,7 @@ func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
 	}
 }
 
-func TestSidebarUsageTopNavManyAccountsMoveToStripWithoutClippingSettings(t *testing.T) {
+func TestSidebarUsageTopNavManyAccountsStayBesideSettings(t *testing.T) {
 	hosts := []protocol.Host{
 		{ID: "vps-1", Name: "VPS 1", Kind: protocol.HostKindMachine},
 		{ID: "vps-2", Name: "VPS 2", Kind: protocol.HostKindMachine},
@@ -391,12 +401,6 @@ func TestSidebarUsageTopNavManyAccountsMoveToStripWithoutClippingSettings(t *tes
 			all = append(all, rl)
 		}
 	}
-	wantLabels := []string{
-		claudeIcon, codexIcon,
-		"Claude Code · VPS 1 usage limits", "Codex · VPS 1 usage limits",
-		"Claude Code · VPS 2 usage limits", "Codex · VPS 2 usage limits",
-		"Claude Code · VPS 3 usage limits", "Codex · VPS 3 usage limits",
-	}
 	for _, width := range []float32{theme.SidebarDefaultWidth, theme.SidebarMinWidth} {
 		st, tt, _, _ := usageFooterSized(t, 800, hosts, state.NavTop, all...)
 		st.Sidebar.Width = width
@@ -406,14 +410,17 @@ func TestSidebarUsageTopNavManyAccountsMoveToStripWithoutClippingSettings(t *tes
 		if !ok {
 			t.Fatal("Settings button missing")
 		}
-		if settings.X+settings.W > width {
-			t.Fatalf("width %v: Settings clips past sidebar: %+v", width, settings)
+		if right := settings.X + settings.W; right != width-theme.Space8 {
+			t.Fatalf("width %v: Settings must end at the sidebar's padding: %+v", width, settings)
 		}
-		for _, label := range wantLabels {
+		for _, label := range []string{claudeIcon, codexIcon} {
 			_, r := mustUsageIcon(t, tt, label)
-			if r.Y+r.H > settings.Y || r.X < 0 || r.X+r.W > width {
-				t.Fatalf("width %v: %q %+v must sit inside the strip above Settings %+v", width, label, r, settings)
+			if r.Y != settings.Y || r.X < 0 || r.X+r.W > settings.X {
+				t.Fatalf("width %v: %q %+v must sit beside Settings %+v", width, label, r, settings)
 			}
+		}
+		if n := usageIcons(tt); n != 2 {
+			t.Fatalf("width %v: %d icons for the accounts of two providers", width, n)
 		}
 		assertReactiveClean(t, tt)
 	}
@@ -547,7 +554,7 @@ func TestSidebarUsagePopoverFitsShortWindow(t *testing.T) {
 func TestSidebarUsageStripDoesNotShiftFooterIcons(t *testing.T) {
 	labels := []string{"Threads", "Issues", "Pull requests", "Automations", "Drive", "Settings (⌘,)"}
 	all := []protocol.ProviderRateLimits{usageLimits("claude", 42, 54), usageLimits("codex", 12, 3), remoteLimits("claude", 5, 6), remoteLimits("codex", 7, 8)}
-	icons := []string{claudeIcon, codexIcon, "Claude Code · VPS usage limits", "Codex · VPS usage limits"}
+	icons := []string{claudeIcon, codexIcon}
 	for _, width := range []float32{theme.SidebarDefaultWidth, theme.SidebarMinWidth} {
 		var base []ui.Rect
 		for n := 0; n <= len(all); n++ {
@@ -575,7 +582,7 @@ func TestSidebarUsageStripDoesNotShiftFooterIcons(t *testing.T) {
 					t.Fatalf("width %v: %q moved with %d accounts: %+v -> %+v", width, labels[i], n, base[i], rects[i])
 				}
 			}
-			for _, label := range icons[:n] {
+			for _, label := range icons[:min(n, len(icons))] {
 				_, r := mustUsageIcon(t, tt, label)
 				if r.Y+r.H > rects[0].Y || r.X < 0 || r.X+r.W > width {
 					t.Fatalf("width %v: %q %+v must sit in the sidebar above the footer %+v", width, label, r, rects[0])
@@ -664,8 +671,7 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 	}
 }
 
-func TestSidebarUsageOneIconPerAccount(t *testing.T) {
-	const remoteIcon = "Codex · VPS usage limits"
+func TestSidebarUsageCountsAnAccountOnce(t *testing.T) {
 	local, remote := usageLimits("codex", 10, 5), remoteLimits("codex", 77, 17)
 	older := usageNow.Add(-time.Hour)
 	local.UpdatedAt = &older
@@ -676,18 +682,96 @@ func TestSidebarUsageOneIconPerAccount(t *testing.T) {
 	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 5h 23% left · 7d 83% left" {
 		t.Errorf("tooltip %q, want the most recent usage", tip)
 	}
-	if _, _, ok := usageIcon(tt, remoteIcon); ok {
-		t.Error("the same account has a second icon")
-	}
 
 	// It switches to another account.
 	remote.AccountKey = "b"
 	st.UpsertRateLimits(remote)
 	settleFrame(tt)
-	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 5h 90% left · 7d 95% left" {
-		t.Errorf("tooltip %q, want the hub's account", tip)
+	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 2 accounts · 5h 57% left · 7d 89% left" {
+		t.Errorf("tooltip %q, want both accounts together", tip)
 	}
-	mustUsageIcon(t, tt, remoteIcon)
+	if n := usageIcons(tt); n != 1 {
+		t.Errorf("%d icons for one provider", n)
+	}
+	if err := tt.Click(codexIcon); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Codex usage", "10%", "5%", "Codex usage · VPS", "77%", "17%"} {
+		if !tt.HasExactText(want) {
+			t.Errorf("no %q in the details %q", want, tt.Texts())
+		}
+	}
+}
+
+// One icon stands for all accounts of a provider, whatever is known of them.
+func TestSidebarUsageAddsUpAccounts(t *testing.T) {
+	pooled := func(n int, session, weekly float64) protocol.ProviderRateLimits {
+		rl := usageLimits("claude", session, weekly)
+		rl.PoolAccountID, rl.AccountKey = fmt.Sprint("p", n), fmt.Sprint("k", n)
+		rl.AccountName, rl.AccountNumber = fmt.Sprintf("dev%d@example.com", n), n
+		return rl
+	}
+	unknown := pooled(3, 0, 0)
+	unknown.Windows, unknown.UpdatedAt, unknown.Unavailable = nil, nil, "Sign in again to see usage."
+	full := pooled(4, 100, 20)
+	full.Windows[0].Status = protocol.RateLimitStatusRejected
+	for _, c := range []struct {
+		name, label, tip string
+		accounts         []protocol.ProviderRateLimits
+		details          []string
+	}{
+		{"one", "Claude Code · dev1@example.com usage limits", "Claude Code · dev1@example.com · 5h 80% left · 7d 40% left",
+			[]protocol.ProviderRateLimits{pooled(1, 20, 60)}, []string{"dev1@example.com", "20%", "60%"}},
+		{"two", claudeIcon, "Claude Code · 2 accounts · 5h 70% left · 7d 65% left",
+			[]protocol.ProviderRateLimits{pooled(1, 20, 60), pooled(2, 40, 10)}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev2@example.com", "40%", "10%"}},
+		{"one unknown", claudeIcon, "Claude Code · 2 accounts, 1 not known · 5h 80% left · 7d 40% left",
+			[]protocol.ProviderRateLimits{pooled(1, 20, 60), unknown}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev3@example.com", unknown.Unavailable}},
+		{"one at its limit", claudeIcon, "Claude Code · 2 accounts · 5h 40% left · 7d 60% left",
+			[]protocol.ProviderRateLimits{pooled(1, 20, 60), full}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev4@example.com", "Limit reached"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, tt, pal, _ := usageFooter(t, state.NavTop, c.accounts...)
+			tip, r := mustUsageIcon(t, tt, c.label)
+			if tip != c.tip {
+				t.Errorf("tooltip %q, want %q", tip, c.tip)
+			}
+			if n := usageIcons(tt); n != 1 {
+				t.Errorf("%d icons for one provider", n)
+			}
+			if badge := (ui.Rect{X: r.X + r.W - 10, Y: r.Y + r.H - 10, W: 8, H: 8}); iconHas(tt, badge, pal.Text) {
+				t.Error("the icon has a number")
+			}
+			if err := tt.Click(c.label); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range append(c.details, "Usage settings", "Refresh") {
+				if !tt.HasExactText(want) {
+					t.Errorf("no %q in the details %q", want, tt.Texts())
+				}
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+// The gear stays at the right edge, whatever is beside it.
+func TestSidebarFooterKeepsSettingsInPlace(t *testing.T) {
+	st, tt, _, _ := usageFooter(t, state.NavTop)
+	check := func(when string) {
+		t.Helper()
+		if r, ok := tt.Find("Settings (⌘,)"); !ok || r.X+r.W != theme.SidebarDefaultWidth-theme.Space8 {
+			t.Errorf("%s: Settings at %+v", when, r)
+		}
+	}
+	check("without usage")
+	st.SetRateLimits([]protocol.ProviderRateLimits{usageLimits("claude", 42, 54), usageLimits("codex", 12, 3)})
+	settleFrame(tt)
+	check("with usage")
+	mustUsageIcon(t, tt, claudeIcon)
+	st.Sidebar.NavPosition = state.NavBottom
+	st.Touch(state.DomainSidebar)
+	settleFrame(tt)
+	check("with the pages at the bottom")
 }
 
 // The hub can run on another machine than the app. Its account is then named
@@ -718,8 +802,17 @@ func TestSidebarUsageOnRemoteHubNamesTheHub(t *testing.T) {
 	sandbox.AccountKey = "b"
 	st.UpsertRateLimits(sandbox)
 	settleFrame(tt)
-	mustUsageIcon(t, tt, hubIcon)
-	mustUsageIcon(t, tt, "Codex · VPS usage limits")
+	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 2 accounts · 5h 57% left · 7d 89% left" {
+		t.Errorf("tooltip %q, want both accounts together", tip)
+	}
+	if err := tt.Click(codexIcon); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Codex usage · prod-hub", "Codex usage · VPS"} {
+		if !tt.HasExactText(want) {
+			t.Errorf("no %q in the details %q", want, tt.Texts())
+		}
+	}
 }
 
 // A pooled Claude login keeps its icon when its usage can't be read, and the
@@ -733,7 +826,7 @@ func TestSidebarUsageShowsEveryPooledAccount(t *testing.T) {
 	one, two := pooled("p1", "work@example.com", 1), pooled("p2", "home@example.com", 2)
 	one.Windows, one.UpdatedAt, one.Unavailable = nil, nil, "Anthropic refused to show this account's usage (HTTP 403). Sign in to it again in Settings → Account pool."
 	st, tt, pal, _ := usageFooter(t, state.NavBottom, one)
-	const first, second = "Claude Code · work@example.com usage limits", "Claude Code · home@example.com usage limits"
+	const first = "Claude Code · work@example.com usage limits"
 	tip, r := mustUsageIcon(t, tt, first)
 	if tip != "Claude Code · work@example.com · usage not known" {
 		t.Errorf("tooltip %q", tip)
@@ -752,8 +845,10 @@ func TestSidebarUsageShowsEveryPooledAccount(t *testing.T) {
 	}
 	st.UpsertRateLimits(two)
 	settleFrame(tt)
-	mustUsageIcon(t, tt, second)
-	if !tt.HasText("Account 1 · work@example.com") {
-		t.Errorf("the open details don't say which account: %q", tt.Texts())
+	mustUsageIcon(t, tt, claudeIcon)
+	for _, want := range []string{"Account 1 · work@example.com", "Account 2 · home@example.com"} {
+		if !tt.HasText(want) {
+			t.Errorf("the open details have no %q: %q", want, tt.Texts())
+		}
 	}
 }
