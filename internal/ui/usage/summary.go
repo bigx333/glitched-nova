@@ -76,8 +76,8 @@ func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protoco
 	styledText(theme.Small, StatusLine(rl, true, now), p, live, func(pal theme.Palette) s.Color { return pal.TextMuted })
 }
 
-// accountLine tells accounts of one provider apart, by the number on their icons
-// and their name: "Account 2 · dev@example.com".
+// accountLine tells accounts of one provider apart, by their number and name:
+// "Account 2 · dev@example.com".
 func accountLine(st *state.AppState, rl protocol.ProviderRateLimits) string {
 	var parts []string
 	if n := AccountNumber(Reporting(st), rl); n > 0 {
@@ -151,6 +151,21 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		return state.UsageKey(a) < state.UsageKey(b)
 	})
 	return OnePerAccount(out)
+}
+
+// ByProvider groups accounts by their provider, in the order of its ID. The
+// accounts of one keep their order.
+func ByProvider(accounts []protocol.ProviderRateLimits) [][]protocol.ProviderRateLimits {
+	sorted := slices.Clone(accounts)
+	slices.SortStableFunc(sorted, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(a.ProviderID, b.ProviderID) })
+	var out [][]protocol.ProviderRateLimits
+	for i, rl := range sorted {
+		if i == 0 || rl.ProviderID != sorted[i-1].ProviderID {
+			out = append(out, nil)
+		}
+		out[len(out)-1] = append(out[len(out)-1], rl)
+	}
+	return out
 }
 
 // notInPool leaves out reports that would show an account of a pool a second

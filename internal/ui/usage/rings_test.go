@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,6 +182,67 @@ func TestProviderRingsStates(t *testing.T) {
 	}
 	if r := usage.ProviderRings(account(session(60, rejected)), now)[0]; !r.Known || r.Used != 60 {
 		t.Fatalf("a rejected ring keeps its known usage: %+v", r)
+	}
+}
+
+// The rings of a provider with several accounts show what they have used of what
+// their limits allow them together.
+func TestSharedRings(t *testing.T) {
+	unknown := account()
+	unknown.Unavailable = "Sign in again."
+	stale := account(session(90), weekly(90))
+	stale.Stale = true
+	opus := func(used float64) protocol.RateLimitWindow { return weekly(used, scoped("Opus")) }
+	daily := window("daily", protocol.RateLimitOther, 1440, pct(80))
+	for _, c := range []struct {
+		name     string
+		accounts []protocol.ProviderRateLimits
+		want     []ringWant
+	}{
+		{"one", []protocol.ProviderRateLimits{account(session(20), weekly(60))},
+			[]ringWant{{"5h", usage.RingNormal, .8}, {"7d", usage.RingNormal, .4}}},
+		{"two", []protocol.ProviderRateLimits{account(session(20), weekly(90)), account(session(50), weekly(80))},
+			[]ringWant{{"5h", usage.RingNormal, .65}, {"7d", usage.RingWarning, .15}}},
+		{"one unknown", []protocol.ProviderRateLimits{unknown, account(session(20), weekly(60)), stale},
+			[]ringWant{{"5h", usage.RingNormal, .8}, {"7d", usage.RingNormal, .4}}},
+		{"all unknown", []protocol.ProviderRateLimits{unknown, stale, stale},
+			[]ringWant{{"5h", usage.RingUnknown, 0}, {"7d", usage.RingUnknown, 0}}},
+		{"no windows", []protocol.ProviderRateLimits{unknown, unknown}, nil},
+		// A refusal counts as all used, whatever the percentage says.
+		{"one at its limit", []protocol.ProviderRateLimits{account(session(97, rejected)), account(session(40))},
+			[]ringWant{{"5h", usage.RingNormal, .3}}},
+		{"all at their limit", []protocol.ProviderRateLimits{account(session(97, rejected)), account(session(100, rejected)), stale},
+			[]ringWant{{"5h", usage.RingRejected, 0}, {"7d", usage.RingUnknown, 0}}},
+		// Another plan's limits stay apart.
+		{"other windows", []protocol.ProviderRateLimits{account(session(20), weekly(60)), account(weekly(20), monthly(70))},
+			[]ringWant{{"5h", usage.RingNormal, .8}, {"7d", usage.RingNormal, .6}, {"30d", usage.RingNormal, .3}}},
+		{"other lengths", []protocol.ProviderRateLimits{account(window("hour", protocol.RateLimitSession, 60, pct(10))), account(session(70))},
+			[]ringWant{{"5h", usage.RingNormal, .3}}},
+		{"one model's", []protocol.ProviderRateLimits{account(weekly(20), opus(90), fable(50)), account(weekly(40), fable(70)), account(opus(100))},
+			[]ringWant{{"7d", usage.RingNormal, .7}, {"Fable", usage.RingNormal, .4}}},
+		{"one model by two names", []protocol.ProviderRateLimits{account(fable(20)), account(window("weekly_scoped", protocol.RateLimitWeekly, 10080, pct(80), scoped("Fable 5")))},
+			[]ringWant{{"Fable", usage.RingNormal, .5}}},
+		{"others", []protocol.ProviderRateLimits{account(daily), account(session(20))},
+			[]ringWant{{"5h", usage.RingNormal, .8}, {"1d", usage.RingWarning, .2}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			checkRings(t, usage.SharedRings(c.accounts, now), c.want...)
+		})
+	}
+}
+
+func TestByProvider(t *testing.T) {
+	var got []string
+	for _, accounts := range usage.ByProvider([]protocol.ProviderRateLimits{
+		limits("local", "codex", 1, 1), limits("vps-1", "claude", 1, 1), limits("vps-1", "codex", 1, 1), limits("vps-2", "claude", 1, 1),
+	}) {
+		for _, rl := range accounts {
+			got = append(got, rl.ProviderID+" "+rl.HostID)
+		}
+		got = append(got, "|")
+	}
+	if want := "claude vps-1,claude vps-2,|,codex local,codex vps-1,|"; strings.Join(got, ",") != want {
+		t.Errorf("got %q", got)
 	}
 }
 

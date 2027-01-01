@@ -303,10 +303,6 @@ func AppSidebar(st *state.AppState) ui.Element {
 		st.Track(state.DomainSidebar)
 		return st.Sidebar.NavPosition == state.NavBottom
 	})
-	useUsageStrip := ui.NewMemo(func() bool {
-		st.Track(state.DomainSidebar, state.DomainData)
-		return sidebarUsageUsesStrip(st)
-	})
 
 	sb.Children(func() {
 		// 44px Sidebar Header
@@ -528,14 +524,14 @@ func AppSidebar(st *state.AppState) ui.Element {
 				})
 		})
 
-		ui.Show(useUsageStrip.Get, func() {
+		ui.Show(showBottomNav.Get, func() {
 			renderSidebarUsageStrip(st)
 		})
 
 		theme.Divider()
 
 		// Sidebar Footer (Bottom Icon Nav bar + Settings)
-		renderSidebarFooter(st, act, showBottomNav.Get, useUsageStrip.Get)
+		renderSidebarFooter(st, act, showBottomNav.Get)
 	})
 
 	return sb
@@ -2747,11 +2743,11 @@ func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element
 	return btn, fg
 }
 
-func renderSidebarFooter(st *state.AppState, act *sidebarActivityState, showBottomNav, useUsageStrip func() bool) {
+func renderSidebarFooter(st *state.AppState, act *sidebarActivityState, showBottomNav func() bool) {
 	// The bottom padding matches the main panel's margin, so the footer
 	// controls and the panel end on the same line.
 	ui.Row().Key("sb-footer").
-		Style(style.Width(style.Fill), style.Height(42), style.Padding(theme.Space6, 0, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
+		Style(style.Width(style.Fill), style.Height(42), style.Padding(theme.Space6, 0, theme.Space8, 0), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
 		Children(func() {
 			ui.Show(showBottomNav, func() {
 				ui.Row().Key("sb-bottom-nav").
@@ -2801,17 +2797,11 @@ func renderSidebarFooter(st *state.AppState, act *sidebarActivityState, showBott
 						})
 					})
 			}, func() {
-				ui.Dynamic(func() {
-					st.Track(state.DomainTheme)
-					p := theme.Current()
-					theme.Label(theme.SmallStrong, "Local Workspace", p.TextSecondary).Style(style.Padding(0, theme.Space6), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				})
+				renderSidebarUsageFooterRow(st)
 			})
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
-				ui.Show(func() bool { return !useUsageStrip() }, func() {
-					renderSidebarUsageFooterRow(st)
-				})
+			// It grows so that Settings stays at the right edge with nothing beside it.
+			ui.Row().Style(style.Grow(1), style.Justify(style.End), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Dynamic(func() {
 					st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)
 					activeRoute := st.ActiveRoute()
