@@ -301,10 +301,9 @@ func (s *Store) UnreadCrewReports(ctx context.Context, targetID string) ([]CrewR
 	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE target_id = ? AND delivered_at IS NULL ORDER BY created_at, id`, targetID)
 }
 
-// MarkCrewReportShown notes that the chat of its target has a card of it.
-func (s *Store) MarkCrewReportShown(ctx context.Context, id string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET payload_json = json_set(payload_json, '$.shown', json('true')) WHERE id = ?`, Args: []any{id}}})
-	return err
+// CrewReportShown notes, with the card, that the chat of its target has one of it.
+func CrewReportShown(id string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE crew_inbox SET payload_json = json_set(payload_json, '$.shown', json('true')) WHERE id = ?`, Args: []any{id}}
 }
 
 // RetargetCrewReport gives an undelivered report for fromID to another thread.

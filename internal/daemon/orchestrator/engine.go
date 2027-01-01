@@ -3483,7 +3483,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
-		return e.runCheckpointCapture(ctx, payload)
+		return e.runCheckpointCapture(ctx, payload, ef.ID)
 
 	case EffectThreadTitleGenerate:
 		var payload titleGenerateEffectPayload
@@ -6609,7 +6609,7 @@ func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession, by pr
 		Ordinal:    len(existing) + 1,
 		ProviderID: as.providerID,
 		ModelID:    as.modelID,
-		Status:     protocol.RunStatusStarting,
+		Status:     protocol.RunStatusRunning, // Its turn goes on already.
 		StartedAt:  now,
 		StartedBy:  by,
 	}
@@ -6983,7 +6983,7 @@ func (e *Engine) checkpointRequest(p checkpointCaptureEffectPayload, now time.Ti
 
 var errNoCheckpoint = errors.New("no checkpoint for this workspace")
 
-func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {
+func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload, job int64) error {
 	if e.snapshots == nil || p.WorktreePath == "" {
 		return errNoCheckpoint
 	}
@@ -7050,22 +7050,18 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 
 	cp := snapRes.Checkpoint
 	cp.Stats = &diffStat
-	createdCP, err := e.store.CreateCheckpoint(ctx, cp)
-	if err != nil {
-		return err
-	}
-
-	td := protocol.TurnDiff{
+	createdCP, err := e.store.StoreTurnCheckpoint(ctx, cp, protocol.TurnDiff{
 		TurnIndex:    p.TurnIndex,
 		RunID:        p.RunID,
-		CheckpointID: createdCP.ID,
 		FromSHA:      fromSHA,
-		ToSHA:        createdCP.TreeSHA,
+		ToSHA:        cp.TreeSHA,
 		Stats:        diffStat,
 		ChangedPaths: changedPaths,
 		CreatedAt:    e.nowFn(),
+	}, job)
+	if err != nil {
+		return err
 	}
-	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
