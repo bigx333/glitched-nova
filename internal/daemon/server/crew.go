@@ -816,6 +816,7 @@ func (s *Server) checkCrewLimit(ctx context.Context, settingUp []string, madeHos
 		return err
 	}
 	running := slices.Clone(settingUp)
+	var up []protocol.Host
 	seen := map[string]bool{}
 	for _, l := range links {
 		if seen[l.HostID] || madeHosts[l.HostID] {
@@ -823,12 +824,12 @@ func (s *Server) checkCrewLimit(ctx context.Context, settingUp []string, madeHos
 		}
 		seen[l.HostID] = true
 		host, err := s.store.GetHost(ctx, l.HostID)
-		if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || !host.Sandbox.Ephemeral || s.isHostStoppedSandbox(ctx, l.HostID) || host.Sandbox.SandboxState == sandbox.StateDeleted {
+		if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || !host.Sandbox.Ephemeral || s.isHostStoppedSandbox(ctx, l.HostID) || s.givesRoom(l.HostID) || host.Sandbox.SandboxState == sandbox.StateDeleted {
 			continue
 		}
-		running = append(running, fmt.Sprintf("%s (%s)", l.Title, l.ThreadID))
+		running, up = append(running, fmt.Sprintf("%s (%s)", l.Title, l.ThreadID)), append(up, host)
 	}
-	if len(running) < limit {
+	if len(running) < limit || s.makeRoom(ctx, up, prefs, len(running)-limit+1) {
 		return nil
 	}
 	return refuse(protocol.ErrCodeRateLimited, "The hub runs %d crew VMs and may run %d. Running: %s. A VM stops counting when it goes to sleep after its crew are done. Until then, share one with share_with, or ask the user to raise the limit in Settings.",

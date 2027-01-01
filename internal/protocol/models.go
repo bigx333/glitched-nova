@@ -838,6 +838,9 @@ type RuntimeRequestResolution struct {
 	// yes to a plan, and only to a machine with CapabilityPlanAccess: an older one
 	// ignores it. Without it the thread goes back to what it had before.
 	Access PermissionMode `json:"access,omitempty"`
+	// AccessGiven says that the agent took Access with the yes. The thread's daemon
+	// sets it, for a hub that didn't get the reply.
+	AccessGiven bool `json:"accessGiven,omitempty"`
 }
 
 // ToolCrossThreadSend is the ToolName of a card on which the user allows an
@@ -2001,6 +2004,33 @@ func (p AppPreferences) MessageDelivery() string {
 // DefaultSandboxAutoSleepMinutes is the default idle timeout (in minutes)
 // before managed Docker and Boat sandboxes automatically sleep.
 const DefaultSandboxAutoSleepMinutes = 5
+
+// A provider that counts starts, such as boat.dev, gets these instead: a start that
+// is saved is worth more than the time that the machine stays up for it.
+const (
+	CountedStartsAutoSleepMinutes = 20
+	FewStartsAutoSleepMinutes     = 60 // while SandboxAccount.FewStarts
+)
+
+// SandboxAutoSleepChosen reports whether the user has chosen a time, which then
+// counts for every provider.
+func (p AppPreferences) SandboxAutoSleepChosen() bool {
+	return p.SandboxAutoSleepMinutes != nil || p.DockerAutoSleepMinutes != nil
+}
+
+// SandboxAccount is what the account at a sandbox provider has left or uses. What the
+// provider doesn't say, or has no limit for, is left out.
+type SandboxAccount struct {
+	// StartsLeft is how many of StartsPerDay machines may still start within a day.
+	// It says nothing without StartsPerDay.
+	StartsPerDay int `json:"startsPerDay,omitempty"`
+	StartsLeft   int `json:"startsLeft,omitempty"`
+	// WalletDollars is what the account has for what its plan doesn't include.
+	WalletDollars *float64 `json:"walletDollars,omitempty"`
+}
+
+// FewStarts reports whether less than a third of the day's starts is left.
+func (a SandboxAccount) FewStarts() bool { return a.StartsLeft*3 < a.StartsPerDay }
 
 // DefaultDockerAutoSleepMinutes is a backwards-compatible alias for
 // DefaultSandboxAutoSleepMinutes.

@@ -406,6 +406,8 @@ type Server struct {
 	lastHubAnswer     int64      // its ReadAt
 	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
+	knownStarts       sync.Map    // knownStarts by provider
+	makingRoom        sync.Map    // crew VMs that go to sleep for another one
 	issueChanges      issueSender
 	waiting           waitingDelivery
 	lastSends         sync.Map // thread ID to the end of the last send that came in

@@ -655,10 +655,10 @@ func TestCrewVMLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.hub.DeliverWaiting(sleeper.HostID)
-	eventually(t, 10*time.Second, func() bool {
-		waiting, err := f.hub.Store().WaitingMessages(t.Context(), sleeper.ID)
-		return err == nil && len(waiting) == 2 && waiting[0].Shown.Error == "not reached" && strings.Contains(waiting[1].Shown.Error, "may run 2")
-	}, "the notice woke a third VM, or is lost")
+	time.Sleep(300 * time.Millisecond)
+	if waiting, err := f.hub.Store().WaitingMessages(t.Context(), sleeper.ID); err != nil || len(waiting) != 2 || waiting[0].Shown.Error != "not reached" || waiting[1].Shown.Error != "" {
+		t.Fatalf("the notice woke a third VM, or is lost: %+v %v", waiting, err)
+	}
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"}); err != nil {
 		t.Errorf("the user's own message: %v", err)
 	}

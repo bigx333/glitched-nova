@@ -37,6 +37,8 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		}
 	}
 
+	account := ss.followSandboxAccount(st, boatID, connected)
+
 	ui.Row().Key("sb-prov-row-boat").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16),
 		style.Align(style.Center), style.Gap(theme.Space16), style.Wrap(kit != nil)).Children(func() {
 		ui.Column().Style(style.Grow(1), setBeside(180), style.Gap(theme.Space4)).Children(func() {
@@ -57,6 +59,7 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 					return "Run Ubuntu sandboxes in the cloud with your boat.dev account."
 				}
 			})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+			sandboxUsageLine("sb-boat-usage", func() string { return sandboxAccountLine(account()) }, pal)
 			boatError(func() string {
 				c := cred()
 				if c.Revoked || ss.BoatChallenge.Get() != nil {

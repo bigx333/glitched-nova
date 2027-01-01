@@ -458,7 +458,7 @@ func TestNoticesStayForASenderThatSleeps(t *testing.T) {
 	h.stopHub()
 	h.start()
 	waitUntil(t, "a notice for each", func() bool { return len(h.waiting()) == 2 })
-	h.awaitWake()
+	h.checkAsleep() // They are no reason to wake it.
 	for _, q := range h.waiting() {
 		if !strings.Contains(q.Text, "thr_gone") {
 			t.Errorf("it doesn't say which thread: %q", q.Text)
