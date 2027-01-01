@@ -3677,7 +3677,20 @@ func (e *Engine) dispatchTurnToSession(
 	if p.CwdOverride == "" {
 		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
 	}
-	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
+	// Without this a restart would take the turn for one that never began.
+	if err := e.updateRunStatus(context.WithoutCancel(ctx), p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil); err != nil {
+		if shouldBuildHandoff { // The agent still has to get it.
+			as.mu.Lock()
+			as.handoffInjected, as.handoffNeeded = false, true
+			as.mu.Unlock()
+		}
+		if as.ctrl != nil && as.ctrl.StopRequested() {
+			e.settleTurnTerminal(ctx, as, "interrupted", "", nil)
+			return
+		}
+		e.settleTurnTerminal(ctx, as, "error", fmt.Sprintf("Nova didn't send this message to the agent, because it couldn't save that the turn starts: %v. The disk of the machine that the thread runs on may be full. Free some space there, then retry.", err), nil)
+		return
+	}
 
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
@@ -5743,6 +5756,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
+	as.turnUnsent = false
 	as.turnEnded = true
 	as.idleSince = now
 	as.settling = true

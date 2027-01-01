@@ -124,6 +124,8 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 		defer e.unstoredEnds.Delete(as.threadID)
 	}
 	log.Printf("orchestrator: the end of run %s on thread %s was not stored, trying again: %v", runID, as.threadID, err)
+	run, _ := e.store.GetRun(context.Background(), runID)
+	unsent := run.Status == protocol.RunStatusStarting
 	closing := e.closing
 	began, told, until := time.Now(), time.Time{}, time.Time{}
 	longest := storeRetryMax
@@ -134,7 +136,7 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 		}
 		if time.Since(began) >= storeTellAfter && time.Since(told) >= storeTellAgain {
 			told, longest = time.Now(), storeRetrySlow
-			e.tellOfStoring(as, runID, err)
+			e.tellOfStoring(as, runID, unsent, err)
 		}
 		select {
 		case <-time.After(wait):
@@ -144,7 +146,7 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 		}
 		if err = save(); stored(err) {
 			if !told.IsZero() {
-				e.tellOfStoring(as, runID, nil)
+				e.tellOfStoring(as, runID, unsent, nil)
 			}
 			return true
 		}
@@ -152,8 +154,9 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 }
 
 // tellOfStoring tells the apps that the end of a run can't be stored, or with no
-// problem that it is now. The database can't take the notification either.
-func (e *Engine) tellOfStoring(as *activeSession, runID string, problem error) {
+// problem that it is now. unsent says that the agent never got the run's message. The
+// database can't take the notification either.
+func (e *Engine) tellOfStoring(as *activeSession, runID string, unsent bool, problem error) {
 	title := "a thread"
 	th, err := e.store.GetThread(context.Background(), as.threadID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -166,7 +169,14 @@ func (e *Engine) tellOfStoring(as *activeSession, runID string, problem error) {
 		Title: "Nova can't save a reply",
 		Body: fmt.Sprintf("The last reply in %s isn't saved yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. If Nova restarts there first, the end of the reply is lost.",
 			title, problem)}
-	if problem == nil {
+	if unsent {
+		n.Title = "Nova didn't send a message"
+		n.Body = fmt.Sprintf("The agent didn't get the last message in %s, and Nova can't save that yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. You can send the message again once there is space.", title, problem)
+	}
+	switch {
+	case problem == nil && unsent:
+		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "Nova can save again", fmt.Sprintf("The agent didn't get the last message in %s. You can send it again now.", title)
+	case problem == nil:
 		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "The reply is saved", fmt.Sprintf("Nova could save the last reply in %s now.", title)
 	}
 	e.hub.PublishDelta(protocol.DeltaEvent{
