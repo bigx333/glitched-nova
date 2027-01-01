@@ -1,15 +1,20 @@
 package server_test
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -95,6 +100,22 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 			t.Fatalf("a refused deletion took %s", dir)
 		}
 	}
+	// What the one there still writes until it is stopped is asked about, too.
+	peer.Engine().AddOnThreadStop(func(id string) string {
+		if id == ids[1] {
+			if err := os.WriteFile(filepath.Join(dirs[1], "late.go"), []byte("package x\n"), 0o644); err != nil && !os.IsNotExist(err) {
+				t.Error(err)
+			}
+		}
+		return ""
+	})
+	_, err = user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}})
+	if losses = protocol.WorkLossesToConfirm(err); len(losses) != 2 || !strings.Contains(err.Error(), "late.go") {
+		t.Fatalf("got %v, want a question about the late file there", err)
+	}
+	if _, err := os.Stat(dirs[0]); err != nil {
+		t.Fatalf("a refused deletion took %s", dirs[0])
+	}
 	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,9 +158,31 @@ func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
 		}, "the subagent did not settle")
 		subagents = append(subagents, th)
 	}
-	last := subagents[1]
+	draft, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Later", Prompt: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last := subagents[0], subagents[1]
+	var stops atomic.Int32 // Of the last.
+	deleting, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv.Engine().AddOnThreadStop(func(id string) string {
 		if id == last.ID {
+			switch stops.Add(1) {
+			case 1: // All were asked about, and nothing may start again.
+				_, err := srv.Engine().MessageSubagent(ctx, protocol.SubagentMessageParams{ParentThreadID: parent.ID, Ref: first.ID, Text: "go on"})
+				wantRefusal(t, "a message to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
+				_, err = srv.Engine().DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{TargetThreadID: first.ID, Summary: "done"})
+				wantRefusal(t, "a report to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
+				_, err = srv.Engine().StartSubagent(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: draft.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+				wantRefusal(t, "a new subagent", err, protocol.ErrCodePrecondition, "being deleted")
+			case 3: // The first is gone by now.
+				if _, err := srv.Store().GetThread(ctx, first.ID); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("the first subagent: %v", err)
+				}
+				cancel()
+				time.Sleep(300 * time.Millisecond) // For the server to hear of it.
+			}
 			if err := os.WriteFile(filepath.Join(last.WorktreePath, "late.go"), []byte("package x\n"), 0o644); err != nil {
 				t.Error(err)
 			}
@@ -170,11 +213,18 @@ func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
 	for _, l := range losses {
 		yes.Agreed = append(yes.Agreed, l.ID)
 	}
-	if _, err := user.ThreadDeleteWith(ctx, yes); err != nil {
+	// It goes on to its end if the one who asked for it doesn't wait.
+	if _, err := user.ThreadDeleteWith(deleting, yes); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(last.WorktreePath); !os.IsNotExist(err) {
-		t.Errorf("the folder of the last is left: %v", err)
+	eventually(t, 8*time.Second, func() bool {
+		_, err := srv.Store().GetThread(ctx, parent.ID)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the thread is left")
+	for _, th := range subagents {
+		if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
+			t.Errorf("the folder of a subagent is left: %v", err)
+		}
 	}
 }
 

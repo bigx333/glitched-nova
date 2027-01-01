@@ -202,8 +202,8 @@ func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCre
 
 // holdForDeletion keeps rollbacks out of a thread and of all subagents that go
 // with it, so that none of them changes between the check and the deletion. It
-// returns the subagents that are on this machine.
-func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Context, here []string, release func(), err error) {
+// returns the subagents.
+func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Context, below []protocol.Thread, release func(), err error) {
 	var releases []func()
 	release = func() {
 		for _, r := range releases {
@@ -228,13 +228,43 @@ func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Cont
 			if t.Subagent == nil || slices.Contains(queue, t.ID) {
 				continue
 			}
-			queue = append(queue, t.ID)
-			if !s.isRemoteHost(t.HostID) {
-				here = append(here, t.ID)
-			}
+			queue, below = append(queue, t.ID), append(below, t)
 		}
 	}
-	return ctx, here, release, nil
+	return ctx, below, release, nil
+}
+
+// checkDeletion asks for all that would be lost with a thread that holdForDeletion
+// holds. If subagents go with it, all of them stop, and it asks again: until then they
+// can write something that nobody agreed to lose.
+func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParams, below []protocol.Thread) error {
+	check := func() error {
+		goes, err := s.deletionPreview(ctx, []string{p.ID})
+		if err != nil {
+			return err
+		}
+		return errUnlessAgreedToAll(p, goes)
+	}
+	if err := check(); err != nil || len(below) == 0 {
+		return err
+	}
+	here := []string{p.ID}
+	for _, t := range below {
+		if !s.isRemoteHost(t.HostID) {
+			here = append(here, t.ID)
+		}
+	}
+	s.engine.StopForDeletion(ctx, here...)
+	for _, t := range below {
+		if _, gone := s.deletedMachine(t.HostID); gone || !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
+			continue
+		}
+		raw, _ := json.Marshal(protocol.ThreadStopParams{ThreadID: t.ID, Teardown: true})
+		if _, err := s.handleThreadRPC(ctx, protocol.Request{Method: protocol.MethodThreadStop, Params: raw}); err != nil && !isPeerNotFound(err) {
+			return err
+		}
+	}
+	return check()
 }
 
 // Walk only managed subagent edges. Running the normal handlers preserves
