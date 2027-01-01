@@ -73,6 +73,8 @@ type AgentNotificationParams struct {
 	SourceRunID    string                  `json:"sourceRunId,omitempty"`
 	Reports        []CrewCompletionSummary `json:"reports,omitempty"`
 	SkipWake       bool                    `json:"skipWake,omitempty"`
+
+	newsIDs []string // The crew reports that a card without a turn is for.
 }
 
 // AgentNotificationResult returns the persisted notification TurnItem and any
@@ -245,7 +247,11 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 	}
 
 	if params.SkipWake {
-		saved, serr := e.persistNotificationTurnItem(ctx, target, item)
+		var shown []sqlite.Statement
+		for _, id := range params.newsIDs {
+			shown = append(shown, store.CrewReportShown(id))
+		}
+		saved, serr := e.persistNotificationTurnItem(ctx, target, item, shown...)
 		if serr != nil {
 			return AgentNotificationResult{}, serr
 		}
@@ -419,8 +425,8 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification, projections...)
 }
 
-func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem) (protocol.TurnItem, error) {
-	saved, err := e.store.UpsertTurnItem(ctx, item)
+func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem, with ...sqlite.Statement) (protocol.TurnItem, error) {
+	saved, err := e.store.UpsertTurnItem(ctx, item, with...)
 	if err != nil {
 		return protocol.TurnItem{}, err
 	}

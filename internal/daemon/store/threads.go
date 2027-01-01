@@ -3127,13 +3127,13 @@ func hydrateMessageVersionsConn(ctx context.Context, db *sqlite.DB, msg *protoco
 // --- Turn Items ---
 
 // UpsertTurnItem inserts or updates a render-only tool/command/edit activity item.
-func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (protocol.TurnItem, error) {
-	return s.UpsertToolCall(ctx, item, "")
+func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem, with ...sqlite.Statement) (protocol.TurnItem, error) {
+	return s.UpsertToolCall(ctx, item, "", with...)
 }
 
 // UpsertToolCall is UpsertTurnItem for a call with its arguments, as JSON. ""
-// leaves those that are stored.
-func (s *Store) UpsertToolCall(ctx context.Context, item protocol.TurnItem, input string) (protocol.TurnItem, error) {
+// leaves those that are stored. The transaction has the statements in with too.
+func (s *Store) UpsertToolCall(ctx context.Context, item protocol.TurnItem, input string, with ...sqlite.Statement) (protocol.TurnItem, error) {
 	if item.ThreadID == "" || item.Kind == "" {
 		return protocol.TurnItem{}, fmt.Errorf("%w: threadId and kind are required", ErrInvalidInput)
 	}
@@ -3153,7 +3153,7 @@ func (s *Store) UpsertToolCall(ctx context.Context, item protocol.TurnItem, inpu
 	if err != nil {
 		return protocol.TurnItem{}, err
 	}
-	stmts := []sqlite.Statement{stmt}
+	stmts := append([]sqlite.Statement{stmt}, with...)
 	if input != "" {
 		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE turn_items SET input_json = ? WHERE id = ?`, Args: []any{input, item.ID}})
 	}
