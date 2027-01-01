@@ -514,6 +514,10 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 						renderSandboxDefaultSize(st, curProv, q, pal)
 						return
 					}
+					account := func() protocol.SandboxAccount { return protocol.SandboxAccount{} }
+					if pid.IsCloudVM() {
+						account = ss.followSandboxAccount(st, pid, func() bool { return curProv().Credentials.Configured })
+					}
 					ui.Row().Key("sb-prov-row-"+string(pid)).
 						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16), style.Wrap(phoneKit() != nil)).
 						Children(func() {
@@ -540,6 +544,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 								if sp.Description != "" {
 									theme.Small.Apply(ui.Text(sp.Description)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 								}
+								sandboxUsageLine("sb-usage-"+string(pid), func() string { return sandboxAccountLine(account()) }, pal)
 								ui.Show(func() bool { return curProv().Credentials.Error != "" }, func() {
 									theme.Small.Apply(ui.Text(func() string { return curProv().Credentials.Error })).
 										Style(style.TextColor(func() style.Color { return pal.Get().Danger }))

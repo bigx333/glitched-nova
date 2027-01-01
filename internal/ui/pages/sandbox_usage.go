@@ -31,6 +31,11 @@ func sandboxAccountLine(a protocol.SandboxAccount) string {
 	if a.WalletDollars != nil {
 		parts = append(parts, "Wallet "+dollars(*a.WalletDollars))
 	}
+	if a.DiskLimitGiB > 0 {
+		parts = append(parts, fmt.Sprintf("Disk %d of %d GiB", a.DiskGiB, a.DiskLimitGiB))
+	} else if a.DiskGiB > 0 {
+		parts = append(parts, fmt.Sprintf("Disk %d GiB", a.DiskGiB))
+	}
 	return strings.Join(parts, " · ")
 }
 

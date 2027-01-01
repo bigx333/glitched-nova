@@ -26,3 +26,16 @@ func TestPhoneShowsStartsLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestPhoneShowsInstaBoxDisk(t *testing.T) {
+	be := &mockMobileBackend{sandboxAccount: protocol.SandboxAccount{DiskGiB: 40, DiskLimitGiB: 200}}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderInstaBox, Available: true, Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	sh := NewShell()
+	tt := newPhoneTester(t, st, sh)
+	sh.openPage(machinesPage, "")
+	advanceFrames(tt, 300*time.Millisecond)
+	if all := strings.Join(tt.Texts(), "\n"); !strings.Contains(all, "Disk 40 of 200 GiB") {
+		t.Error(all)
+	}
+}
