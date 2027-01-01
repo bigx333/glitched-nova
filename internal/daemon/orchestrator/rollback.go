@@ -205,6 +205,8 @@ func (e *Engine) rollbackLocked(ctx context.Context, commandID string, p protoco
 		if err != nil {
 			return nil, err
 		}
+		// The files are back, so the records go too, also if the client is gone.
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := e.store.DeleteCheckpointsAfter(ctx, thread.ID, target.Checkpoint.TurnIndex); err != nil {
 		return undo, err

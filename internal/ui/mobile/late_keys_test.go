@@ -78,24 +78,61 @@ func TestLettersAfterTheLimitStay(t *testing.T) {
 	if len(be.sent) != 1 || be.sent[0].Text != "Qwert" {
 		t.Fatalf("sent %+v", be.sent)
 	}
-	mark("p")
+	mark("Qwertp") // The keyboard gives the whole word again.
+	mark("Qwertpo")
 	tt.Advance(2 * keysLatest)
 	if !sh.ComposerEl.Focused() || !sh.composerText.Composing() {
 		t.Fatal("the late letter is gone")
 	}
 	tapByLabel(t, tt, "Send message")
 	tt.Advance(keysLatest)
-	if len(be.sent) != 2 || be.sent[1].Text != "p" {
+	if len(be.sent) != 2 || be.sent[1].Text != "po" {
 		t.Fatalf("sent %+v", be.sent)
 	}
 }
 
-func TestSendIsInstantWithoutNewLetters(t *testing.T) {
-	be, _, _, tt, _ := androidPhone(t)
-	tt.Advance(2 * typingRecent)
+// A letter can also be late after a pause.
+func TestSendWaitsAfterAPause(t *testing.T) {
+	be, _, _, tt, mark := androidPhone(t)
+	tt.Advance(time.Minute)
 	tapByLabel(t, tt, "Send message")
-	if len(be.sent) != 1 || be.sent[0].Text != "Qwer" {
+	mark("Qwer?")
+	tt.Advance(2 * keysQuiet)
+	if len(be.sent) != 1 || be.sent[0].Text != "Qwer?" {
 		t.Fatalf("sent %+v", be.sent)
+	}
+}
+
+// Without the keyboard, no letter can be on its way.
+func TestSendIsInstantWithoutTheKeyboard(t *testing.T) {
+	be, _, sh, tt, _ := androidPhone(t)
+	tapByLabel(t, tt, "Send message")
+	tt.Advance(3 * keysLatest)
+	if sh.ComposerEl.Focused() {
+		t.Fatal("the keyboard stays")
+	}
+	sh.draftTextSig.Set("From a menu")
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	if len(be.sent) != 2 || be.sent[1].Text != "From a menu" {
+		t.Fatalf("sent %+v", be.sent)
+	}
+}
+
+// Only a word that goes on is taken for the one that was sent, not the next message.
+func TestTheNextMessageCanRepeatAWord(t *testing.T) {
+	for name, words := range map[string][]string{"typed anew": {"Q", "Qw", "Qwe", "Qwer", "Qwerty"}, "the same": {"Qwer"}} {
+		be, _, _, tt, mark := androidPhone(t)
+		tapByLabel(t, tt, "Send message")
+		tt.Advance(2 * keysQuiet)
+		for _, w := range words {
+			mark(w)
+		}
+		tapByLabel(t, tt, "Send message")
+		tt.Advance(2 * keysQuiet)
+		if last := words[len(words)-1]; len(be.sent) != 2 || be.sent[1].Text != last {
+			t.Errorf("%s: sent %+v", name, be.sent)
+		}
 	}
 }
 

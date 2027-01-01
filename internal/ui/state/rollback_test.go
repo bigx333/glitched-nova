@@ -19,6 +19,7 @@ type rollbackHub struct {
 	params   protocol.ThreadRollbackParams
 	undo     *protocol.RollbackUndo
 	lost     error // by each call while it is set
+	away     error // the same for reads
 }
 
 func (h *rollbackHub) Call(_ context.Context, method string, params, result any) error {
@@ -43,6 +44,9 @@ func (h *rollbackHub) Call(_ context.Context, method string, params, result any)
 		}
 		*out = protocol.ThreadRollbackResult{OK: true, Undo: h.undo}
 	case *protocol.ThreadRollbackStateResult:
+		if h.away != nil {
+			return h.away
+		}
 		out.Undo = h.undo
 	}
 	return nil
@@ -182,6 +186,29 @@ func TestRollbackWhoseAnswerIsLost(t *testing.T) {
 		}
 		if last.Title != c.title || !strings.Contains(last.Body, c.body) || (done == 1) != c.done || writes != 1 || (st.RollbackUndo("th-1") != nil) != c.done {
 			t.Errorf("%s: at the end %+v, told %d times, %d rollbacks", name, last, done, writes)
+		}
+	}
+}
+
+// A machine that the hub still can't reach is asked again once it is back.
+func TestRollbackOfAMachineThatStaysAway(t *testing.T) {
+	file := []protocol.RollbackFile{{Path: "a.go", Action: protocol.RollbackChanges}}
+	for _, code := range []protocol.ErrorCode{protocol.ErrCodeInternal, protocol.ErrCodeTimeout, protocol.ErrCodeUnavailable} {
+		h := &rollbackHub{previews: []protocol.ThreadRollbackPreview{{CheckpointID: "cp", State: "1", CopyLimit: 9, Files: file}, {}}, undo: &protocol.RollbackUndo{ID: "u"}}
+		st := rollbackState(h)
+		st.Hosts = []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "vm", Status: protocol.HostStatusOnline}}
+		st.Threads[0].HostID = "vm"
+		st.SetConnection(ConnConnected)
+		st.RollbackThread("th-1", "", nil)
+		h.refuse, h.away = protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, "EOF", false), protocol.NewRPCError(code, "can't be reached", true)
+		st.Modal.OnConfirm()
+		if len(st.Toasts) != 1 || st.Toasts[0].Title != "Connection lost" {
+			t.Fatalf("%s: while it is away: %+v", code, st.Toasts)
+		}
+		h.away = nil
+		st.retryGitReads("vm")
+		if last := st.Toasts[len(st.Toasts)-1]; last.Title != "Rolled back" {
+			t.Errorf("%s: once it is back: %+v", code, last)
 		}
 	}
 }
