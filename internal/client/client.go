@@ -108,6 +108,11 @@ type Options struct {
 	// WriteStallTimeout closes a connection on which nothing could be sent for
 	// this long, so that it reconnects (default 1m).
 	WriteStallTimeout time.Duration
+	// SilenceLimit closes a connection on which the daemon gives no sign of life for
+	// this long, so that it reconnects, see watchSilence. 0 is never.
+	SilenceLimit time.Duration
+	// OnSilent is invoked before SilenceLimit closes a connection.
+	OnSilent func()
 	// ReadLimit sets the max inbound WebSocket message size in bytes (default 64 MiB).
 	ReadLimit int64
 	// ExtraHeaders are sent on every HTTP request and WebSocket dial handshake
@@ -1083,7 +1088,8 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 		return errCh
 	}
 	c.conn = conn
-	c.outbox = &outbox{conn: conn, ctx: connCtx, cancel: connCancel, stall: c.opts.WriteStallTimeout}
+	out := &outbox{conn: conn, ctx: connCtx, cancel: connCancel, stall: c.opts.WriteStallTimeout}
+	c.outbox = out
 	c.connCancel = connCancel
 	c.bootstrap = cfg
 	changed := c.state != StateConnected
@@ -1093,18 +1099,29 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 	c.connMu.Unlock()
 
 	errCh := make(chan error, 1)
+	signs := &signsOfLife{}
 	c.wg.Add(1)
-	go c.readLoop(conn, connCtx, errCh)
+	go c.readLoop(conn, connCtx, signs, errCh)
+	if c.opts.SilenceLimit > 0 {
+		c.wg.Add(1)
+		go c.watchSilence(out, signs)
+	}
 	if cb := c.opts.OnStateChange; changed && cb != nil {
 		cb(StateConnected)
 	}
 	return errCh
 }
 
-func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, errCh chan<- error) {
+func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, signs *signsOfLife, errCh chan<- error) {
 	defer c.wg.Done()
 	for {
-		_, data, err := conn.Read(connCtx)
+		signs.reading.Store(true)
+		_, r, err := conn.Reader(connCtx)
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(heardReader{r, signs})
+		}
+		signs.reading.Store(false)
 		if err != nil {
 			select {
 			case errCh <- err:

@@ -1,15 +1,20 @@
 package server_test
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -95,12 +100,130 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 			t.Fatalf("a refused deletion took %s", dir)
 		}
 	}
+	// What the one there still writes until it is stopped is asked about, too.
+	peer.Engine().AddOnThreadStop(func(id string) string {
+		if id == ids[1] {
+			if err := os.WriteFile(filepath.Join(dirs[1], "late.go"), []byte("package x\n"), 0o644); err != nil && !os.IsNotExist(err) {
+				t.Error(err)
+			}
+		}
+		return ""
+	})
+	_, err = user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}})
+	if losses = protocol.WorkLossesToConfirm(err); len(losses) != 2 || !strings.Contains(err.Error(), "late.go") {
+		t.Fatalf("got %v, want a question about the late file there", err)
+	}
+	if _, err := os.Stat(dirs[0]); err != nil {
+		t.Fatalf("a refused deletion took %s", dirs[0])
+	}
 	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Fatalf("%s is still there: %v", dir, err)
+		}
+	}
+}
+
+// What a subagent still writes while the threads are stopped is asked about, and
+// the subagents before it are still there.
+func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t)
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	project, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: project.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subagents []protocol.Thread
+	for range 2 {
+		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var th protocol.Thread
+		eventually(t, 8*time.Second, func() bool {
+			th, _ = srv.Store().GetThread(ctx, got.Thread.ID)
+			return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+		}, "the subagent did not settle")
+		subagents = append(subagents, th)
+	}
+	first, last := subagents[0], subagents[1]
+	var stops atomic.Int32 // Of the last.
+	deleting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srv.Engine().AddOnThreadStop(func(id string) string {
+		if id == last.ID {
+			switch stops.Add(1) {
+			case 1: // All were asked about, and nothing may start again.
+				_, err := srv.Engine().MessageSubagent(ctx, protocol.SubagentMessageParams{ParentThreadID: parent.ID, Ref: first.ID, Text: "go on"})
+				wantRefusal(t, "a message to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
+				_, err = srv.Engine().DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{TargetThreadID: first.ID, Summary: "done"})
+				wantRefusal(t, "a report to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
+				draft, err := srv.Engine().DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Later", Prompt: "inspect"})
+				if err != nil {
+					t.Error(err)
+				}
+				_, err = srv.Engine().StartSubagent(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: draft.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+				wantRefusal(t, "a new subagent", err, protocol.ErrCodePrecondition, "being deleted")
+			case 3: // The first is gone by now.
+				if _, err := srv.Store().GetThread(ctx, first.ID); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("the first subagent: %v", err)
+				}
+				cancel()
+				time.Sleep(300 * time.Millisecond) // For the server to hear of it.
+			}
+			if err := os.WriteFile(filepath.Join(last.WorktreePath, "late.go"), []byte("package x\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+		return ""
+	})
+	var agreed protocol.ThreadDeletePreviewResult
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &agreed); err != nil {
+		t.Fatal(err)
+	}
+	yes := protocol.ThreadDeleteParams{ID: parent.ID}
+	for _, l := range agreed.Losses {
+		yes.Agreed = append(yes.Agreed, l.ID)
+	}
+	_, err = user.ThreadDeleteWith(ctx, yes)
+	losses := protocol.WorkLossesToConfirm(err)
+	if len(losses) == 0 || !strings.Contains(err.Error(), "late.go") {
+		t.Fatalf("got %v, want a question about the late file", err)
+	}
+	for _, th := range append(subagents, *parent) {
+		if _, err := srv.Store().GetThread(ctx, th.ID); err != nil {
+			t.Errorf("%s is gone: %v", th.ID, err)
+		}
+	}
+	if _, err := os.Stat(subagents[0].WorktreePath); err != nil {
+		t.Errorf("the folder of the first is gone: %v", err)
+	}
+	for _, l := range losses {
+		yes.Agreed = append(yes.Agreed, l.ID)
+	}
+	// It goes on to its end if the one who asked for it doesn't wait.
+	if _, err := user.ThreadDeleteWith(deleting, yes); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	eventually(t, 8*time.Second, func() bool {
+		_, err := srv.Store().GetThread(ctx, parent.ID)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the thread is left")
+	for _, th := range subagents {
+		if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
+			t.Errorf("the folder of a subagent is left: %v", err)
 		}
 	}
 }
@@ -234,6 +357,67 @@ func TestWorktreeDeletePreview(t *testing.T) {
 	}
 	if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
 		t.Fatal("it is still there")
+	}
+}
+
+// Each turn makes the folder for a thread's screenshots. Only what is in it is work.
+func TestDeletingAThreadAsksOnlyForScreenshotsThatExist(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t)
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "p", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sub protocol.Thread
+	eventually(t, 8*time.Second, func() bool {
+		sub, _ = srv.Store().GetThread(ctx, started.Thread.ID)
+		return sub.Subagent != nil && sub.Subagent.Status == protocol.SubagentStatusDone
+	}, "the subagent did not settle")
+	shots, err := store.OpenWorkspaceArtifacts(sub.WorktreePath, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shots.Close()
+	losses := func() []protocol.WorkLoss {
+		t.Helper()
+		var res protocol.ThreadDeletePreviewResult
+		if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.Losses
+	}
+
+	if err := shots.WriteFile("shot.png", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := losses(); len(got) != 1 || got[0].IgnoredCount != 1 {
+		t.Errorf("with a screenshot the preview has %+v", got)
+	}
+	if _, err := user.ThreadDelete(ctx, parent.ID); len(protocol.WorkLossesToConfirm(err)) != 1 {
+		t.Errorf("a screenshot went unasked: %v", err)
+	}
+	if err := shots.Remove("shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	if got := losses(); len(got) != 0 {
+		t.Errorf("without screenshots the preview has %+v", got)
+	}
+	if _, err := user.ThreadDelete(ctx, parent.ID); err != nil {
+		t.Errorf("without screenshots: %v", err)
 	}
 }
 

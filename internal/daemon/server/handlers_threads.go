@@ -1721,10 +1721,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask
 		}
+		chosen := time.Now()
+		s.reachedForTest("access chosen")
 		if p.PermissionMode != nil {
 			// An agent's change is checked against the mode it replaces, and the hub
 			// records what a Captain's machine has, so they go one at a time.
 			defer s.accessLocks.Lock(p.ID)()
+			if noCancel := context.WithoutCancel(ctx); !isAgent && s.resolveThreadHost(noCancel, p.ID) != "" {
+				// Whatever becomes of it, an older answer to a plan doesn't replace it.
+				if err := s.store.BeginAccessChoice(noCancel, p.ID, chosen); err != nil {
+					return nil, err
+				}
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -1773,6 +1781,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if p.PermissionMode != nil && !isAgent {
 				// Its machine has the change now, so record it even if the caller has gone.
 				if err := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ID, *p.PermissionMode); err != nil {
+					return nil, err
+				}
+				mode := *p.PermissionMode
+				if p.LeavePlan != nil {
+					mode = ""
+				}
+				if err := s.store.FinishAccessChoice(context.WithoutCancel(ctx), p.ID, chosen, mode); err != nil {
 					return nil, err
 				}
 			}
@@ -2527,11 +2542,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
-				awake, err := s.wakeCrewVM(ctx, hostID)
-				if err != nil {
-					return nil, err
+				if !p.NoWake {
+					awake, err := s.wakeCrewVM(ctx, hostID)
+					if err != nil {
+						return nil, err
+					}
+					defer awake()
 				}
-				defer awake()
 				own := agentThreadFromContext(ctx)
 				if own == "" { // Nobody to check again later, or to tell.
 					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
@@ -2969,6 +2986,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		return s.engine.CreateRuntimeRequest(ctx, p)
 
 	case protocol.MethodRequestResolve:
+		given := time.Now()
 		p, err := decodeParams[protocol.RequestResolveParams](req.Params)
 		if err != nil {
 			return nil, err
@@ -2980,7 +2998,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
 			p.ThreadID = cmp.Or(p.ThreadID, there.ThreadID)
-			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &p)
+			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &userAnswer{p, given})
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
 		if err != nil {
@@ -3199,15 +3217,18 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
+	ctx, below, release, err := s.holdForDeletion(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var th protocol.Thread
-	err := s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
-		goes, err := s.deletionPreview(ctx, []string{p.ID})
-		if err != nil {
+	err = s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
+		if err := s.checkDeletion(ctx, p, below); err != nil {
 			return err
 		}
-		if err := errUnlessAgreedToAll(p, goes); err != nil {
-			return err
-		}
+		// From here on it goes, all of it: no half if the caller's connection ends.
+		ctx = context.WithoutCancel(ctx)
 		th, err = s.store.GetThread(ctx, p.ID)
 		if err != nil {
 			return err
@@ -4210,11 +4231,20 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 		})
 	}
 
+	cleanCtx, below, release, herr := s.holdForDeletion(cleanCtx, watched.id)
+	if herr != nil {
+		return
+	}
+	defer release()
 	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func() error {
-		if err := errUnlessAgreed(protocol.ThreadDeleteParams{}, s.snapshots.RollbackLosses(watched.id)); err != nil {
+		if err := s.checkDeletion(cleanCtx, protocol.ThreadDeleteParams{ID: watched.id}, below); err != nil {
 			return err
 		}
+		cleanCtx = context.WithoutCancel(cleanCtx)
 		_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
+		if err := s.cleanupSubagents(cleanCtx, th, &protocol.ThreadDeleteParams{}); err != nil {
+			return err
+		}
 		s.engine.CleanupThreadMCPConfig(watched.id)
 		s.engine.DeleteThreadSecrets(watched.id)
 		s.engine.WithdrawAsksAbout(cleanCtx, watched.id)

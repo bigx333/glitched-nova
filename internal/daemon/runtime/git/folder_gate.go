@@ -30,7 +30,7 @@ func (g *folderGate) enter(ctx context.Context, dir string) (leave func(), err e
 	dir = canonicalPath(dir)
 	err = g.when(ctx, func() bool {
 		for path := range g.closed {
-			if isIn(dir, path) {
+			if isIn(dir, path) && ctx.Value(aloneIn{}) != path {
 				return false
 			}
 		}
@@ -83,14 +83,17 @@ func (g *folderGate) shut(ctx context.Context, worktree string) (open func(), er
 	return open, nil
 }
 
-// alone runs do while no command of Nova's is in a worktree.
-func (g *folderGate) alone(ctx context.Context, worktree string, do func() error) error {
+// aloneIn is the key of the worktree that the commands of a context may enter all the same.
+type aloneIn struct{}
+
+// alone runs do while no command of Nova's is in a worktree but those with do's context.
+func (g *folderGate) alone(ctx context.Context, worktree string, do func(context.Context) error) error {
 	open, err := g.shut(ctx, worktree)
 	if err != nil {
 		return err
 	}
 	defer open()
-	return do()
+	return do(context.WithValue(ctx, aloneIn{}, worktree))
 }
 
 // when waits until ready, which runs with the lock held.

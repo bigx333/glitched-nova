@@ -151,6 +151,8 @@ type Config struct {
 	SkipSandboxBootstrap bool
 	// SandboxIdleCheckInterval overrides how often the daemon checks idle sandboxes for auto-sleep (default 30s).
 	SandboxIdleCheckInterval time.Duration
+	// PeerSilence overrides how long a machine may be silent, see hosts.Config.
+	PeerSilence time.Duration
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -406,6 +408,8 @@ type Server struct {
 	lastHubAnswer     int64      // its ReadAt
 	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
+	knownStarts       sync.Map    // knownStarts by provider
+	makingRoom        sync.Map    // crew VMs that go to sleep for another one
 	issueChanges      issueSender
 	waiting           waitingDelivery
 	lastSends         sync.Map // thread ID to the end of the last send that came in
@@ -758,6 +762,7 @@ func New(cfg Config) (*Server, error) {
 			Logins:          hostSec.logins,
 			LoginProven:     hostSec.loginProven,
 			SandboxWaker:    s.wakeSandboxHost,
+			PeerSilence:     cfg.PeerSilence,
 			SandboxFailure:  whyHostFailed,
 			NotReached:      s.novadNotReached,
 			HostDeleted:     s.errIfMachineDeleted,

@@ -665,6 +665,9 @@ func (e *Engine) startNotificationTurnAsLocked(
 	as notificationStart,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	if err := e.mayWork(thread.ID); err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1

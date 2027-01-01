@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/daemon/store"
@@ -197,6 +198,82 @@ func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCre
 	}
 	started, err := s.startSubagent(ctx, start)
 	return started.Thread, err
+}
+
+// holdForDeletion keeps rollbacks out of a thread and of all subagents that go
+// with it, so that none of them changes between the check and the deletion. It
+// returns the subagents.
+func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Context, below []protocol.Thread, release func(), err error) {
+	var releases []func()
+	release = func() {
+		for _, r := range releases {
+			r()
+		}
+	}
+	queue := []string{id}
+	for i := 0; i < len(queue); i++ {
+		// It first, so that no rollback starts in it once its subagents are known.
+		var r func()
+		if ctx, r, err = s.engine.HoldForDeletion(ctx, queue[i]); err != nil {
+			release()
+			return ctx, nil, func() {}, err
+		}
+		releases = append(releases, r)
+		children, err := s.store.ListThreadChildren(ctx, queue[i])
+		if err != nil {
+			release()
+			return ctx, nil, func() {}, err
+		}
+		for _, t := range children {
+			if t.Subagent == nil || slices.Contains(queue, t.ID) {
+				continue
+			}
+			queue, below = append(queue, t.ID), append(below, t)
+		}
+	}
+	return ctx, below, release, nil
+}
+
+// checkDeletion asks for all that would be lost with a thread that holdForDeletion
+// holds. If subagents go with it, all of them stop, and it asks again: until then they
+// can write something that nobody agreed to lose.
+func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParams, below []protocol.Thread) error {
+	var goes protocol.ThreadDeletePreviewResult
+	check := func() (err error) {
+		if goes, err = s.deletionPreview(ctx, []string{p.ID}); err != nil {
+			return err
+		}
+		return errUnlessAgreedToAll(p, goes)
+	}
+	if err := check(); err != nil || len(below) == 0 {
+		return err
+	}
+	// destroySandbox refuses this too, but by then other subagents may be gone.
+	if err := s.errUnlessDeletable(ctx, goes.Sandboxes); err != nil {
+		return err
+	}
+	here := []string{p.ID}
+	for _, t := range below {
+		if !s.isRemoteHost(t.HostID) {
+			here = append(here, t.ID)
+		}
+	}
+	s.engine.StopForDeletion(ctx, here...)
+	for _, t := range below {
+		// A sandbox that goes as a whole may be asleep or broken, and its deletion stops all.
+		whole := slices.ContainsFunc(goes.Sandboxes, func(b protocol.SandboxDeletePreview) bool { return b.HostID == t.HostID })
+		if _, gone := s.deletedMachine(t.HostID); gone || whole || !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
+			continue
+		}
+		raw, _ := json.Marshal(protocol.ThreadStopParams{ThreadID: t.ID, Teardown: true})
+		if _, err := s.handleThreadRPC(ctx, protocol.Request{Method: protocol.MethodThreadStop, Params: raw}); err != nil && !isPeerNotFound(err) {
+			return err
+		}
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	return s.errUnlessDeletable(ctx, goes.Sandboxes)
 }
 
 // Walk only managed subagent edges. Running the normal handlers preserves

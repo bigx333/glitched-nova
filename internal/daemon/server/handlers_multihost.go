@@ -716,6 +716,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return st, nil
 
+	case protocol.MethodSandboxAccount:
+		p, err := decodeParams[protocol.SandboxAccountParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.sandboxAccount(ctx, p.ProviderID)
+
 	case protocol.MethodSandboxGitHubAccess:
 		p, err := decodeParams[protocol.SandboxGitHubAccessParams](req.Params)
 		if err != nil {
@@ -3038,7 +3045,8 @@ func (s *Server) effectiveBoatTTLSeconds(ctx context.Context, meta *protocol.Hos
 	if meta == nil {
 		meta = &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat}
 	}
-	threshold, _, _ := effectiveSandboxAutoStop(meta, prefs, prefsOK)
+	// Longer than the hub may wait, which stops it: few starts may be left by then.
+	threshold, _, _ := s.sandboxIdleTime(meta, prefs, prefsOK, idleWithFewStarts)
 	if threshold > 0 {
 		return max(int(threshold/time.Second), 1)
 	}
@@ -3212,8 +3220,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		if sbState == sandbox.StateDeleted {
 			continue
 		}
-		threshold, autoSleepDisabled, explicitAutoStop := effectiveSandboxAutoStop(h.Sandbox, prefs, prefsErr == nil)
-
 		boatProbedIdle := false
 		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
 			// Boat archives VMs independently of Nova. Poll the account once per
@@ -3261,158 +3267,174 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 
-		if autoSleepDisabled || threshold <= 0 {
-			continue
-		}
+		s.sleepIfIdle(ctx, h, prefs, prefsErr == nil, idleWithStarts, boatProbedIdle, now)
+	}
+}
 
-		activityVer := s.sandboxActivityVersion(h.ID)
-		lastActive := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
-		if lastActive.IsZero() {
-			s.touchSandboxActivity(h.ID, now)
-			continue
-		}
-		if now.Sub(lastActive) < threshold {
-			continue
-		}
+// sleepIfIdle stops h if it has been idle for its time, which is unchosen where
+// starts count and the user has chosen none. healthy says that novad there has just
+// said that it has no runs or terminals.
+func (s *Server) sleepIfIdle(ctx context.Context, h protocol.Host, prefs protocol.AppPreferences, prefsOK bool, unchosen time.Duration, healthy bool, now time.Time) {
+	threshold, autoSleepDisabled, explicitAutoStop := s.sandboxIdleTime(h.Sandbox, prefs, prefsOK, unchosen)
+	if autoSleepDisabled || threshold <= 0 {
+		return
+	}
 
-		// Safety check: NEVER sleep a sandbox while runs or terminals are active.
-		// Always probe live /healthz first so cached peer ActiveRuns/ActiveTerminals
-		// counts refresh once a run or terminal exits. Record sampled busy counts
-		// separately from explicit user activity so they do not drive Boat TTL renewal.
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
-		var herr error
-		if !boatProbedIdle {
-			var health protocol.HealthStatus
-			health, herr = s.hosts.ProbeHostHealth(probeCtx, h.ID)
-			if herr == nil {
-				if health.ActiveRuns > 0 || health.ActiveTerminals > 0 {
-					probeCancel()
-					s.touchSandboxBusy(h.ID, now)
-					continue
-				}
-			} else if s.checkSandboxGone(ctx, h) {
-				probeCancel()
-				continue
-			} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
+	activityVer := s.sandboxActivityVersion(h.ID)
+	lastActive := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
+	if lastActive.IsZero() {
+		s.touchSandboxActivity(h.ID, now)
+		return
+	}
+	idle := now.Sub(lastActive)
+	if idle < threshold {
+		return
+	}
+	// Only now is it worth a question to the provider.
+	if longer, _, _ := s.sandboxIdleTime(h.Sandbox, prefs, prefsOK, idleWithFewStarts); unchosen == idleWithStarts && idle < longer && s.fewStartsLeft(ctx, h.Sandbox.ProviderID) {
+		return
+	}
+	if m, err := s.store.WakingMessage(ctx, h.ID); err != nil || m != nil {
+		return // It is about to get it. One that wakes nothing can wait longer.
+	}
+
+	// Safety check: NEVER sleep a sandbox while runs or terminals are active.
+	// Always probe live /healthz first so cached peer ActiveRuns/ActiveTerminals
+	// counts refresh once a run or terminal exits. Record sampled busy counts
+	// separately from explicit user activity so they do not drive Boat TTL renewal.
+	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+	var herr error
+	if !healthy {
+		var health protocol.HealthStatus
+		health, herr = s.hosts.ProbeHostHealth(probeCtx, h.ID)
+		if herr == nil {
+			if health.ActiveRuns > 0 || health.ActiveTerminals > 0 {
 				probeCancel()
 				s.touchSandboxBusy(h.ID, now)
-				continue
+				return
 			}
-		}
-
-		// Fetch remote threads without waking and without touching sandbox activity.
-		var cachedThreads []protocol.Thread
-		cli := s.hosts.ConnectedPeerClient(h.ID)
-		if cli == nil && herr == nil {
-			// Container is live (healthz responded) and not stopped; inspect threads without waking.
-			if c, cerr := s.hosts.NoWakePeerClient(probeCtx, h.ID); cerr == nil {
-				cli = c
-			}
-		}
-		busy := false
-		snapped := false
-		if cli != nil {
-			if res, lerr := cli.ThreadList(probeCtx, protocol.ThreadListParams{
-				HostID:          hosts.LocalHostIDAlias,
-				IncludeArchived: true,
-				IncludeSubagent: true,
-			}); lerr == nil && res != nil {
-				snapped = true
-				cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
-				for _, th := range res.Threads {
-					if th.AtWork() || th.Status == protocol.ThreadStatusWaiting {
-						busy = true
-						break
-					}
-					th.HostID = h.ID
-					cachedThreads = append(cachedThreads, th)
-				}
-			}
-		}
-		probeCancel()
-		if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
-			cachedThreads = s.knownBoatThreads(h.ID)
-		}
-
-		if busy {
+		} else if s.checkSandboxGone(ctx, h) {
+			probeCancel()
+			return
+		} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
+			probeCancel()
 			s.touchSandboxBusy(h.ID, now)
-			continue
+			return
 		}
-		if snapped && cli != nil && len(cachedThreads) > 0 {
-			s.cacheRemoteThreadHistories(ctx, h.ID, cli, cachedThreads)
-		}
+	}
 
-		// Revalidate idleness and live auto-sleep preferences under the host lock
-		// before disconnecting so a concurrent active RPC, newly started run, or
-		// updated Sandbox auto-sleep preference cannot stop a live sandbox.
-		checkedThreshold := threshold
-		checkedExplicit := explicitAutoStop
-		checkedPrefVer := s.sandboxPrefRaisedVersion()
-		stillIdle := func() bool {
-			if s.sandboxActivityVersion(h.ID) != activityVer {
-				return false
-			}
-			latest := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
-			if latest.After(lastActive) || now.Sub(latest) < checkedThreshold {
-				return false
-			}
-			if !checkedExplicit && s.sandboxPrefRaisedVersion() != checkedPrefVer {
-				return false
-			}
-			return true
+	// Fetch remote threads without waking and without touching sandbox activity.
+	var cachedThreads []protocol.Thread
+	cli := s.hosts.ConnectedPeerClient(h.ID)
+	if cli == nil && herr == nil {
+		// Container is live (healthz responded) and not stopped; inspect threads without waking.
+		if c, cerr := s.hosts.NoWakePeerClient(probeCtx, h.ID); cerr == nil {
+			cli = c
 		}
-		revalidateSettings := func(lockCtx context.Context) bool {
-			s.sandboxPrefMu.Lock()
-			prefVer := s.sandboxPrefRaisedVersion()
-			freshPrefs, freshPrefsErr := s.store.GetPreferences(lockCtx)
-			s.sandboxPrefMu.Unlock()
-			meta := h.Sandbox
-			if freshHost, freshHostErr := s.store.GetHost(lockCtx, h.ID); freshHostErr == nil && freshHost.Sandbox != nil {
-				freshState := strings.ToLower(strings.TrimSpace(freshHost.Sandbox.SandboxState))
-				if freshHost.Status == protocol.HostStatusStopped ||
-					freshState == sandbox.StateStopped ||
-					freshState == sandbox.StateStopping ||
-					freshState == sandbox.StateDeleted {
-					return false
+	}
+	busy := false
+	snapped := false
+	if cli != nil {
+		if res, lerr := cli.ThreadList(probeCtx, protocol.ThreadListParams{
+			HostID:          hosts.LocalHostIDAlias,
+			IncludeArchived: true,
+			IncludeSubagent: true,
+		}); lerr == nil && res != nil {
+			snapped = true
+			cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
+			for _, th := range res.Threads {
+				if th.AtWork() || th.Status == protocol.ThreadStatusWaiting {
+					busy = true
+					break
 				}
-				meta = freshHost.Sandbox
+				th.HostID = h.ID
+				cachedThreads = append(cachedThreads, th)
 			}
-			freshThreshold, freshDisabled, freshExplicit := effectiveSandboxAutoStop(meta, freshPrefs, freshPrefsErr == nil)
-			if freshDisabled || freshThreshold <= 0 {
-				return false
-			}
-			checkedThreshold = freshThreshold
-			checkedExplicit = freshExplicit
-			checkedPrefVer = prefVer
-			return stillIdle()
 		}
-		recheckIdle := func(lockCtx context.Context) bool {
-			if !revalidateSettings(lockCtx) {
+	}
+	probeCancel()
+	if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+		cachedThreads = s.knownBoatThreads(h.ID)
+	}
+
+	if busy {
+		s.touchSandboxBusy(h.ID, now)
+		return
+	}
+	if snapped && cli != nil && len(cachedThreads) > 0 {
+		s.cacheRemoteThreadHistories(ctx, h.ID, cli, cachedThreads)
+	}
+
+	// Revalidate idleness and live auto-sleep preferences under the host lock
+	// before disconnecting so a concurrent active RPC, newly started run, or
+	// updated Sandbox auto-sleep preference cannot stop a live sandbox.
+	checkedThreshold := threshold
+	checkedExplicit := explicitAutoStop
+	checkedPrefVer := s.sandboxPrefRaisedVersion()
+	stillIdle := func() bool {
+		if s.sandboxActivityVersion(h.ID) != activityVer {
+			return false
+		}
+		latest := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
+		if latest.After(lastActive) || now.Sub(latest) < checkedThreshold {
+			return false
+		}
+		if !checkedExplicit && s.sandboxPrefRaisedVersion() != checkedPrefVer {
+			return false
+		}
+		return true
+	}
+	revalidateSettings := func(lockCtx context.Context) bool {
+		s.sandboxPrefMu.Lock()
+		prefVer := s.sandboxPrefRaisedVersion()
+		freshPrefs, freshPrefsErr := s.store.GetPreferences(lockCtx)
+		s.sandboxPrefMu.Unlock()
+		meta := h.Sandbox
+		if freshHost, freshHostErr := s.store.GetHost(lockCtx, h.ID); freshHostErr == nil && freshHost.Sandbox != nil {
+			freshState := strings.ToLower(strings.TrimSpace(freshHost.Sandbox.SandboxState))
+			if freshHost.Status == protocol.HostStatusStopped ||
+				freshState == sandbox.StateStopped ||
+				freshState == sandbox.StateStopping ||
+				freshState == sandbox.StateDeleted {
 				return false
 			}
-			reProbeCtx, reProbeCancel := context.WithTimeout(lockCtx, 3*time.Second)
-			reHealth, reErr := s.hosts.ProbeHostHealth(reProbeCtx, h.ID)
-			reProbeCancel()
-			if reErr == nil {
-				if reHealth.ActiveRuns > 0 || reHealth.ActiveTerminals > 0 {
-					s.touchSandboxBusy(h.ID, now)
-					return false
-				}
-				return revalidateSettings(lockCtx)
-			}
-			if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+			meta = freshHost.Sandbox
+		}
+		freshThreshold, freshDisabled, freshExplicit := s.sandboxIdleTime(meta, freshPrefs, freshPrefsErr == nil, unchosen)
+		if freshDisabled || freshThreshold <= 0 {
+			return false
+		}
+		checkedThreshold = freshThreshold
+		checkedExplicit = freshExplicit
+		checkedPrefVer = prefVer
+		return stillIdle()
+	}
+	recheckIdle := func(lockCtx context.Context) bool {
+		if !revalidateSettings(lockCtx) {
+			return false
+		}
+		reProbeCtx, reProbeCancel := context.WithTimeout(lockCtx, 3*time.Second)
+		reHealth, reErr := s.hosts.ProbeHostHealth(reProbeCtx, h.ID)
+		reProbeCancel()
+		if reErr == nil {
+			if reHealth.ActiveRuns > 0 || reHealth.ActiveTerminals > 0 {
+				s.touchSandboxBusy(h.ID, now)
 				return false
 			}
 			return revalidateSettings(lockCtx)
 		}
-		s.sandboxActivityMu.Lock()
-		hook := s.beforeIdleStopForTest
-		s.sandboxActivityMu.Unlock()
-		if hook != nil {
-			hook(h.ID)
+		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+			return false
 		}
-		_ = s.sleepSandboxHostIfIdle(ctx, h, cachedThreads, recheckIdle, stillIdle)
+		return revalidateSettings(lockCtx)
 	}
+	s.sandboxActivityMu.Lock()
+	hook := s.beforeIdleStopForTest
+	s.sandboxActivityMu.Unlock()
+	if hook != nil {
+		hook(h.ID)
+	}
+	_ = s.sleepSandboxHostIfIdle(ctx, h, cachedThreads, recheckIdle, stillIdle)
 }
 
 func (s *Server) snapshotRemoteThreadsForHost(ctx context.Context, hostID string) ([]protocol.Thread, bool) {

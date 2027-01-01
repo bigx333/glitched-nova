@@ -236,7 +236,7 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
-	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion.
+	deleting     sync.Map   // Thread IDs, from the check for rollback copies through deletion. True once they start nothing more.
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
@@ -1980,6 +1980,9 @@ func (e *Engine) startTurnAsLocked(
 	inPlaceOf string,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	if err := e.mayWork(thread.ID); err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1
@@ -2493,6 +2496,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+	p.Resolution.AccessGiven = false // That isn't for the one who answers to say.
 	resCopy := existing.Shown(p.Resolution)
 
 	// If env_request provides env values, validate names & optional git-ignored
@@ -2691,10 +2695,14 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		took := e.giveOwnAnswer(ctx, resolved, resCopy)
 		if as != nil && resCopy.Access != "" {
 			as.mu.Lock()
-			if as.givenPlan == resolved.ID {
-				resolved.AccessGiven = resCopy.Access
-			}
+			given := as.givenPlan == resolved.ID
 			as.mu.Unlock()
+			if given {
+				resolved.AccessGiven = resCopy.Access
+				if err := e.store.NoteAccessGiven(ctx, resolved.ID); err != nil { // The reply still says it.
+					log.Printf("orchestrator: note the access given with plan %s: %v", resolved.ID, err)
+				}
+			}
 		}
 		// A permission cannot be delivered later. For example, ACP may
 		// have cancelled a stale card with no one-time approval option.
@@ -4122,6 +4130,16 @@ func (e *Engine) isProviderSessionStale(threadID, providerID, sessionID string) 
 	return e.staleSessions[key][sessionID]
 }
 
+// followCopy has the thread go on in the copy that sess has made of the conversation
+// from, if it made one.
+func (e *Engine) followCopy(ctx context.Context, threadID string, sess provider.Session, from string) (copied bool, err error) {
+	c, ok := sess.(provider.Copier)
+	if !ok || c.CopiedFrom() == "" || c.CopiedFrom() != from {
+		return false, nil
+	}
+	return true, e.store.MoveConversation(ctx, threadID, from, sess.ProviderSessionID())
+}
+
 // latestProviderSessionID returns the most recent non-stale provider session ID
 // recorded on prior runs of threadID for providerID.
 func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, providerID string) string {
@@ -4462,10 +4480,17 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
-		// The agent couldn't load the conversation and began another one,
-		// which needs to be told what was said.
-		e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
-		resumeID = ""
+		if copied, err := e.followCopy(ctx, thread.ID, sess, resumeID); copied {
+			if err != nil { // This run still keeps the copy's ID.
+				log.Printf("orchestrator: move the conversation of thread %s: %v", thread.ID, err)
+			}
+			resumeID = got
+		} else {
+			// The agent couldn't load the conversation and began another one,
+			// which needs to be told what was said.
+			e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
+			resumeID = ""
+		}
 	}
 
 	as := &activeSession{

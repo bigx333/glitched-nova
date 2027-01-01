@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -613,6 +614,62 @@ func TestUndoFromAnotherFileSystem(t *testing.T) {
 	}
 	if err := rig.undo(u.ID); err != nil || rig.all() != before {
 		t.Errorf("undo: %v", err)
+	}
+}
+
+// Git can't move a pack from the repository's disk to another one, which the temp
+// folder and Nova's data folder can be on.
+func TestRollbackAcrossDisks(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has a second file system, /dev/shm, without setting one up")
+	}
+	for _, which := range []string{"temp folder", "data folder"} {
+		t.Run(which, func(t *testing.T) {
+			rig := newRollbackRig(t)
+			other, err := os.MkdirTemp("/dev/shm", "nova-test-")
+			if err != nil {
+				t.Fatal(err) // A skip would hide that nothing tests this.
+			}
+			t.Cleanup(func() { os.RemoveAll(other) })
+			if err := os.Link(filepath.Join(rig.top, "a.txt"), filepath.Join(other, "a.txt")); !errors.Is(err, syscall.EXDEV) {
+				t.Fatalf("%s and %s are no two file systems: %v", rig.top, other, err)
+			}
+			if which == "temp folder" {
+				t.Setenv("TMPDIR", other)
+			} else {
+				rig.m.dataDir = other
+			}
+			rig.write("a.txt", "of the agent\n")
+			rig.write("new.txt", "new\n")
+			rig.checkpoint() // Only it has these two texts.
+			rig.write("a.txt", "mine\n")
+			rig.write("staged.txt", "only staged\n")
+			rig.git("add", "staged.txt")
+			staged := rig.git("rev-parse", ":staged.txt")
+			rig.write("staged.txt", "staged, then changed\n")
+			before := rig.all()
+
+			u := rig.rollback("")
+			if rig.read("a.txt") != "of the agent\n" || rig.read("new.txt") != "new\n" || rig.read("staged.txt") != "none" {
+				t.Fatalf("after the rollback there is\n%s", rig.all())
+			}
+			if rig.git("show", ":a.txt") != "of the agent" || rig.git("show", ":new.txt") != "new" {
+				t.Error("git can't read what the index names")
+			}
+			if left, _ := filepath.Glob(filepath.Join(rig.top, ".git", "objects", "pack", "*")); len(left) != 0 {
+				t.Errorf("left in the repository: %q", left)
+			}
+			if left, _ := filepath.Glob(filepath.Join(other, "nova-*")); len(left) != 0 {
+				t.Errorf("left in the temp folder: %q", left)
+			}
+			// As after git gc: only the undo's copy has what was staged.
+			if err := os.Remove(filepath.Join(rig.top, ".git", "objects", staged[:2], staged[2:])); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.undo(u.ID); err != nil || rig.all() != before || rig.git("show", ":staged.txt") != "only staged" {
+				t.Errorf("undo: %v\n%s", err, rig.all())
+			}
+		})
 	}
 }
 
