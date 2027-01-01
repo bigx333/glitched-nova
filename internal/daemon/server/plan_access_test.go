@@ -259,3 +259,102 @@ func TestTheCallsOfAPlannedTurnKeepToThePickedAccess(t *testing.T) {
 	}
 	waitUntil(t, "the raised access, after the turn", func() bool { return more() == nil })
 }
+
+// The user answers a plan while its machine sleeps and chooses an access too. What they
+// did last counts, on the machine and in the hub's record of a Captain.
+func TestTheLastOfAPlanAnswerAndAnAccessChoiceCounts(t *testing.T) {
+	const plan, ask, edit, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	for _, c := range []struct {
+		name        string
+		picked      protocol.PermissionMode // With the plan. Empty is a plain yes.
+		chosen      protocol.PermissionMode // Empty leaves plan mode.
+		choiceFirst bool
+		notCaptain  bool
+		refused     bool
+		want        protocol.PermissionMode
+	}{
+		{name: "lower", picked: full, chosen: ask, want: ask},
+		{name: "lower, not a Captain", picked: full, chosen: ask, notCaptain: true, want: ask},
+		{name: "higher", picked: ask, chosen: full, want: full},
+		{name: "after a plain yes", chosen: ask, want: ask},
+		{name: "plan mode", picked: full, chosen: plan, refused: true, want: plan},
+		{name: "plan mode after a plain yes", chosen: plan, refused: true, want: plan},
+		{name: "out of plan mode", picked: full, notCaptain: true, want: edit},
+		{name: "the answer is newer", picked: full, chosen: ask, choiceFirst: true, want: full},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, planTurn())
+			ctx := t.Context()
+			for _, mode := range []protocol.PermissionMode{edit, plan} {
+				if _, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &mode}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hub := h.hub.Store()
+			if !c.notCaptain {
+				if err := hub.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: h.hostID, PermissionMode: plan, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: h.thread, Kind: protocol.ThreadKindCaptain}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := h.peer.Store().GetThread(ctx, h.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := h.askAndSleep()
+
+			change := protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &c.chosen}
+			if c.chosen == "" {
+				change = protocol.ThreadUpdateParams{ID: h.thread, LeavePlan: &before.PlanEntry}
+			}
+			arrived, changed := make(chan struct{}, 1), make(chan error, 1)
+			h.hub.AtStepForTest(func(step string) {
+				if step == "access chosen" {
+					arrived <- struct{}{}
+				}
+			})
+			choose := func() {
+				go func() {
+					_, err := h.cli.ThreadUpdate(ctx, change)
+					changed <- err
+				}()
+				<-arrived
+			}
+			answer := func() {
+				h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow", Access: c.picked})
+			}
+			if c.choiceFirst {
+				choose()
+				answer()
+			} else {
+				answer()
+				choose()
+			}
+			h.awaitWake()
+			h.wake()
+			if err := <-changed; err != nil {
+				t.Fatal(err)
+			}
+			if c.refused {
+				waitUntil(t, "the refusal", func() bool {
+					q := h.waiting()
+					return len(q) == 1 && strings.Contains(q[0].Error, "You chose plan mode after this answer")
+				})
+				if got := h.resolutions(); len(got) != 0 {
+					t.Errorf("the agent got %+v", got)
+				}
+			} else {
+				waitUntil(t, "the answer", func() bool { return len(h.waiting()) == 0 && len(h.resolutions()) == 1 })
+				if got := h.resolutions()[0].Resolution["afterPlan"]; got != string(c.want) {
+					t.Errorf("the agent got %v, want %q", got, c.want)
+				}
+			}
+			if th, err := h.peer.Store().GetThread(ctx, h.thread); err != nil || th.PermissionMode != c.want {
+				t.Errorf("the thread has %q, want %q, %v", th.PermissionMode, c.want, err)
+			}
+			if r, err := hub.RemoteCaptain(ctx, h.thread); !c.notCaptain && (err != nil || r.PermissionMode != c.want) {
+				t.Errorf("the hub has %q, want %q, %v", r.PermissionMode, c.want, err)
+			}
+		})
+	}
+}

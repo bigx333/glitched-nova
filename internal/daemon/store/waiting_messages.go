@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
@@ -36,6 +37,34 @@ type AgentMessage struct {
 	Sent    bool   `json:"sent"`              // the machine may have had it before
 	Message bool   `json:"message,omitempty"` // sent as the user would, with Params
 	Notice  bool   `json:"notice,omitempty"`  // Nova's own to a sender, which stays if it fails
+}
+
+// AccessChoice is an access that the user chose through the hub for a thread on
+// another machine. An answer to a plan from before At doesn't replace it.
+type AccessChoice struct {
+	Mode protocol.PermissionMode // Empty if the thread got back what it had before plan mode.
+	At   time.Time
+}
+
+// NoteAccessChoice keeps c, unless the user chose again since.
+func (s *Store) NoteAccessChoice(ctx context.Context, threadID string, c AccessChoice) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO access_choices (thread_id, permission_mode, chosen_at) VALUES (?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET permission_mode = excluded.permission_mode, chosen_at = excluded.chosen_at
+			WHERE excluded.chosen_at >= chosen_at`,
+		Args: []any{threadID, string(c.Mode), timeToInt64(c.At)},
+	}})
+	return err
+}
+
+// AccessChoiceSince returns the user's last choice if it is newer than at, or nil.
+func (s *Store) AccessChoiceSince(ctx context.Context, threadID string, at time.Time) (*AccessChoice, error) {
+	rows, err := s.readQuery(ctx, `SELECT permission_mode, chosen_at FROM access_choices WHERE thread_id = ? AND chosen_at > ?`, threadID, timeToInt64(at))
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	r := rows.Values[0]
+	return &AccessChoice{Mode: protocol.PermissionMode(asString(r[0])), At: int64ToTime(asInt64(r[1]))}, nil
 }
 
 type waitingParams struct {
@@ -227,7 +256,11 @@ func (s *Store) DeleteWaitingMessage(ctx context.Context, id string) error {
 	return err
 }
 
+// DeleteWaitingMessagesOf is for a thread that is gone from a machine.
 func (s *Store) DeleteWaitingMessagesOf(ctx context.Context, hostID, threadID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM waiting_messages WHERE thread_id = ? AND host_id = ?`, Args: []any{threadID, hostID}}})
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM waiting_messages WHERE thread_id = ? AND host_id = ?`, Args: []any{threadID, hostID}},
+		{SQL: `DELETE FROM access_choices WHERE thread_id = ?`, Args: []any{threadID}},
+	})
 	return err
 }

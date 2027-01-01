@@ -1721,6 +1721,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask
 		}
+		chosen := store.AccessChoice{At: time.Now()} // Before any wait.
+		s.reachedForTest("access chosen")
 		if p.PermissionMode != nil {
 			// An agent's change is checked against the mode it replaces, and the hub
 			// records what a Captain's machine has, so they go one at a time.
@@ -1765,6 +1767,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 						return nil, err
 					}
 					p.PermissionMode = &mode
+					if !isAgent {
+						if p.LeavePlan == nil {
+							chosen.Mode = mode
+						}
+						// Before the change goes out: its reply can get lost.
+						if err := s.store.NoteAccessChoice(ctx, p.ID, chosen); err != nil {
+							return nil, err
+						}
+					}
 				}
 				return p, nil
 			}), &remote); err != nil {
@@ -2969,6 +2980,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		return s.engine.CreateRuntimeRequest(ctx, p)
 
 	case protocol.MethodRequestResolve:
+		given := time.Now()
 		p, err := decodeParams[protocol.RequestResolveParams](req.Params)
 		if err != nil {
 			return nil, err
@@ -2980,7 +2992,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
 			p.ThreadID = cmp.Or(p.ThreadID, there.ThreadID)
-			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &p)
+			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &userAnswer{p, given})
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
 		if err != nil {
