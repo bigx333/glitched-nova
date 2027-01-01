@@ -323,19 +323,19 @@ const shownTools = 3
 func toolNames(query string) string {
 	whole := strings.TrimSuffix(strings.TrimSuffix(query, "..."), "…")
 	cut := whole != query // by the hub
-	list, ok := strings.CutPrefix(whole, "select:")
-	if !ok {
+	mode, list, ok := strings.Cut(whole, ":")
+	if !ok || !strings.EqualFold(mode, "select") {
 		words := strings.Fields(query)
 		for i, w := range words {
-			w = strings.Trim(strings.TrimLeft(w, "+"), `"`)
+			w = strings.TrimRight(strings.TrimLeft(w, `+"`), `"`)
 			tool, server := splitName(w)
 			words[i] = strings.ReplaceAll(strings.TrimPrefix(cmp.Or(tool, server), "mcp__"), "_", " ")
 		}
 		return strings.Join(words, " ")
 	}
 	parts := strings.Split(list, ",")
-	if cut && len(parts) > 1 {
-		parts = parts[:len(parts)-1] // The last one may have lost its end.
+	if cut {
+		parts = parts[:len(parts)-1] // The last one may have lost its end, also while the agent writes it.
 	}
 	var names []string
 	for _, p := range parts {

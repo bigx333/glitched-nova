@@ -90,7 +90,7 @@ var novaTools = map[string]tool{
 	"thread_read_item":  t("text.bubble", "Read a message", "Read a message", plain),
 	"issue_create":      t("tag", "Created issue: %", "Created an issue", plain, "title"),
 	"issue_update":      t("tag", "Updated issue %", "Updated an issue", plain, "title", "issue_id", "id"),
-	"issue_comment":     t("text.bubble", "Commented on issue %", "Commented on an issue", plain, "issue_id", "id"),
+	"issue_comment":     t("text.bubble", "Commented on issue %", "Commented on an issue", plain, "issueId", "issue_id", "id"),
 	"issue_list":        t("tag", "Listed issues", "Listed issues", plain),
 	"pr_comment":        t("arrow.triangle.branch", "Commented on pull request %", "Commented on a pull request", plain, "number", "pr"),
 	"pr_checks":         t("arrow.triangle.branch", "Checked pull request %", "Checked a pull request", plain, "number", "pr"),
