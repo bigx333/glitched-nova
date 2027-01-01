@@ -6387,6 +6387,13 @@ func TestMessageWaitsForTheMachine(t *testing.T) {
 	if !tt.HasText("Waiting for the machine to wake (1)") || tt.HasText("Queued follow-ups (1)") || tt.HasText("Send now") || tt.HasText("Retry") {
 		t.Errorf("texts %q", tt.Texts())
 	}
+	at := time.Now().Add(2 * time.Hour)
+	st.QueuedMessages[tid][0].Reason = "boat.dev allows no more starts until " + protocol.UTCMinute(at) + ". Nova tries again then."
+	st.Touch(state.DomainMessages, state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Waiting for the machine to wake (1)") || !tt.HasText("no more starts until "+state.LocalTimes(protocol.UTCMinute(at))+". Nova tries again then.") || tt.HasText("Retry") {
+		t.Errorf("held: %q", tt.Texts())
+	}
 	const reason = "Boat could not resume the machine, because the account has no credits left for this month"
 	set(reason)
 	if !tt.HasText("Not delivered (1)") || !tt.HasText(reason) || !tt.HasText("Discard") {

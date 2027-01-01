@@ -148,6 +148,15 @@ func TestPhoneMessageWaitsForTheMachine(t *testing.T) {
 	}
 	findRect(t, tt, "Cancel message: hello")
 
+	at := time.Now().Add(2 * time.Hour)
+	st.QueuedMessages["th-1"][0].Reason = "boat.dev allows no more starts until " + protocol.UTCMinute(at) + ". Nova tries again then."
+	st.Touch(state.DomainMessages, state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	if !tt.HasText("Waiting for the machine to wake (1)") || !tt.HasText("no more starts until "+state.LocalTimes(protocol.UTCMinute(at))+". Nova tries again then.") {
+		t.Errorf("held: %q", tt.Texts())
+	}
+	findRect(t, tt, "Cancel message: hello")
+
 	const reason = "Boat could not resume the machine, because the account has no credits left for this month"
 	set(reason)
 	if !tt.HasText("Not delivered (1)") || !tt.HasText(reason) {

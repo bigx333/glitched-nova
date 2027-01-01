@@ -114,14 +114,15 @@ func (s *AppState) WaitingMessages(threadID string) []protocol.QueuedMessage {
 }
 
 // WaitingTitle says what msgs wait for, and why they could not be delivered if
-// that was tried.
+// that was tried, or why they wait on.
 func WaitingTitle(msgs []protocol.QueuedMessage) (title, reason string) {
 	for _, qm := range msgs {
 		if qm.Error != "" {
-			return fmt.Sprintf("Not delivered (%d)", len(msgs)), qm.Error
+			return fmt.Sprintf("Not delivered (%d)", len(msgs)), LocalTimes(qm.Error)
 		}
+		reason = cmp.Or(reason, LocalTimes(qm.Reason))
 	}
-	return fmt.Sprintf("Waiting for the machine to wake (%d)", len(msgs)), ""
+	return fmt.Sprintf("Waiting for the machine to wake (%d)", len(msgs)), reason
 }
 
 // RetryWaiting has the hub try again to wake the machine of threadID and to
