@@ -1622,10 +1622,11 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		s.switchingMode = false
 		s.stateMu.Unlock()
 	}()
-	confirm := func() error {
+	// A reply that names the mode overrules what was reported before it.
+	confirm := func(named bool) error {
 		s.stateMu.Lock()
 		defer s.stateMu.Unlock()
-		if !s.switchingMode || s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
+		if !s.switchingMode || !named && s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
 			return ErrUnsupported
 		}
 		s.modeChecked = true
@@ -1635,7 +1636,7 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		}
 		if s.req.Access == nil {
 			s.req.Access = NewSessionAccess(mode, s.ctrl)
-		} else if s.req.Access.Report(mode).Stopping {
+		} else if s.req.Access.Confirm(mode).Stopping {
 			return ErrUnsupported
 		}
 		return nil
@@ -1646,12 +1647,12 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		// cannot establish read-only access or confirm a live reduction.
 		if !live && !mode.AllowsLess(cmp.Or(acpAccess(cur, vals), protocol.PermissionSupervised)) {
 			want = cur
-			return confirm()
+			return confirm(false)
 		}
 		return ErrUnsupported
 	}
 	if !live && strings.EqualFold(want, cur) {
-		return confirm()
+		return confirm(false)
 	}
 	if config {
 		_, err = s.callChecked(ctx, "session/set_config_option", map[string]any{
@@ -1660,7 +1661,7 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 			if got := s.applyConfigOptionResponse(res); got.ID != opt.ID || got.CurrentValue != want {
 				return ErrUnsupported
 			}
-			return confirm()
+			return confirm(true)
 		})
 		return err
 	}
@@ -1678,7 +1679,7 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 			reply.ModeID != nil && *reply.ModeID != want || reply.CurrentModeID != nil && *reply.CurrentModeID != want {
 			return ErrUnsupported
 		}
-		return confirm()
+		return confirm(reply.ModeID != nil || reply.CurrentModeID != nil)
 	})
 	return err
 }

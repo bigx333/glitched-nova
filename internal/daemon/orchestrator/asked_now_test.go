@@ -96,6 +96,16 @@ func TestInterruptAndSendWhileTheEndIsNotStored(t *testing.T) {
 				}
 			}
 		}, []string{now, waiting}},
+		"with less access, after a stop": {func(r *lastTextRig) func() {
+			queue(r, waiting)
+			return func() {
+				stop(r)
+				res, err := r.eng.SendMessage(r.t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: now, PermissionMode: protocol.PermissionPlan})
+				if err != nil || res.Queued == nil {
+					r.t.Fatalf("%+v, %v", res, err)
+				}
+			}
+		}, []string{now, waiting}},
 		"stopped since": {func(r *lastTextRig) func() {
 			return func() {
 				stop(r)

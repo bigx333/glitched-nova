@@ -31,7 +31,7 @@ func (s *accessSession) LowerPermission(ctx context.Context, m protocol.Permissi
 	select {
 	case err := <-s.adapter.reply:
 		if err == nil {
-			s.access.Report(m)
+			s.access.Confirm(m)
 		}
 		return err
 	case <-ctx.Done():

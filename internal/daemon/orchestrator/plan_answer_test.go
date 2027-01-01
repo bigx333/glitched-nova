@@ -548,7 +548,7 @@ func TestAnAccessChangedAsAPickedOneIsHandedOverCounts(t *testing.T) {
 			if _, calls := eng.LivePermissionModes(th); calls != plan {
 				t.Errorf("calls before confirmation have %s", calls)
 			}
-			as.access.Report(after)
+			as.access.Confirm(after)
 			if _, picked := eng.LivePermissionModes(th); after != edits || picked != edits {
 				t.Errorf("the agent gets %s, and its calls %s", after, picked)
 			}

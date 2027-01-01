@@ -207,6 +207,8 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 		{"accepted", `"result":{}`, true},
 		{"contradicted", `"result":{}`, false},
 		{"corrected", `"result":{}`, true},
+		{"old report, exact reply", `"result":{"modeId":"safe"}`, true},
+		{"old report, other reply", `"result":{"modeId":"yolo"}`, false},
 		{"refused", `"error":{"code":-32601,"message":"denied"}`, false},
 		{"missing", `"result":null`, false},
 	} {
@@ -238,7 +240,7 @@ func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
 					if msg.Params.ModeID != "safe" {
 						t.Fatalf("request %s", b)
 					}
-					if tc.name == "contradicted" || tc.name == "corrected" {
+					if tc.name == "contradicted" || tc.name == "corrected" || strings.HasPrefix(tc.name, "old report") {
 						s.observeMode("yolo")
 						if tc.name == "corrected" {
 							s.observeMode("safe")
@@ -705,5 +707,48 @@ func TestClaudeModeReportBehindConfirmation(t *testing.T) {
 	state := s.req.Access.State()
 	if !s.ctrl.StopRequested() || !state.Stopping || state.Limit != protocol.PermissionSupervised || state.Upper != protocol.PermissionAutoEdit {
 		t.Fatalf("mode report after confirmation: %+v", state)
+	}
+}
+
+// At the start an agent with a mode selector may report its default while it
+// handles the request, too. Its exact reply counts.
+func TestACPConfigReplyOverrulesAnOldReport(t *testing.T) {
+	ctrl := NewTurnControl(t.Context())
+	s := &acpSession{ctrl: ctrl, currentModeID: "yolo", pendingRPC: map[int64]func(acpRPCResponse){}, events: make(chan AgentEvent, 2),
+		req: SessionRequest{Access: NewSessionAccess(protocol.PermissionPlan, ctrl)}}
+	if err := json.Unmarshal([]byte(`[{"id":"mode","category":"mode","currentValue":"yolo","options":[{"value":"plan"},{"value":"yolo"}]}]`), &s.configOptions); err != nil {
+		t.Fatal(err)
+	}
+	s.stdin = accessWire(func(b []byte) {
+		var m struct{ ID int }
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		s.observeMode("yolo")
+		s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":[{"id":"mode","category":"mode","currentValue":"plan","options":[{"value":"plan"},{"value":"yolo"}]}]}}`, m.ID)))
+	})
+	if err := s.applyPermissionMode(t.Context(), protocol.PermissionPlan, false); err != nil || ctrl.StopRequested() {
+		t.Fatalf("the exact reply didn't count: %v", err)
+	}
+}
+
+// A report can't stand in for the reply, also if it names the requested mode.
+func TestReportDoesNotConfirmAChange(t *testing.T) {
+	const full, ask = protocol.PermissionFullAccess, protocol.PermissionSupervised
+	for _, reply := range []bool{false, true} {
+		ctrl := NewTurnControl(t.Context())
+		a := NewSessionAccess(full, ctrl)
+		err := a.change(ask, false, func(protocol.PermissionMode) error {
+			if s := a.Report(ask); s.Upper != full || s.Limit != ask || s.Stopping {
+				t.Fatalf("after the report: %+v", s)
+			}
+			if reply {
+				a.Confirm(ask)
+			}
+			return nil
+		})
+		if (err == nil) != reply || ctrl.StopRequested() == reply {
+			t.Errorf("reply %t: %v, %+v", reply, err, a.State())
+		}
 	}
 }

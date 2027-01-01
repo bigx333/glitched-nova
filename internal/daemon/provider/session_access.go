@@ -72,15 +72,29 @@ func (a *SessionAccess) stopLocked() {
 	}
 }
 
-// Report applies a confirmed mode on the reader, before any later tool
-// request or notification. Only a plan approval can lift the limit.
+// Confirm applies the agent's reply to a request on the reader, before any
+// later tool request or notification.
+func (a *SessionAccess) Confirm(mode protocol.PermissionMode) AccessState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.stopping && a.requested == mode {
+		a.current, a.requested = mode, ""
+		return a.stateLocked()
+	}
+	return a.reportLocked(mode)
+}
+
+// Report applies a mode that the agent names on its own. While a change is
+// under way it can only stop the session: the reply to the request decides.
 func (a *SessionAccess) Report(mode protocol.PermissionMode) AccessState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.stopping {
+	return a.reportLocked(mode)
+}
+
+func (a *SessionAccess) reportLocked(mode protocol.PermissionMode) AccessState {
+	if !a.stopping && mode != a.requested {
 		switch {
-		case a.requested == mode:
-			a.current, a.requested = mode, ""
 		case a.current.AllowsLess(mode):
 			a.requested, a.current = a.stateLocked().Limit, mode
 			a.stopLocked()

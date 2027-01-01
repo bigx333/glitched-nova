@@ -1496,15 +1496,6 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		if p.Continues != "" { // The thread has gone on without it.
 			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
 		}
-		// A message that lowers access always gets its own turn. Even if
-		// the agent confirms, a plan answer may raise access before a steer.
-		if lowers && p.FromQueue == "" {
-			if lower != nil {
-				lower(thread)
-			}
-			p.PermissionMode = permMode
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
-		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
@@ -1517,6 +1508,15 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		if e.stoppedTurnEnds(thread) {
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
+		}
+		// A message that lowers access always gets its own turn. Even if
+		// the agent confirms, a plan answer may raise access before a steer.
+		if lowers && p.FromQueue == "" && delivery != "interrupt" {
+			if lower != nil {
+				lower(thread)
+			}
+			p.PermissionMode = permMode
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		}
 		enqueue := func() (protocol.MessageSendResult, error) {
 			p.PermissionMode = permMode // It gets no more later on.

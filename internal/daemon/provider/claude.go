@@ -4259,7 +4259,7 @@ func (s *claudeSession) setMode(ctx context.Context, access protocol.PermissionM
 		if reply.Subtype != "success" || reply.Error != "" || json.Unmarshal(reply.Response, &got) != nil || got.Mode != mode && !(mode == "default" && got.Mode == "manual") {
 			return ErrPlanAccess
 		}
-		if s.req.Access != nil && s.req.Access.Report(access).Stopping {
+		if s.req.Access != nil && s.req.Access.Confirm(access).Stopping {
 			return ErrPlanAccess
 		}
 		s.grantedMode, s.wantsFull = "", false

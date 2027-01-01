@@ -43,7 +43,7 @@ func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
 		if possible, calls := e.LivePermissionModes(th); possible != ask || calls != protocol.PermissionPlan {
 			t.Fatalf("before confirmation: possible %s, calls %s", possible, calls)
 		}
-		as.access.Report(ask)
+		as.access.Confirm(ask)
 		if _, live := e.LivePermissionModes(th); live != ask {
 			t.Fatalf("confirmed access: %s", live)
 		}
@@ -125,7 +125,7 @@ func TestLoweringMessageWaitsEvenAfterConfirmation(t *testing.T) {
 	if msg == nil {
 		t.Fatal("a lowering message must be queued")
 	}
-	e.eng.session(e.thread).access.Report(protocol.PermissionPlan)
+	e.eng.session(e.thread).access.Confirm(protocol.PermissionPlan)
 	// A concurrent drain finds a busy turn with exactly the right access.
 	// It must still leave the message for its own turn.
 	defer e.eng.threadLocks.Lock(e.thread)()
