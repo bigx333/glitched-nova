@@ -2527,11 +2527,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
-				awake, err := s.wakeCrewVM(ctx, hostID)
-				if err != nil {
-					return nil, err
+				if !p.NoWake {
+					awake, err := s.wakeCrewVM(ctx, hostID)
+					if err != nil {
+						return nil, err
+					}
+					defer awake()
 				}
-				defer awake()
 				own := agentThreadFromContext(ctx)
 				if own == "" { // Nobody to check again later, or to tell.
 					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
