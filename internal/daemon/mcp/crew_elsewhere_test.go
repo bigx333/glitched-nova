@@ -21,12 +21,12 @@ func TestMessageAgentReachesCaptainElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newServerHarness(t, mcp.Config{DataDir: dir, ThreadID: th.ID, Client: connectAgentClient(t, srv, th.ID)})
-	res, rpc := h.callTool("message_agent", map[string]any{"text": "The paint is dry", "state": "final"})
+	res, rpc := h.callTool("message_agent", map[string]any{"text": "The paint is dry", "state": "final", "wake": false})
 	if rpc.Error != nil || res.IsError {
 		t.Fatalf("message_agent = %+v, %+v", rpc.Error, res)
 	}
 	waiting, err := srv.Store().UnsentCrewReports(ctx)
-	if err != nil || len(waiting) != 1 || waiting[0].TargetID != "thr_captain" || waiting[0].ThreadID != th.ID || !strings.Contains(string(waiting[0].Payload), "The paint is dry") {
+	if err != nil || len(waiting) != 1 || waiting[0].TargetID != "thr_captain" || waiting[0].ThreadID != th.ID || !strings.Contains(string(waiting[0].Payload), "The paint is dry") || !strings.Contains(string(waiting[0].Payload), `"noWake":true`) {
 		t.Fatalf("waiting for the hub = %+v, %v", waiting, err)
 	}
 	res, _ = h.callTool("message_agent", map[string]any{"to": "thr_other", "text": "Psst"})

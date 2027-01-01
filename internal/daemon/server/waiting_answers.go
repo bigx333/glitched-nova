@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
@@ -51,6 +52,8 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	raw, err := s.hosts.ProxyCommand(ctx, hostID, protocol.MethodRequestResolve, commandID, p)
 	if err == nil {
 		err = json.Unmarshal(raw, &res)
+	} else if captain.HostID != "" && !errors.Is(err, client.ErrNotSent) && !errors.As(err, new(*protocol.RPCError)) {
+		s.goCleanup(func() { s.askAccessGiven(hostID, commandID, p, captain.PermissionMode) })
 	}
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
@@ -59,6 +62,69 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 		err = s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, captain.PermissionMode, res.AccessGiven)
 	}
 	return res, err
+}
+
+// askAccessGiven asks a machine what became of an answer whose reply was lost, and
+// records the access if the Captain got it. had is the hub's record from before the
+// answer. It gives up after a day or when the hub stops: then the record stays lower.
+func (s *Server) askAccessGiven(hostID, commandID string, p protocol.RequestResolveParams, had protocol.PermissionMode) {
+	ctx, cancel := context.WithTimeout(hosts.WithoutWaking(s.bgCtx, hostID), 24*time.Hour)
+	defer cancel()
+	for pause := time.Second; ; pause = min(2*pause, time.Minute) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+		if _, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); errors.Is(err, hosts.ErrHostNotFound) {
+			return
+		}
+		known, err := s.accessGiven(ctx, hostID, commandID, p, had)
+		var refused *protocol.RPCError // Such as that the thread is gone. It won't pass.
+		if known || errors.As(err, &refused) && !refused.Retryable && refused.Code != protocol.ErrCodeUnavailable && refused.Code != protocol.ErrCodeTimeout {
+			if err != nil {
+				slog.Error("the access given with a plan", "thread", p.ThreadID, "err", err)
+			}
+			s.reachedForTest("access asked")
+			return
+		}
+	}
+}
+
+// accessGiven is one try of askAccessGiven. It reports whether there is nothing left
+// to ask.
+func (s *Server) accessGiven(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams, had protocol.PermissionMode) (known bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, waitingAnswerTimeout)
+	defer cancel()
+	defer s.accessLocks.Lock(p.ThreadID)()
+	var card protocol.RuntimeRequest
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &card); err != nil {
+		return false, err
+	} else if card.Status == protocol.RequestStatusPending {
+		return true, nil // The answer never arrived, and isn't to be given from here.
+	}
+	// The card is closed, so the same answer again changes nothing. It tells whether it
+	// was this one that counted.
+	var res protocol.RequestResolveResult
+	raw, err := s.hosts.ProxyCommand(ctx, hostID, protocol.MethodRequestResolve, commandID, p)
+	if err != nil {
+		return false, err
+	} else if err := json.Unmarshal(raw, &res); err != nil {
+		return true, err
+	}
+	if !res.Answered || res.Resolution == nil || !res.Resolution.AccessGiven || res.Resolution.Access != p.Resolution.Access {
+		return true, nil
+	}
+	// A choice of the user since then counts more: the hub's record is another by then,
+	// or the Captain's thread has another.
+	var now protocol.Thread
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &now); err != nil {
+		return false, err
+	}
+	if now.PermissionMode != p.Resolution.Access {
+		return true, nil
+	}
+	return true, s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, had, p.Resolution.Access)
 }
 
 // takesPlanAccess refuses a machine that would carry out a plan with another

@@ -38,6 +38,14 @@ type AgentMessage struct {
 	Notice  bool   `json:"notice,omitempty"`  // Nova's own to a sender, which stays if it fails
 }
 
+// Wakes reports whether m is a reason to start its machine. Otherwise it goes with
+// one that is, or once the machine is up.
+func (m *WaitingMessage) Wakes() bool {
+	return m.Agent == nil || !m.Agent.Notice && !m.Agent.NoWake
+}
+
+const wakes = `NOT (COALESCE(json_extract(params_json, '$.agent.notice'), 0) OR COALESCE(json_extract(params_json, '$.agent.noWake'), 0))`
+
 type waitingParams struct {
 	protocol.MessageSendParams
 	Agent  *AgentMessage  `json:"agent,omitempty"`
@@ -105,6 +113,15 @@ func (s *Store) WaitingAnswers(ctx context.Context) ([]WaitingMessage, error) {
 // failed, or nil.
 func (s *Store) NextWaitingMessage(ctx context.Context, hostID string) (*WaitingMessage, error) {
 	list, err := s.waitingMessages(ctx, `host_id = ? AND error = '' ORDER BY seq LIMIT 1`, hostID)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+// WakingMessage is NextWaitingMessage among those that are a reason to start the machine.
+func (s *Store) WakingMessage(ctx context.Context, hostID string) (*WaitingMessage, error) {
+	list, err := s.waitingMessages(ctx, `host_id = ? AND error = '' AND `+wakes+` ORDER BY seq LIMIT 1`, hostID)
 	if err != nil || len(list) == 0 {
 		return nil, err
 	}

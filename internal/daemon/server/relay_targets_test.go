@@ -343,10 +343,11 @@ func testCrewThatLeftAfterTheCheck(t *testing.T, mode protocol.PermissionMode) {
 	ctx := t.Context()
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
-	painter := f.spawn(t, crewParams("Painter"))
+	// First, as news of the painter can start a turn, which keeps what it began with.
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
+	painter := f.spawn(t, crewParams("Painter"))
 	message, sendMessage := agentCall(t, f.hub, f.captain.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Look"})
 	notice, sendNotice := agentCall(t, f.hub, f.captain.ID, protocol.MethodThreadNotify, protocol.ThreadNotifyParams{ThreadID: painter.ID, Summary: "Look"})
 	wantOK(t, "the check of the message", message())
