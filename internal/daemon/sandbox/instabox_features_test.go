@@ -400,3 +400,21 @@ func TestInstaBoxKeyOfAnotherWorkspace(t *testing.T) {
 		t.Fatalf("deleted at InstaBox: %v", err)
 	}
 }
+
+func TestInstaBoxAccount(t *testing.T) {
+	for body, want := range map[string]protocol.SandboxAccount{
+		`{"allocatedDiskGiB":40,"storedBytes":7,"limits":{"maxStoredGiB":200}}`: {DiskGiB: 40, DiskLimitGiB: 200},
+		`{"allocatedDiskGiB":40,"limits":{"maxStoredGiB":0}}`:                   {DiskGiB: 40},
+		`{"storedBytes":7,"limits":{"maxStoredGiB":200}}`:                       {}, // from an older server
+	} {
+		a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/usage" {
+				t.Error(r.Method, r.URL)
+			}
+			fmt.Fprint(w, body)
+		})
+		if got, err := a.Account(t.Context(), c); err != nil || got != want {
+			t.Errorf("%s: %+v, %v", body, got, err)
+		}
+	}
+}

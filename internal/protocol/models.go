@@ -2031,6 +2031,10 @@ type SandboxAccount struct {
 	StartsLeft   int `json:"startsLeft,omitempty"`
 	// WalletDollars is what the account has for what its plan doesn't include.
 	WalletDollars *float64 `json:"walletDollars,omitempty"`
+	// DiskGiB is what the disks of all machines there count for, also of those that
+	// don't run, and DiskLimitGiB how much they may.
+	DiskGiB      int `json:"diskGiB,omitempty"`
+	DiskLimitGiB int `json:"diskLimitGiB,omitempty"`
 }
 
 // FewStarts reports whether less than a third of the day's starts is left.

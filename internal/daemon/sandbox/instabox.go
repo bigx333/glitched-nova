@@ -147,6 +147,18 @@ func (a *InstaBoxAdapter) Login(ctx context.Context, creds map[string]string) (a
 	return list.Orgs[0].ID, cmp.Or(list.Orgs[0].Name, list.Orgs[0].ID), nil
 }
 
+// Account implements AccountReader.
+func (a *InstaBoxAdapter) Account(ctx context.Context, creds map[string]string) (protocol.SandboxAccount, error) {
+	var usage struct {
+		AllocatedDiskGiB *int                       // older servers don't say
+		Limits           struct{ MaxStoredGiB int } // 0 is no limit
+	}
+	if err := a.request(ctx, creds, http.MethodGet, "/usage", nil, nil, &usage); err != nil || usage.AllocatedDiskGiB == nil {
+		return protocol.SandboxAccount{}, err
+	}
+	return protocol.SandboxAccount{DiskGiB: *usage.AllocatedDiskGiB, DiskLimitGiB: usage.Limits.MaxStoredGiB}, nil
+}
+
 func (a *InstaBoxAdapter) ValidateCredentials(ctx context.Context, creds map[string]string) (protocol.SandboxCredentialStatus, error) {
 	status := protocol.SandboxCredentialStatus{AuthMethod: "api_key", MaskedHint: MaskSecret(creds[CredAPIKey]), CheckedAt: timePtr(time.Now().UTC())}
 	var page instaBoxPage

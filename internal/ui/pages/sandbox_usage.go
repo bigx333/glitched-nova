@@ -31,6 +31,11 @@ func sandboxAccountLine(a protocol.SandboxAccount) string {
 	if a.WalletDollars != nil {
 		parts = append(parts, "Wallet "+dollars(*a.WalletDollars))
 	}
+	if a.DiskLimitGiB > 0 {
+		parts = append(parts, fmt.Sprintf("Disk %d of %d GiB", a.DiskGiB, a.DiskLimitGiB))
+	} else if a.DiskGiB > 0 {
+		parts = append(parts, fmt.Sprintf("Disk %d GiB", a.DiskGiB))
+	}
 	return strings.Join(parts, " · ")
 }
 
@@ -43,10 +48,15 @@ func dollars(v float64) string {
 
 // followSandboxAccount asks the hub about the account at a provider once its row
 // shows, and after each change of the login or the hub. It returns what is known.
-func (ss *settingsPageState) followSandboxAccount(st *state.AppState, id protocol.SandboxProviderID, connected func() bool) func() protocol.SandboxAccount {
+func (ss *settingsPageState) followSandboxAccount(st *state.AppState, id protocol.SandboxProviderID, cred func() protocol.SandboxCredentialStatus) func() protocol.SandboxAccount {
 	type of struct {
 		epoch     uint64
 		connected bool
+		login     string // a key can take the place of another
+	}
+	shown := func() of {
+		c := cred()
+		return of{st.HubEpoch(), c.Configured, c.MaskedHint}
 	}
 	set := func(a protocol.SandboxAccount) {
 		all := maps.Clone(ss.sandboxAccounts.Peek())
@@ -58,7 +68,7 @@ func (ss *settingsPageState) followSandboxAccount(st *state.AppState, id protoco
 	}
 	ui.Watch(func() of {
 		st.Track(state.DomainConnection, state.DomainData)
-		return of{st.HubEpoch(), connected()}
+		return shown()
 	}, func(now, _ of) {
 		set(protocol.SandboxAccount{})
 		if !now.connected || st.Backend == nil {
@@ -69,7 +79,7 @@ func (ss *settingsPageState) followSandboxAccount(st *state.AppState, id protoco
 		runRPC(st, func(ctx context.Context) error {
 			return pinned(ctx, protocol.MethodSandboxAccount, protocol.SandboxAccountParams{ProviderID: id}, &account)
 		}, func(err error) {
-			if err == nil && now.epoch == st.HubEpoch() && ui.Untrack(connected) {
+			if err == nil && now == ui.Untrack(shown) {
 				set(account)
 			}
 		})
