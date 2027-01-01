@@ -425,7 +425,9 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 			}
 			shown = append(shown, store.RunIsByUser(p.RunID))
 		}
-		texts = append(texts, cardAnswerText(req))
+		if protocol.AnswerMessageID(req.ID) != p.UserMessageID { // That is p.Text.
+			texts = append(texts, cardAnswerText(req))
+		}
 		// A message from an earlier try is this run's now, not history.
 		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, protocol.AnswerMessageID(req.ID)}})
 	}

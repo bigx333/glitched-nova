@@ -693,6 +693,17 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 	return OutboxStatus(asString(rows.Values[0][0])), nil
 }
 
+// StartThatNeverBegan returns the start of a run that a restart ended before its turn
+// began, or nil.
+func (s *Store) StartThatNeverBegan(ctx context.Context, threadID, runID string) (json.RawMessage, error) {
+	rows, err := s.readQuery(ctx, `SELECT payload_json FROM effect_outbox WHERE thread_id = ? AND kind = ?
+		AND json_extract(payload_json, '$.runId') = ? AND json_extract(payload_json, '$.neverBegan') = 1 ORDER BY id DESC LIMIT 1`, threadID, EffectTurnStart, runID)
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	return json.RawMessage(asString(rows.Values[0][0])), nil
+}
+
 // HasUnfinishedEffect checks both states in one read so a claim or a retry
 // can't move the effect out of sight between two queries.
 func (e *EventSink) HasUnfinishedEffect(ctx context.Context, threadID, kind string) (bool, error) {

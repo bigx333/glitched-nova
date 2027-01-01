@@ -1343,11 +1343,13 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
+	News          bool     `json:"news,omitempty"`      // Crew news, see carryNews.
+	InPlaceOf     string   `json:"inPlaceOf,omitempty"` // The run whose content this is again, see neverSent.
 
 	startID int64 // Of the effect.
-	// Set as the turn starts, see carryAnswers.
-	carried    string // Answers to cards that go along with Text.
-	hasAnswers bool   // Text or carried has any.
+	// Set as the turn starts, see carryAnswers and carryUnsent.
+	carried    string // Answers to cards, and what an earlier run was to send, that go along with Text.
+	hasAnswers bool   // Text or carried has any answer.
 }
 
 type turnSteerEffectPayload struct {
@@ -1524,6 +1526,17 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 			p.PermissionMode = protocol.PermissionPlan
 		}
 	}
+	var again *turnStartEffectPayload
+	if p.Text == protocol.ContinuePrompt && existingUserMsg == nil {
+		if again, existingUserMsg, err = e.neverSent(ctx, thread.ID, cmp.Or(p.Continues, p.AfterRun)); err != nil {
+			return protocol.MessageSendResult{}, err
+		} else if again != nil {
+			if e.threadBusy(thread) {
+				return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+			}
+			p.Text, p.AttachmentIDs = again.Text, again.AttachmentIDs
+		}
+	}
 	if p.FromQueue != "" {
 		_, _, _, _, _, thread = e.resolveThreadExecutionConfigLocked(ctx, thread)
 	}
@@ -1642,7 +1655,15 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		}
 	}
 
-	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
+	inPlaceOf := ""
+	if again != nil {
+		inPlaceOf = again.RunID
+	}
+	if again != nil && existingUserMsg == nil {
+		return e.startNotificationTurnAsLocked(ctx, thread, uuid.NewString(), p.Text, p.AttachmentIDs, providerID, modelID, effort, speed, permMode, again.Notification,
+			notificationStart{commandID: commandID, continues: p.Continues, startedBy: p.StartedBy, news: again.News, inPlaceOf: inPlaceOf})
+	}
+	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf)
 }
 
 // settingsNamedIn is what p asks to change in its thread, where it runs with modelID
@@ -1931,6 +1952,24 @@ func (e *Engine) startTurnLocked(
 	existingUserMsg *protocol.Message,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, "", projections...)
+}
+
+// startTurnAsLocked is startTurnLocked that can send the content of the run inPlaceOf
+// again.
+func (e *Engine) startTurnAsLocked(
+	ctx context.Context,
+	commandID string,
+	thread protocol.Thread,
+	p protocol.MessageSendParams,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	permMode protocol.PermissionMode,
+	existingUserMsg *protocol.Message,
+	inPlaceOf string,
+	projections ...sqlite.Statement,
+) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1
@@ -2006,6 +2045,7 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
+		InPlaceOf:     inPlaceOf,
 	})
 
 	effects := []store.EffectInput{
@@ -3554,6 +3594,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	e.carryAnswers(ctx, &p)
 	e.carryNews(ctx, thread, &p)
+	e.carryUnsent(ctx, thread, &p)
 
 	// Prepare assistant streaming message record in SQLite.
 	now := e.nowFn()
@@ -7156,6 +7197,9 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 }
 
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
+	if e.closed.Load() {
+		return // See endUnsentRun.
+	}
 	now := e.nowFn()
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, e.redactValues(thread.ID)))
 
@@ -7218,6 +7262,9 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
 	defer e.newsRuns.Delete(runID) // Also if the run has ended already.
+	if e.closed.Load() {
+		return // Or Nova shuts down: it stays as it is, and the next start goes on with it.
+	}
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
