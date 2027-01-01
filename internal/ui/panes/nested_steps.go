@@ -69,12 +69,26 @@ func (n *nestedSteps) load(view ui.Element) {
 	for i, g := range gaps {
 		ids[len(gaps)-1-i] = g.FirstID
 	}
-	n.loader.Load(n.st, n.threadID, ids, func(id string) bool {
+	// The messages are above the steps. Only once they are out of view do steps come
+	// between: those in view then stay. So it is the reader who goes on from there.
+	n.loader.Load(n.st, n.threadID, ids, func(id string) (float32, bool) {
 		el := n.signs[id]
 		if !el.Valid() {
-			return false
+			return 0, false
 		}
 		at := el.LayoutBounds()
-		return at.H > 0 && at.Y+at.H > box.Y-box.H && at.Y < box.Y+2*box.H
+		y := at.Y - box.Y
+		return y, at.H > 0 && y+at.H > -box.H && (y < 2*theme.RowHeight || n.fits(box))
 	}, n.added)
+}
+
+// fits reports whether all the calls end in view, so that there may be no more to
+// scroll.
+func (n *nestedSteps) fits(view ui.Rect) bool {
+	for _, el := range n.calls {
+		if at := el.LayoutBounds(); at.H <= 0 || at.Y+at.H > view.Y+view.H {
+			return false
+		}
+	}
+	return true
 }

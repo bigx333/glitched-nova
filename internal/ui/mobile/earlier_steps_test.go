@@ -115,3 +115,31 @@ func TestPhoneEarlierStepsBetweenTexts(t *testing.T) {
 		t.Fatalf("%d missing: %q", missingSteps(st), tt.Texts())
 	}
 }
+
+// Steps come between an open row and those of it on screen, which stay there. So
+// the place where more are missing is out of view, and one tap doesn't load all.
+func TestPhoneEarlierStepsAsARowOpens(t *testing.T) {
+	hub := stepstest.New(toolsThread, 3, 400)
+	st, _, tt := toolsChat(t, 390, 0, false)
+	changeChat(st, tt, func() { hub.Open(st, toolsThread) })
+	hub.Settle(t, tt, 120, 640, "Question", "Answer")
+	st.Backend = nil // Nothing loads before the row is open.
+	tt.Scroll(ui.Point{X: 190, Y: 400}, 0, -3000)
+	tt.Frame()
+	tapByLabel(t, tt, "400 tool calls")
+	for range 60 {
+		tt.Frame()
+	}
+	sign, ok := tt.Find("Earlier steps load once the app is connected.")
+	if !ok || sign.Y < 120 || sign.Y > 500 || len(hub.Reads) != 0 {
+		t.Fatalf("sign at %+v (%v), %d reads: %q", sign, ok, len(hub.Reads), tt.Texts())
+	}
+	st.Dispatch(func() {
+		st.Backend = hub
+		st.Touch(state.DomainConnection)
+	})
+	hub.Settle(t, tt, 120, 640, "Step")
+	if len(hub.Reads) != 1 {
+		t.Fatalf("%d reads", len(hub.Reads))
+	}
+}

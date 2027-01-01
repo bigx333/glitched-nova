@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/egoist/mygo/style"
@@ -17,7 +18,7 @@ const (
 	// brings them all.
 	stepsAhead = 128
 	// stepPages is how many reads in a row fill a gap that stays near, as where
-	// all of them go to a closed row. More come if the user asks or comes back.
+	// all of them go to a closed row. More come as the reader scrolls on.
 	stepPages = 8
 )
 
@@ -26,6 +27,8 @@ type StepGap struct {
 	ID    string   // FirstID of its protocol.EarlierItems
 	Rows  []string // the keys of the rows that lack them, if it loads as one of these is made
 	Below string   // the key of the first row that is sure to stay below them, if they go to several places
+	Joins string   // and that of the row with Next, which some of them may join
+	Next  string   // BeforeItemID of the gap
 }
 
 // StepGaps returns the gaps of the rows with keys, the newest first. messages are
@@ -47,7 +50,7 @@ func StepGaps(keys []string, entry func(key string) timeline.Entry, messages []p
 			continue
 		}
 		for _, g := range e.Earlier {
-			gap := StepGap{ID: g.FirstID}
+			gap := StepGap{ID: g.FirstID, Next: g.BeforeItemID}
 			if len(e.Items) > 0 {
 				if g.Rows <= stepsAhead {
 					gap.Rows = []string{key}
@@ -57,7 +60,7 @@ func StepGaps(keys []string, entry func(key string) timeline.Entry, messages []p
 				for j := i + 1; j < len(keys); j++ {
 					below := entry(keys[j])
 					if slices.ContainsFunc(below.Items, func(it protocol.TurnItem) bool { return it.ID == g.BeforeItemID }) {
-						to = j
+						to, gap.Joins = j, keys[j]
 						break
 					}
 				}
@@ -87,80 +90,71 @@ func StepGaps(keys []string, entry func(key string) timeline.Entry, messages []p
 // StepLoader loads the steps that a chat lacks as the reader comes near them, one
 // page at a time.
 type StepLoader struct {
-	pages  map[string]int     // read in a row, by gap
-	paused *ui.Signal[string] // the gap that got stepPages
+	pages map[string]stepRun
 }
 
-func (l *StepLoader) ready() {
+// stepRun is the reads in a row for a gap.
+type stepRun struct {
+	pages int
+	full  bool    // stepPages are here, and left the gap
+	at    float32 // there
+}
+
+// Load reads the steps before the first of gaps that is near, which returns where it
+// is too. added runs once they are here, before they show.
+func (l *StepLoader) Load(st *state.AppState, threadID string, gaps []string, near func(id string) (at float32, ok bool), added func(id string)) {
 	if l.pages == nil {
-		l.pages = map[string]int{}
+		l.pages = map[string]stepRun{}
 	}
-}
-
-func (l *StepLoader) pause() *ui.Signal[string] {
-	if l.paused == nil {
-		l.paused = ui.NewSignal("").OwnedWrite()
-	}
-	return l.paused
-}
-
-// Load reads the steps before the first of gaps that is near. added runs once they
-// are here, before they show.
-func (l *StepLoader) Load(st *state.AppState, threadID string, gaps []string, near func(id string) bool, added func(id string)) {
 	next := ""
 	for _, id := range gaps {
 		busy, failed := st.EarlierItemsLoad(threadID, id)
-		switch {
-		case !near(id):
-			delete(l.pages, id)
-			if l.pause().Peek() == id {
-				l.pause().Set("")
-			}
-		case l.pages[id] >= stepPages:
-			if !busy {
-				l.pause().Set(id)
-			}
-		case next == "" && failed == "" && !busy:
-			next = id
-		}
 		if busy {
 			return
+		}
+		at, ok := near(id)
+		run := l.pages[id]
+		switch {
+		case !ok, run.full && (at > run.at+1 || at < run.at-1): // The reader went on.
+			run = stepRun{}
+		case run.pages >= stepPages && !run.full:
+			run.full, run.at = true, at
+		}
+		if l.pages[id] = run; ok && next == "" && failed == "" && !run.full {
+			next = id
 		}
 	}
 	if next == "" || !st.CanLoadEarlierItems() {
 		return
 	}
-	l.ready()
-	l.pages[next]++
+	l.pages[next] = stepRun{pages: l.pages[next].pages + 1}
 	st.LoadEarlierItems(threadID, next, func() { added(next) })
 }
 
-// Sign stands where steps are missing: nothing until they load, then a spinner, and
-// if that failed a line that says so. It is height high whatever it shows.
+// Sign stands where steps are missing: how many, a spinner as they load, and if that
+// failed a line that says so. It is height high whatever it shows.
 func (l *StepLoader) Sign(st *state.AppState, threadID, id string, height float32, added func(id string)) ui.Element {
-	l.ready()
 	type look struct {
-		busy, paused, away bool
-		failed             string
-	}
-	load := func() {
-		l.pages[id] = 1
-		l.pause().Set("")
-		st.LoadEarlierItems(threadID, id, func() { added(id) })
+		busy, away bool
+		failed     string
+		calls      int
 	}
 	row := ui.Row().Key("earlier-steps-"+id).
 		Style(style.Width(style.Fill), style.Height(height), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8), style.NoShrink(true))
 	row.Children(func() {
 		ui.DynamicOn(func() look {
 			st.Track(state.DomainMessages, state.DomainConnection)
-			busy, failed := st.EarlierItemsLoad(threadID, id)
-			return look{busy, l.pause().Get() == id, !st.CanLoadEarlierItems(), failed}
+			now := look{away: !st.CanLoadEarlierItems()}
+			now.busy, now.failed = st.EarlierItemsLoad(threadID, id)
+			for _, g := range st.EarlierSteps[threadID] {
+				if g.FirstID == id {
+					now.calls = g.Calls
+				}
+			}
+			return now
 		}, func(now look) {
 			say := func(text string) {
 				theme.Small.Apply(ui.Text(text)).Style(style.TextColor(func() style.Color { return theme.Current().TextMuted }), style.SingleLine(true), style.MinWidth(0))
-			}
-			button := func(label string) {
-				theme.Button("earlier-steps-load-"+id, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: label}).Style(style.MinHeight(height)).OnClick(load)
 			}
 			switch {
 			case now.busy:
@@ -169,9 +163,12 @@ func (l *StepLoader) Sign(st *state.AppState, threadID, id string, height float3
 				say("Earlier steps load once the app is connected.")
 			case now.failed != "":
 				say("Earlier steps couldn't be loaded.")
-				button("Retry")
-			case now.paused:
-				button("Load more steps")
+				theme.Button("earlier-steps-load-"+id, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Retry"}).Style(style.MinHeight(height)).
+					OnClick(func() { st.LoadEarlierItems(threadID, id, func() { added(id) }) })
+			case now.calls == 1:
+				say("1 earlier step")
+			case now.calls > 1:
+				say(fmt.Sprintf("%d earlier steps", now.calls))
 			}
 		})
 	})
@@ -206,29 +203,43 @@ func (p *Place) loadSteps(st *state.AppState) {
 		return
 	}
 	gaps := ui.Untrack(p.Gaps)
+	p.gaps = gaps
 	if len(gaps) == 0 {
 		return
 	}
-	rows := make(map[string][]string, len(gaps))
+	byID := make(map[string]StepGap, len(gaps))
 	ids := make([]string, len(gaps))
 	for i, g := range gaps {
-		ids[i], rows[g.ID] = g.ID, g.Rows
+		ids[i], byID[g.ID] = g.ID, g
 	}
-	p.loader.Load(st, p.Thread, ids, func(id string) bool {
+	p.loader.Load(st, p.Thread, ids, func(id string) (float32, bool) {
 		if s, ok := p.signs[id]; ok && s.el.Valid() {
 			if box := s.el.LayoutBounds(); box.H > 0 && box.Y+box.H > p.size.Y-p.size.H && box.Y < p.size.Y+2*p.size.H {
-				return true
+				return box.Y, true
 			}
 		}
-		return slices.ContainsFunc(rows[id], func(key string) bool { return p.rows[key].Valid() })
+		return 0, slices.ContainsFunc(byID[id].Rows, func(key string) bool {
+			el := p.rows[key]
+			if !el.Valid() {
+				return false
+			}
+			box := el.LayoutBounds()
+			end := box.Y + box.H
+			if key == byID[id].Joins { // at its top, which may be far up in an open row
+				end = box.Y
+			}
+			return box.H > 0 && end > p.size.Y-p.size.H && box.Y < p.size.Y+2*p.size.H
+		})
 	}, p.stepsAdded)
 }
 
 // stepHold is what stays where it is as steps come above it: the part of a row
-// that is below sign, or the row below.
+// that is below sign, the row below, or what shows of the row joins.
 type stepHold struct {
 	sign  stepSign
 	below string
+	joins string
+	rest  float32 // of that row, from at on
 	at    float32 // in the view
 }
 
@@ -236,6 +247,13 @@ type stepHold struct {
 // end of the chat, which the list would otherwise glide to.
 func (p *Place) stepsAdded(id string) {
 	held, s := p.held, p.signs[id]
+	joined := ""
+	if i := slices.IndexFunc(p.gaps, func(g StepGap) bool { return g.ID == id && g.Joins != "" }); i >= 0 && p.Joined != nil {
+		joined = p.Joined(p.gaps[i].Joins, p.gaps[i].Next)
+		if held.joins != p.gaps[i].Joins {
+			joined = held.joins
+		}
+	}
 	// The list holds nothing while it is at its very top.
 	top := len(p.shown) > 0 && p.shown[0].Y >= 0 && p.order.Peek().index[p.shown[0].Key] == 0
 	switch {
@@ -243,6 +261,10 @@ func (p *Place) stepsAdded(id string) {
 	case held.sign.row != "":
 		if p.HoldInsertion(held.sign.row, held.sign.el); p.grown != nil && top {
 			p.grown.at = &held.at
+		}
+	case joined != "": // perhaps with another key
+		if p.goBack([]state.ChatPlaceRow{{Key: joined}}) {
+			p.grown = &grownRow{key: joined, rest: held.rest, at: &held.at}
 		}
 	case held.below != "" && top:
 		p.goBack([]state.ChatPlaceRow{{Key: held.below, Y: held.at}})
@@ -257,24 +279,43 @@ func (p *Place) stepsAdded(id string) {
 // holdSteps returns the last place in view that steps may come above, as a row
 // and a point below its top: what is below stays whichever of them come.
 func (p *Place) holdSteps(view ui.Rect) (held stepHold, row int, y float32, ok bool) {
-	index, last := p.order.Peek().index, float32(-1)
-	for _, s := range p.signs {
+	order, last := p.order.Peek(), float32(-1)
+	index := order.index
+	hold := func(key string) {
+		i, listed := index[key]
+		if el := p.rows[key]; listed && el.Valid() {
+			if at := el.LayoutBounds().Y - view.Y; at > last && at < view.H {
+				held, last, row, y = stepHold{below: key, at: at}, at, i, 0
+			}
+		}
+	}
+	apart := map[string]bool{}
+	if p.Gaps != nil {
+		for _, g := range ui.Untrack(p.Gaps) {
+			if g.Below != "" {
+				apart[g.ID] = true
+				hold(g.Below)
+			}
+			if i, listed := index[g.Joins]; listed && p.Joined != nil && last < 0 {
+				if el := p.rows[g.Joins]; el.Valid() {
+					box := el.LayoutBounds()
+					at := max(box.Y-view.Y, 0)
+					if rest := box.Y + box.H - view.Y - at; at < view.H && rest > 0 {
+						held, last, row, y = stepHold{joins: g.Joins, rest: rest, at: at}, at, i, view.Y+at-box.Y
+					}
+				}
+			}
+		}
+	}
+	for id, s := range p.signs {
 		i, listed := index[s.row]
 		if el := p.rows[s.row]; s.in && listed && s.el.Valid() && el.Valid() {
 			box := s.el.LayoutBounds()
 			if at := box.Y + box.H - view.Y; box.H > 0 && at > last && at < view.H {
 				held, last, row, y = stepHold{sign: s, at: at}, at, i, box.Y+box.H-el.LayoutBounds().Y
 			}
-		}
-	}
-	if p.Gaps != nil {
-		for _, g := range ui.Untrack(p.Gaps) {
-			i, listed := index[g.Below]
-			if el := p.rows[g.Below]; listed && el.Valid() {
-				if at := el.LayoutBounds().Y - view.Y; at > last && at < view.H {
-					held, last, row, y = stepHold{below: g.Below, at: at}, at, i, 0
-				}
-			}
+		} else if !s.in && listed && !apart[id] && i+1 < len(order.keys) { // The calls are rows too.
+			hold(order.keys[i+1])
 		}
 	}
 	return held, row, y, last >= 0

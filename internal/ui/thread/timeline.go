@@ -366,6 +366,17 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			}
 			return chat.StepGaps(keys, func(k string) timelineEntry { return byKey[k] }, st.MessagesFor(threadID))
 		}, nil).Get,
+		Joined: func(was, next string) string {
+			for _, e := range ui.Untrack(entriesFn) {
+				if e.Kind == timeline.KindActivityCluster && slices.ContainsFunc(e.Items, func(it protocol.TurnItem) bool { return it.ID == next }) {
+					if ts.clusterOpen(was).Peek() {
+						ts.clusterOpen(e.Key).Set(true)
+					}
+					return e.Key
+				}
+			}
+			return ""
+		},
 	}
 
 	ts.Find.Place = place

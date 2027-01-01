@@ -32,6 +32,10 @@ type Place struct {
 	Top, Bottom, Side, Gap float32
 	// Gaps returns where the chat lacks steps, which load as the reader comes near.
 	Gaps func() []StepGap
+	// Joined is called as steps may have joined the row with the key was, which has
+	// the step next. It returns the key that the row has now, and leaves it open if
+	// it was. It is nil where the steps of an open row are rows too.
+	Joined func(was, next string) (now string)
 
 	order   *ui.Memo[placeOrder]
 	rows    map[string]ui.Element
@@ -52,6 +56,7 @@ type Place struct {
 	held    stepHold            // where steps may come above what is in view
 	signs   map[string]stepSign // of missing steps, by gap
 	loader  StepLoader
+	gaps    []StepGap // as of the last frame
 	list    placeList
 }
 
@@ -159,16 +164,21 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 			if el := p.rows[back.Key]; el.Valid() {
 				p.back = nil
 				box := el.LayoutBounds()
-				list.ScrollBy(box.Y - view.Y - back.At(box))
+				y := back.At(box)
+				if g := p.grown; g != nil && g.key == back.Key {
+					y = *g.at + g.rest - box.H
+				}
+				list.ScrollBy(box.Y - view.Y - y)
 				again = true
 			}
-		}
-		if g := p.grown; g != nil && g.at != nil && p.rows[g.key].Valid() {
+		} else if g := p.grown; g != nil && g.at != nil && p.rows[g.key].Valid() {
 			box := p.rows[g.key].LayoutBounds()
 			list.ScrollBy(box.Y + box.H - g.rest - view.Y - *g.at)
 			again = true
 		}
-		p.grown = nil
+		if p.back == nil {
+			p.grown = nil
+		}
 		if p.look(view, first, last); again {
 			p.shown = nil // The rows are about to move: hold none where it is.
 		}
@@ -184,6 +194,9 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 		view := p.view(list.LayoutBounds())
 		p.fit(view.H) // rows may have gone
 		if g := p.grown; g != nil {
+			if g.at != nil {
+				return 0, 0, false
+			}
 			i, ok := p.order.Peek().index[g.key]
 			el := p.rows[g.key]
 			if !ok || !el.Valid() {
@@ -315,7 +328,7 @@ func (p *Place) seek() {
 	i, ok := p.order.Peek().index[key]
 	first, last := p.list.visible()
 	if there := p.back == nil && first <= i && i < last; there || !ok || p.tries == 10 {
-		p.back, p.want = nil, ""
+		p.back, p.want, p.grown = nil, "", nil
 		return
 	}
 	p.tries++

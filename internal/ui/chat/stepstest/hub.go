@@ -96,7 +96,7 @@ func (h *Hub) Settle(t testing.TB, tt *ui.Tester, top, bottom float32, watch ...
 				t.Errorf("%q moved from %v to %v (in view: %v) after %d reads", text, y, at, ok, len(h.Reads))
 			}
 		}
-		for _, text := range []string{"Load earlier steps", "Load more steps", "Retry"} {
+		for _, text := range []string{"Load earlier steps", "Retry"} {
 			if tt.HasExactText(text) {
 				t.Errorf("shows %q after %d reads", text, len(h.Reads))
 			}

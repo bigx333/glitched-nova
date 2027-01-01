@@ -150,7 +150,7 @@ func TestEarlierStepsBetweenTexts(t *testing.T) {
 
 // A closed row takes any number of steps without getting taller, so the place where
 // some are missing stays near. That alone must not load all of a long run.
-func TestEarlierStepsOfLongRunLoadOnRequest(t *testing.T) {
+func TestEarlierStepsOfLongRunLoadInParts(t *testing.T) {
 	hub := stepstest.New(stepsThread, 1, 3000)
 	for i := range hub.Full.TurnItems {
 		at := len("First.\n\n")
@@ -174,12 +174,28 @@ func TestEarlierStepsOfLongRunLoadOnRequest(t *testing.T) {
 	}
 	frames()
 	first := len(hub.Reads)
-	if first == 0 || first > 8 || !tt.HasText("Load more steps") {
+	if first == 0 || first > 8 || !tt.HasText("earlier steps") || tt.HasText("Load") {
 		t.Fatalf("%d reads: %q", first, tt.Texts())
 	}
-	clickText(t, tt, "Load more steps")
-	frames()
-	if more := len(hub.Reads) - first; more == 0 || more > 8 {
+	// The steps of the open row stay as others join them, and those that come are
+	// for where the reader is.
+	for _, label := range tt.Texts() {
+		if strings.HasPrefix(label, "Ran 1") {
+			openRow(t, tt, label)
+			break
+		}
+	}
+	tt.Scroll(ui.Point{X: 400, Y: 300}, 0, -30000)
+	tt.Frame()
+	for range 200 {
+		if len(hub.Reads) > first {
+			break
+		}
+		tt.Scroll(ui.Point{X: 400, Y: 300}, 0, -700)
+		tt.Frame()
+		hub.Settle(t, tt, 60, 480, "Step")
+	}
+	if more := len(hub.Reads) - first; more == 0 || more > 2 {
 		t.Fatalf("%d more reads", more)
 	}
 }
