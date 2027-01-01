@@ -92,10 +92,10 @@ func TestAStartingTurnCountsWithoutAGap(t *testing.T) {
 				t.Error("its program can be replaced")
 			}
 			h.letGo()
+			waitUntil(t, 10*time.Second, func() bool {
+				return slices.Equal(runStatuses(h.st, h.id), []protocol.RunStatus{protocol.RunStatusCompleted})
+			}, "the run didn't complete")
 			waitUntil(t, 10*time.Second, func() bool { return h.ActiveRunCountForProvider(provider.MockDriverID) == 0 }, "it counts after its end")
-			if got := runStatuses(h.st, h.id); !slices.Equal(got, []protocol.RunStatus{protocol.RunStatusCompleted}) {
-				t.Errorf("the runs are %v", got)
-			}
 		})
 	}
 }

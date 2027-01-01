@@ -173,19 +173,25 @@ func (s *codexSession) answerPlan(ctx context.Context, input TurnInput, req prot
 	// the write and the wait for turn/start so Stop can take that lock.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	stop := context.AfterFunc(ctx, s.closeInput)
+	// Without input Codex may quit, which ends a turn that is still open as if all
+	// were well. So this turn ends first.
+	stop := context.AfterFunc(ctx, func() {
+		s.finishPlan("error", ctx.Err())
+		s.closeInput()
+	})
 	err := s.sendTurn(ctx, input, after)
 	if !stop() && err == nil { // The deadline already closed the session.
 		err = ctx.Err()
 	}
 	if err != nil {
+		s.finishPlan("error", err)
 		// Unless Codex explicitly refused, the turn might be running with
-		// the new access. Don't reuse this session or wait for it to exit.
+		// the new access. Don't reuse this session or wait for it to exit. The
+		// hub still has the thread lock, so no other turn has come yet.
 		if _, refused := errors.AsType[*codexRPCError](err); !refused && !errors.Is(err, ErrTurnStopped) {
 			s.closeInput()
 			go s.ctrl.KillProcessGroup()
 		}
-		s.finishPlan("error", err)
 	}
 	return err
 }

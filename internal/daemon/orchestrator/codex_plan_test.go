@@ -194,17 +194,11 @@ func TestCodexPlanMissingSandbox(t *testing.T) {
 	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
-	// The run ends in any case, and this waits for that.
-	waitUntil(t, time.Minute, func() bool {
-		runs, err := eng.store.ListRuns(ctx, th.ID)
-		if err != nil || len(runs) != 1 {
-			t.Fatalf("the runs are %+v, %v", runs, err)
-		}
-		if runs[0].CompletedAt != nil && runs[0].Status != protocol.RunStatusFailed {
-			t.Fatalf("missing sandbox did not fail the run: it is %s", runs[0].Status)
-		}
-		return runs[0].CompletedAt != nil
-	}, "the run didn't end")
+	// Until the answer's turn begins, the run can still count as completed.
+	waitUntil(t, 30*time.Second, func() bool {
+		runs, _ := eng.store.ListRuns(ctx, th.ID)
+		return len(runs) == 1 && runs[0].Status == protocol.RunStatusFailed
+	}, "missing sandbox did not fail the run")
 	if raw, err := os.ReadFile(filepath.Join(dir, "turns")); err != nil || strings.Count(string(raw), "turn/start") != 1 {
 		t.Fatalf("started a turn without the sandbox: %s, %v", raw, err)
 	}

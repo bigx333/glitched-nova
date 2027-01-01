@@ -29,9 +29,10 @@ func openPlan(t *testing.T, eng *Engine, st *store.Store, threadID string) proto
 		t.Fatal(err)
 	}
 	var reqs []protocol.RuntimeRequest
-	waitUntil(t, time.Minute, func() bool {
+	waitUntil(t, 30*time.Second, func() bool {
+		runs, _ := st.ListRuns(context.Background(), threadID) // Before the plan, which comes before its end.
 		reqs, _ = st.ListRuntimeRequests(context.Background(), protocol.RequestListParams{ThreadID: threadID, Status: protocol.RequestStatusPending})
-		if runs, _ := st.ListRuns(context.Background(), threadID); len(reqs) == 0 && len(runs) > 0 && runs[len(runs)-1].CompletedAt != nil {
+		if len(reqs) == 0 && len(runs) > 0 && runs[len(runs)-1].CompletedAt != nil {
 			t.Fatalf("the run ended without a plan: %s %s", runs[len(runs)-1].Status, runs[len(runs)-1].Error)
 		}
 		return len(reqs) == 1
