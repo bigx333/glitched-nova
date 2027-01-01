@@ -274,11 +274,11 @@ func (s *Server) waitWhileHeld(ctx context.Context, hostID string, news <-chan s
 		select {
 		case <-ctx.Done():
 		case <-news: // Another message is no reason to ask the provider again.
-			s.waiting.mu.Lock()
-			_, still = s.waiting.held[hostID]
-			s.waiting.mu.Unlock()
 		case <-time.After(min(time.Until(held.until), time.Minute)):
 		}
+		s.waiting.mu.Lock()
+		_, still = s.waiting.held[hostID]
+		s.waiting.mu.Unlock()
 	}
 	s.waiting.mu.Lock()
 	delete(s.waiting.held, hostID)
@@ -427,8 +427,7 @@ func whyNotReached(err error) (reason string, temporary bool) {
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusPaymentRequired:
 		return "The sandbox provider's account is out of credits.", false
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusTooManyRequests:
-		reason, _ = provider.Explain()
-		return reason, true
+		return provider.Explain()
 	case errors.Is(err, hosts.ErrNotProven):
 		return "Something else than this machine's Nova answers at its address, so the hub sent it no login. Stop the machine and start it again.", true
 	case errors.Is(err, hosts.ErrTokenRefused):
@@ -518,13 +517,14 @@ func (s *Server) failWaiting(ctx context.Context, hostID, threadID, reason strin
 // user asks for threadID. For other threads, a send that failed stays so.
 func (s *Server) retryWaiting(ctx context.Context, hostID, threadID string) error {
 	s.waiting.mu.Lock()
+	_, free := s.waiting.held[hostID]
 	if threadID != "" {
-		s.waiting.wakes[hostID] = 0
+		s.waiting.wakes[hostID], free = 0, false
 	} else {
 		delete(s.waiting.held, hostID)
 	}
 	threads, err := s.store.RetryWaitingMessages(ctx, hostID, threadID)
-	if news := s.waiting.news[hostID]; len(threads) > 0 && len(news) < cap(news) {
+	if news := s.waiting.news[hostID]; (len(threads) > 0 || free) && len(news) < cap(news) {
 		news <- struct{}{}
 	}
 	s.waiting.mu.Unlock()

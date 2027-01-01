@@ -85,3 +85,28 @@ func TestStartEndsTheWaitForAnAllowedOne(t *testing.T) {
 	}
 	h.awaitArrived("hello", "Use more red")
 }
+
+// Nothing is left of a wait once the machine was there, even if no message waited then.
+func TestStartEndsTheWaitOfACancelledMessage(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "never mind"}).Queued.ID
+	h.awaitWake()
+	h.box.finish <- refusedUntil(time.Now().Add(time.Hour))
+	h.awaitReason("allows no more starts")
+	if _, err := h.cli.MessageQueueCancel(t.Context(), protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: id}); err != nil {
+		t.Fatal(err)
+	}
+	h.box.finish <- nil
+	if _, err := h.cli.SandboxStart(t.Context(), protocol.SandboxActionParams{ProviderID: h.provider, SandboxID: h.boxID}); err != nil {
+		t.Fatal(err)
+	}
+	h.awaitWake()
+	_, kirk := h.sender()
+	h.sleep()
+	h.tell(kirk, "Use more red", "queue")
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("Use more red")
+}

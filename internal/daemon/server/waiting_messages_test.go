@@ -470,6 +470,7 @@ func TestWhyAMachineIsNotReached(t *testing.T) {
 		{&sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusTooManyRequests, Code: "rate_limited", Message: "bx_123", RetryAt: time.Date(2027, 1, 1, 0, 33, 30, 0, time.UTC)},
 			"allows no more starts until 2027-01-01T00:34Z.", true},
 		{&sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusTooManyRequests, Code: "limit_reached", Message: "10 sandboxes run already"}, "limit is reached: 10 sandboxes run already", true},
+		{&sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusTooManyRequests, Code: "trial_compute_limit_reached", Message: "End the trial"}, "limit is reached: End the trial", false},
 		{hosts.ErrHostIdentityMismatch, "refused to connect", false},
 		{hosts.ErrTLSDowngrade, "refused to connect", false},
 		{protocol.NewRPCError(protocol.ErrCodeConflict, "bx_123", false), "refused to connect", false},

@@ -342,7 +342,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 
 		// Failure error + recovery hint + Retry / Dismiss buttons
 		if pl.Failed {
-			errText := strings.TrimSpace(pl.Error)
+			errText := state.LocalTimes(strings.TrimSpace(pl.Error))
 			if errText == "" {
 				errText = "Setup could not be completed."
 			}
