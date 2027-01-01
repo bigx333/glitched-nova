@@ -2,6 +2,7 @@ package toolview
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,6 +51,70 @@ func TestTitles(t *testing.T) {
 	}
 	if got := Of(protocol.TurnItem{ToolName: "Read", InputSummary: "a.go", Phase: protocol.TurnPhaseRunning}, "", names).Title; got != "Read a.go" {
 		t.Errorf("while it runs: %s", got)
+	}
+}
+
+func TestSearchesForTools(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"select:Read", "Looked for tools: Read"},
+		{"select:mcp__nova__tool_call,mcp__nova__tool_search", "Looked for tools: Tool call, Tool search"},
+		{"select:TodoWrite, mcp__figma__getFileURL,Grep", "Looked for tools: Todo write, Get file URL, Grep"},
+		{"select:Read,Edit,Grep,Glob,mcp__nova__wait", "Looked for tools: Read, Edit, Grep and 2 more"},
+		{"select:Read,Edit,mcp__nova__thread_g...", "Looked for tools: Read, Edit and more"},
+		{"select:Read,Edit,Grep,Glob,mcp__no…", "Looked for tools: Read, Edit, Grep and more"},
+		{"select:mcp__nova__thr...", "Looked for tools"},
+		{"Select:mcp__nova__wait", "Looked for tools: Wait"},
+		{"select:", "Looked for tools"},
+		{"+slack send", "Looked for tools: slack send"},
+		{`"+slack" c++`, "Looked for tools: slack c++"},
+		{`+"open pages" +mcp__nova__crew_spawn +mcp__linear`, "Looked for tools: open pages crew spawn linear"},
+		{"how to read a very long page...", "Looked for tools: how to read a very long page..."},
+	} {
+		for _, tool := range []string{"ToolSearch", "mcp__nova__tool_search"} {
+			input := `{"query":` + strconv.Quote(tc.query) + `,"max_results":5}`
+			v := Of(protocol.TurnItem{ToolName: tool, Title: tool, InputSummary: tc.query}, "", names)
+			if v.Title != tc.want {
+				t.Errorf("%s %s:\ngot  %s\nwant %s", tool, tc.query, v.Title, tc.want)
+			}
+			if v = Of(protocol.TurnItem{ToolName: tool, Title: tool}, input, names); v.Title != tc.want || texts(v.Fields) != "Query="+tc.query+"|Max results=5" {
+				t.Errorf("opened %s: %s, fields %q", input, v.Title, texts(v.Fields))
+			}
+		}
+	}
+}
+
+// A tool has the same name in a search as in its own row.
+func TestSearchNamesToolsAsTheirRowsDo(t *testing.T) {
+	for _, name := range []string{"mcp__figma__getFileURL", "mcp__nova__pr_list", "NewTool"} {
+		row, _, _ := strings.Cut(Of(protocol.TurnItem{ToolName: name, Title: name}, "", names).Title, " · ")
+		if got := Of(protocol.TurnItem{ToolName: "ToolSearch", InputSummary: "select:" + name}, "", names).Title; got != "Looked for tools: "+row {
+			t.Errorf("%s reads %q in its row, and %q", name, row, got)
+		}
+	}
+}
+
+func TestRowsHaveNoRawText(t *testing.T) {
+	const uuid = "5f3c1f7e-0000-4000-8000-000000000000"
+	for _, tc := range []struct{ tool, input, want string }{
+		{"mcp__nova__issue_update", `{"id":"iss_` + uuid + `","stateId":"done"}`, "Updated an issue"},
+		{"mcp__nova__issue_update", `{"id":"CAP-12"}`, "Updated issue CAP-12"},
+		{"mcp__nova__issue_update", `{"id":"iss_1","title":"fix_it"}`, "Updated issue fix_it"},
+		{"mcp__nova__issue_comment", `{"issueId":"` + uuid + `"}`, "Commented on an issue"},
+		{"mcp__nova__issue_comment", `{"issueId":"CAP-12","body":"x"}`, "Commented on issue CAP-12"},
+		{"ToolSearch", `{"query": "select:mcp__nov`, "Looked for tools"},
+		{"ToolSearch", `{"query": "select:Read,mcp__nov`, "Looked for tools: Read and more"},
+		{"mcp__nova__crew_read", `{"thread_id":"` + uuid + `"}`, "Read another thread"},
+		{"mcp__nova__thread_archive", `{"thread_id":"this"}`, "Archived this thread"},
+		{"mcp__nova__tool_call", `{"name":"mcp__linear__list_teams","arguments":{}}`, "List teams · linear"},
+		{"mcp__nova__tool_call", `{"name":"mcp__nova__issue_create","arguments":{"title":"Timer"}}`, "Created issue: Timer"},
+		{"mcp__claude_ai_Linear__list_teams", `{}`, "List teams · Linear"},
+		{"mcp__nova-browser__browser_click", `{}`, "Browser click · nova browser"},
+		{"shell", `{"command":["bash","-lc","git status"]}`, "Ran git status"},
+		{"apply_patch", "*** Begin Patch\n*** Update File: a.go\n+x", "Edited files"},
+	} {
+		if got := Of(protocol.TurnItem{ToolName: tc.tool, Title: tc.tool, InputSummary: tc.input}, "", names).Title; got != tc.want {
+			t.Errorf("%s %s:\ngot  %s\nwant %s", tc.tool, tc.input, got, tc.want)
+		}
 	}
 }
 

@@ -109,6 +109,9 @@ func of(it protocol.TurnItem, input string, names Names) View {
 	if server == "nova" && name == "tool_call" {
 		if inner := args.text("name", "tool"); inner != "" {
 			name = inner
+			if tool, of := splitName(inner); of != "" {
+				name, server = tool, of
+			}
 			args = args.object("arguments", "arguments_json", "argumentsJson")
 		}
 	}
@@ -138,9 +141,9 @@ func of(it protocol.TurnItem, input string, names Names) View {
 		return v
 	}
 	if !known {
-		v.Title = Words(name)
+		v.Title = toolName(name)
 		if server != "" {
-			v.Title += " · " + server
+			v.Title += " · " + serverName(server)
 		}
 		// Agents that name their calls themselves do it better than that.
 		if own := oneLine(it.Title); server == "" && own != "" && (own != it.ToolName || strings.Contains(own, " ")) {
@@ -158,13 +161,26 @@ func of(it protocol.TurnItem, input string, names Names) View {
 	}
 	key, object := "", ""
 	for _, k := range spec.keys {
-		if s := args.text(k); s != "" {
+		s := args.text(k)
+		if list, ok := args.get(k).([]any); ok && spec.arg == command {
+			s = joined(list)
+		}
+		if spec.arg == plain && strings.HasSuffix(strings.ToLower(k), "id") && opaque.MatchString(s) {
+			continue // The opened call has it.
+		}
+		if s != "" {
 			key, object = k, s
 			break
 		}
 	}
 	if object == "" && spec.arg == file && len(it.TouchedPaths) > 0 {
 		object = it.TouchedPaths[0]
+	}
+	if spec.arg == file && strings.Contains(object, "\n") {
+		object = "" // a patch, which some agents give as plain text
+		if len(it.TouchedPaths) > 0 {
+			object = it.TouchedPaths[0]
+		}
 	}
 	if spec.arg == file && object != "" {
 		if object = names.path(object); strings.HasPrefix(object, "/") {
@@ -225,6 +241,8 @@ func (t tool) sentence(object string, names Names) string {
 		}
 	case command:
 		object = ShortCommand(object)
+	case tools:
+		object = toolNames(object)
 	case thread:
 		object = threadName(object, names)
 	case address:
@@ -245,7 +263,10 @@ func threadName(id string, names Names) string {
 	if title := names.thread(id); title != "" {
 		return title
 	}
-	if strings.HasPrefix(id, "thr_") || strings.Contains(id, ", ") {
+	if id == "this" {
+		return "this thread"
+	}
+	if strings.HasPrefix(id, "thr_") || strings.Contains(id, ", ") || opaque.MatchString(id) {
 		return "another thread"
 	}
 	return id
@@ -281,6 +302,65 @@ func splitName(name string) (tool, server string) {
 		}
 	}
 	return name, ""
+}
+
+// toolName is how the chat calls a tool, in its own row and in a search for it.
+func toolName(name string) string {
+	tool, server := splitName(name)
+	return Words(cmp.Or(tool, server))
+}
+
+// serverName is how the chat calls the server of a tool.
+func serverName(name string) string {
+	return oneLine(strings.NewReplacer("_", " ", "-", " ").Replace(strings.TrimPrefix(name, "claude_ai_")))
+}
+
+// shownTools is how many tools the row of a search names.
+const shownTools = 3
+
+// toolNames puts the query of a search for tools into words: the names after
+// "select:", or what to look for.
+func toolNames(query string) string {
+	whole := strings.TrimSuffix(strings.TrimSuffix(query, "..."), "…")
+	cut := whole != query // by the hub
+	mode, list, ok := strings.Cut(whole, ":")
+	if !ok || !strings.EqualFold(mode, "select") {
+		words := strings.Fields(query)
+		for i, w := range words {
+			w = strings.TrimRight(strings.TrimLeft(w, `+"`), `"`)
+			tool, server := splitName(w)
+			words[i] = strings.ReplaceAll(strings.TrimPrefix(cmp.Or(tool, server), "mcp__"), "_", " ")
+		}
+		return strings.Join(words, " ")
+	}
+	parts := strings.Split(list, ",")
+	if cut {
+		parts = parts[:len(parts)-1] // The last one may have lost its end, also while the agent writes it.
+	}
+	var names []string
+	for _, p := range parts {
+		if name := toolName(p); name != "" {
+			names = append(names, name)
+		}
+	}
+	more := len(names) - shownTools
+	text := strings.Join(names[:min(len(names), shownTools)], ", ")
+	switch {
+	case cut && text != "":
+		text += " and more" // Nobody knows how many.
+	case more > 0:
+		text += fmt.Sprintf(" and %d more", more)
+	}
+	return text
+}
+
+// joined writes a command that came as a list of its words.
+func joined(list []any) string {
+	words := make([]string, len(list))
+	for i, w := range list {
+		words[i] = readable(w, 0)
+	}
+	return strings.Join(words, " ")
 }
 
 // Words writes a name such as list_team_members or listTeamMembers as words.

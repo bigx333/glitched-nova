@@ -10,6 +10,7 @@ const (
 	command     // a shell command, without what only sets it up
 	thread      // the ID of a thread: its title
 	address     // a URL: its host and path
+	tools       // a search for tools: their names, or its words
 )
 
 // tool is how a call reads: a sentence with % for the object, and one for a call
@@ -65,7 +66,7 @@ var agentTools = map[string]tool{
 	"todowrite": todos, "update_plan": todos, "todo_write": todos, "todolist": todos, "todo_list": todos, "plan": todos,
 	"taskcreate": t("checkmark.circle", "Added a to-do: %", "Added a to-do", plain, "subject"),
 	"taskupdate": t("checkmark.circle", "Updated a to-do: %", "Updated a to-do", plain, "subject"),
-	"toolsearch": t("wrench.and.screwdriver", "Looked for tools: %", "Looked for tools", plain, "query"),
+	"toolsearch": t("wrench.and.screwdriver", "Looked for tools: %", "Looked for tools", tools, "query"),
 	"skill":      t("sparkles", "Used the skill %", "Used a skill", plain, "skill"),
 }
 
@@ -89,7 +90,7 @@ var novaTools = map[string]tool{
 	"thread_read_item":  t("text.bubble", "Read a message", "Read a message", plain),
 	"issue_create":      t("tag", "Created issue: %", "Created an issue", plain, "title"),
 	"issue_update":      t("tag", "Updated issue %", "Updated an issue", plain, "title", "issue_id", "id"),
-	"issue_comment":     t("text.bubble", "Commented on issue %", "Commented on an issue", plain, "issue_id", "id"),
+	"issue_comment":     t("text.bubble", "Commented on issue %", "Commented on an issue", plain, "issueId", "issue_id", "id"),
 	"issue_list":        t("tag", "Listed issues", "Listed issues", plain),
 	"pr_comment":        t("arrow.triangle.branch", "Commented on pull request %", "Commented on a pull request", plain, "number", "pr"),
 	"pr_checks":         t("arrow.triangle.branch", "Checked pull request %", "Checked a pull request", plain, "number", "pr"),
@@ -98,7 +99,7 @@ var novaTools = map[string]tool{
 	"memory_save":       t("brain", "Remembered %", "Saved a memory", quoted, "title", "name", "content"),
 	"todos_set":         todos,
 	"todos_get":         t("checkmark.circle", "Read the to-dos", "Read the to-dos", plain),
-	"tool_search":       t("wrench.and.screwdriver", "Looked for tools: %", "Looked for tools", plain, "query"),
+	"tool_search":       t("wrench.and.screwdriver", "Looked for tools: %", "Looked for tools", tools, "query"),
 	"clarify_questions": t("questionmark.circle", "Asked you: %", "Asked you something", plain, "title"),
 	"show_image":        t("photo", "Showed %", "Showed a picture", file, "path"),
 	"sandbox_create":    t("externaldrive", "Created a machine", "Created a machine", plain),
