@@ -3693,12 +3693,13 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ? AND status = 'pending'`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
+		SetAsideAnswer(id),
+		{SQL: `UPDATE runtime_requests SET status = ?, resolution_json = NULL, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ? AND status = 'pending'`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	if len(results) < 2 || results[1].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -3763,7 +3764,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		_ = unmarshalJSONString(ef, &req.EnvFields)
 	}
 	if req.Status == protocol.RequestStatusPending {
-		req.ResolvedAt = nil // Of an answer that left the chat, see moveCardsConn.
+		req.ResolvedAt = nil // It is of a withdrawn answer.
 	} else if res := asString(r[14]); res != "" {
 		var rr protocol.RuntimeRequestResolution
 		if unmarshalJSONString(res, &rr) == nil {

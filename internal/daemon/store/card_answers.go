@@ -41,6 +41,9 @@ const (
 	// A secret answer has it until the agent's process took it: if the daemon
 	// ends before, nobody has the secret anymore.
 	AnswerLost AnswerState = "lost"
+	// AnswerWithdrawn is a card that is open again, as its answer left the chat before the
+	// agent had it. It keeps that answer, for when the chat shows it again.
+	AnswerWithdrawn AnswerState = "withdrawn"
 )
 
 const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
@@ -106,20 +109,34 @@ type VersionShown struct {
 // again, unless it is a version of the message groupID itself: the other version answers
 // the card then. If either comes back, the answer goes along with the next turn.
 func (v *VersionShown) moveCardsConn(ctx context.Context, db *sqlite.DB, threadID, groupID string, off, on []string) ([]sqlite.Statement, error) {
-	cards := func(where string, among []string) (out []protocol.RuntimeRequest, err error) {
-		rows, err := db.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND `+where+` ORDER BY created_at ASC`, threadID)
-		for _, r := range rows.Values {
-			if req := scanRuntimeRequest(r); slices.Contains(among, protocol.AnswerMessageID(req.ID)) {
-				out = append(out, req)
-			}
-		}
-		return out, err
-	}
-	leave, err := cards(answerUnsent+` AND EXISTS (SELECT 1 FROM messages m WHERE m.id = 'ans_' || runtime_requests.id AND m.is_active = 1)`, off)
+	rows, err := db.Query(ctx, `SELECT id, version_group_id FROM messages WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return nil, err
 	}
-	back, err := cards(`status = 'pending' AND resolution_json != ''`, on)
+	comes := make(map[string]bool) // By group: any version of an answer closes its card.
+	for _, r := range rows.Values {
+		if slices.Contains(on, asString(r[0])) {
+			comes[asString(r[1])] = true
+		}
+	}
+	cards := func(where string, want func(answer string) bool) (out []protocol.RuntimeRequest, err error) {
+		rows, err := db.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND `+where+` ORDER BY created_at ASC`, threadID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows.Values {
+			if req := scanRuntimeRequest(r); want(protocol.AnswerMessageID(req.ID)) {
+				out = append(out, req)
+			}
+		}
+		return out, nil
+	}
+	leave, err := cards(answerUnsent+` AND EXISTS (SELECT 1 FROM messages m WHERE m.id = 'ans_' || runtime_requests.id AND m.is_active = 1)`,
+		func(answer string) bool { return slices.Contains(off, answer) })
+	if err != nil {
+		return nil, err
+	}
+	back, err := cards(`answer_state = 'withdrawn'`, func(answer string) bool { return comes[answer] })
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +147,7 @@ func (v *VersionShown) moveCardsConn(ctx context.Context, db *sqlite.DB, threadI
 		switch {
 		case slices.Contains(on, id):
 		case id != groupID && (req.Kind == protocol.RequestKindClarify || req.Kind == protocol.RequestKindEnvRequest):
-			// The resolution stays, for when the answer comes back.
-			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'pending', answer_state = '', answer_via = '' WHERE id = ?`, Args: []any{req.ID}})
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'pending', answer_state = 'withdrawn', answer_via = '''' WHERE id = ?`, Args: []any{req.ID}})
 			req.Status, req.Resolution, req.ResolvedAt = protocol.RequestStatusPending, nil, nil
 			v.Reopened = append(v.Reopened, req)
 		default:
@@ -155,18 +171,18 @@ func (v *VersionShown) moveCardsConn(ctx context.Context, db *sqlite.DB, threadI
 	return stmts, nil
 }
 
-// SetAsideAnswer gives the message of a card's last answer, which the chat doesn't show
-// anymore, an ID of its own, so that it doesn't stand for the new one.
-func SetAsideAnswer(threadID, id string) sqlite.Statement {
+// SetAsideAnswer comes before a new answer to an open card, or its dismissal. It gives the
+// message of a withdrawn answer an ID of its own, so that it doesn't stand for the new one.
+func SetAsideAnswer(id string) sqlite.Statement {
 	const other = ` = CASE %[1]s WHEN ?1 THEN ?2 ELSE %[1]s END`
 	var set []string
 	for _, column := range []string{"id", "parent_id", "edit_of_message_id", "version_group_id"} {
 		set = append(set, column+fmt.Sprintf(other, column))
 	}
 	return sqlite.Statement{
-		SQL: `UPDATE messages SET ` + strings.Join(set, ", ") + ` WHERE thread_id = ?3 AND ?1 IN (id, parent_id, edit_of_message_id, version_group_id)
-			AND (SELECT is_active FROM messages WHERE id = ?1) = 0`,
-		Args: []any{protocol.AnswerMessageID(id), "msg_" + uuid.NewString(), threadID},
+		SQL: `UPDATE messages SET ` + strings.Join(set, ", ") + ` WHERE ?1 IN (id, parent_id, edit_of_message_id, version_group_id)
+			AND thread_id = (SELECT thread_id FROM runtime_requests WHERE id = ?3 AND answer_state = 'withdrawn')`,
+		Args: []any{protocol.AnswerMessageID(id), "msg_" + uuid.NewString(), id},
 	}
 }
 

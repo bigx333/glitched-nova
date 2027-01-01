@@ -558,6 +558,41 @@ func (r *cardRig) open(want ...string) {
 	}
 }
 
+// An edit ends the turn that runs before it opens a card, so the agent can't confirm the
+// answer after that.
+func TestEditingWhileTheAgentHasAnUnconfirmedAnswer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	msgs, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := r.card(protocol.RequestKindClarify, false)
+	r.mock.SetScripts()
+	r.answer(card.ID)
+	r.waitState(card.ID, store.AnswerDelivered)
+	run := r.eng.activeRun(r.th.ID)
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(card.ID, run)}); err != nil { // As if not confirmed yet.
+		t.Fatal(err)
+	}
+	r.edit(msgs.Messages[0].ID, "other work")
+	waitUntil(t, 5*time.Second, func() bool { return slices.Contains(r.told(), "other work") }, "the edited message isn't sent")
+	r.waitIdle()
+	r.open(card.ID)
+	old, err := r.st.GetRun(ctx, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited := list.Messages[0]; old.CompletedAt == nil || old.CompletedAt.After(edited.CreatedAt) {
+		t.Errorf("the turn ended at %v, after the edit at %v", old.CompletedAt, edited.CreatedAt)
+	}
+}
+
 // An answer that leaves the chat before the agent has it opens its card again.
 func TestAnUnsentAnswerThatLeavesTheChatOpensItsCard(t *testing.T) {
 	ctx := context.Background()
@@ -637,6 +672,58 @@ func TestAnUnsentAnswerThatLeavesTheChatOpensItsCard(t *testing.T) {
 		}
 		r.send("thanks")
 		r.gets(cardAnswer, "about b", "thanks")
+		r.open()
+	})
+	t.Run("dismissed by another client", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindClarify)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		if got, err := r.eng.DismissRequest(ctx, "", b.ID); err != nil || got.Resolution != nil {
+			t.Fatalf("dismissed: %+v, %v", got, err)
+		}
+		r.open()
+		version(r, a, 1)
+		r.send("thanks")
+		r.gets("leave it", cardAnswer, "The user dismissed your card", "thanks")
+		if got := strings.Join(r.told(), "\n"); strings.Contains(got, "about b") {
+			t.Errorf("the agent got the old answer: %q", got)
+		}
+	})
+	t.Run("credentials, and a restart", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindEnvRequest)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		r.restart()
+		r.open(b.ID)
+		version(r, a, 1)
+		r.open()
+		r.send("thanks")
+		r.gets(cardAnswer, "The user answered your credentials request", "thanks")
+	})
+	t.Run("comes back as its edited version", func(t *testing.T) {
+		r := newCardRig(t, false)
+		r.send("hello")
+		r.gets("hello")
+		list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := list.Messages[0].ID
+		a := r.card(protocol.RequestKindClarify, false)
+		r.endAsItStarts(true, func() { r.answer(a.ID) })
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		version(r, a, 1)
+		r.edit(hello, "hi")
+		r.gets("leave it", "hi")
+		r.open(a.ID)
+		if _, err := r.eng.SwitchMessageVersion(ctx, protocol.MessageSwitchVersionParams{ThreadID: r.th.ID, MessageID: hello, Version: 1}); err != nil {
+			t.Fatal(err)
+		}
+		r.shows("hello", "leave it")
 		r.open()
 	})
 	t.Run("nobody waits for it", func(t *testing.T) {
