@@ -483,6 +483,8 @@ type Thread struct {
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// Retry is set while the agent's provider doesn't answer and is asked again.
 	Retry *ProviderRetry `json:"retry,omitempty"`
+	// WaitsForUpdate is set while the turn can't start, as Nova updates the agent's CLI.
+	WaitsForUpdate bool `json:"waitsForUpdate,omitempty"`
 	// Background is the work that the agent waits for after its turn.
 	Background []BackgroundTask `json:"background,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
@@ -528,7 +530,7 @@ type Thread struct {
 // ToStore returns the thread without what is so only right now, and which its
 // machine tells with every answer.
 func (t Thread) ToStore() Thread {
-	t.Retry, t.Background = nil, nil
+	t.Retry, t.WaitsForUpdate, t.Background = nil, false, nil
 	return t
 }
 

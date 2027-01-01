@@ -92,7 +92,9 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		backdrop.Style(style.Background(func() style.Color { return pal.Get().Scrim }), style.Padding(theme.Space24))
 		theme.ModalSurface(panel, theme.Palette{}).Key("sb-boat-oauth-box").Label("boat.dev account").
 			Style(style.Width(432), style.Padding(theme.Space24), style.Gap(theme.Space20), theme.Enter(theme.EnterPop))
-		ss.renderBoatAccount(st, cred)
+		theme.SurfaceColumn(theme.Roles.Popover).Style(style.Width(style.Fill), style.Gap(theme.Space20)).Children(func() {
+			ss.renderBoatAccount(st, cred)
+		})
 	})
 }
 
