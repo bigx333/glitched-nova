@@ -1057,7 +1057,8 @@ type ThreadNotifyParams struct {
 	Summary      string `json:"summary,omitempty"`
 	Delivery     string `json:"delivery,omitempty"`
 	// NoWake leaves a sandbox that sleeps asleep. The message goes with the next one
-	// that wakes it, or once it is up. Crew's reports to its Captain wake it all the same.
+	// that wakes it, or once it is up. What crew tells its
+	// Captain, or the thread that started it, wakes that all the same.
 	NoWake bool `json:"noWake,omitempty"`
 }
 

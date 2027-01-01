@@ -3259,8 +3259,8 @@ func (s *Server) sleepIfIdle(ctx context.Context, h protocol.Host, prefs protoco
 	if longer, _, _ := s.sandboxIdleTime(h.Sandbox, prefs, prefsOK, idleWithFewStarts); unchosen == idleWithStarts && idle < longer && s.fewStartsLeft(ctx, h.Sandbox.ProviderID) {
 		return
 	}
-	if m, err := s.store.NextWaitingMessage(ctx, h.ID); err != nil || m != nil {
-		return // It is about to get it.
+	if m, err := s.store.WakingMessage(ctx, h.ID); err != nil || m != nil {
+		return // It is about to get it. One that wakes nothing can wait longer.
 	}
 
 	// Safety check: NEVER sleep a sandbox while runs or terminals are active.

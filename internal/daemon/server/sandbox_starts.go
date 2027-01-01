@@ -41,21 +41,32 @@ func (s *Server) sandboxIdleTime(meta *protocol.HostSandboxMeta, prefs protocol.
 // sandboxAccount asks the provider what the account has, and remembers for
 // fewStartsLeft whether it has few starts.
 func (s *Server) sandboxAccount(ctx context.Context, providerID protocol.SandboxProviderID) (protocol.SandboxAccount, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	askCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	account, err := s.sandboxes.Account(ctx, providerID)
-	if err != nil {
-		slog.Warn("account at the sandbox provider", "provider", providerID, "err", err)
+	account, err := s.sandboxes.Account(askCtx, providerID)
+	if err == nil {
+		s.knownStarts.Store(providerID, knownStarts{time.Now(), account.FewStarts()})
+		return account, nil
 	}
-	s.knownStarts.Store(providerID, knownStarts{time.Now(), err == nil && account.FewStarts()})
+	slog.Warn("account at the sandbox provider", "provider", providerID, "err", err)
+	if _, known := s.lastStarts(providerID); !known && ctx.Err() == nil {
+		s.knownStarts.Store(providerID, knownStarts{at: time.Now()}) // Don't ask at each pass.
+	}
 	return account, err
+}
+
+// lastStarts is what the provider said last, if that isn't too old.
+func (s *Server) lastStarts(providerID protocol.SandboxProviderID) (few, known bool) {
+	v, _ := s.knownStarts.Load(providerID)
+	last, ok := v.(knownStarts)
+	return last.few, ok && time.Since(last.at) < startsAskedEvery
 }
 
 // fewStartsLeft reports whether few starts are left. It is false if the provider
 // doesn't say.
 func (s *Server) fewStartsLeft(ctx context.Context, providerID protocol.SandboxProviderID) bool {
-	if known, ok := s.knownStarts.Load(providerID); ok && time.Since(known.(knownStarts).at) < startsAskedEvery {
-		return known.(knownStarts).few
+	if few, known := s.lastStarts(providerID); known {
+		return few
 	}
 	account, err := s.sandboxAccount(ctx, providerID)
 	return err == nil && account.FewStarts()
@@ -76,7 +87,7 @@ func (s *Server) makeRoom(ctx context.Context, running []protocol.Host, prefs pr
 		if off || limit <= 0 || at.IsZero() || now.Sub(at) < limit || h.ActiveRuns > 0 || h.ActiveTerminals > 0 || h.Sandbox.SandboxState != sandbox.StateRunning {
 			return true
 		}
-		m, err := s.store.NextWaitingMessage(ctx, h.ID)
+		m, err := s.store.WakingMessage(ctx, h.ID)
 		return err != nil || m != nil || slices.ContainsFunc(s.knownBoatThreads(h.ID), func(th protocol.Thread) bool {
 			return th.AtWork() || th.Status == protocol.ThreadStatusWaiting
 		})

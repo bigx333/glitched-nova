@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"encoding/json"
-
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -122,6 +122,47 @@ func TestIdleTimeByTheStartsLeft(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A question that fails doesn't take the place of a good answer.
+func TestFailedQuestionKeepsTheStartsKnown(t *testing.T) {
+	t.Parallel()
+	h := newCountingHub(t, 1)
+	ask := func() error {
+		return h.cli.Call(t.Context(), protocol.MethodSandboxAccount, protocol.SandboxAccountParams{ProviderID: h.provider}, nil)
+	}
+	if err := ask(); err != nil {
+		t.Fatal(err)
+	}
+	h.counts.left.Store(-1)
+	if ask() == nil {
+		t.Fatal("no error")
+	}
+	if h.idle(30 * time.Minute) {
+		t.Error("asleep as if there were enough starts")
+	}
+}
+
+// A message that wakes nothing doesn't keep a machine up that was started outside Nova.
+func TestQuietMessageKeepsNoMachineUp(t *testing.T) {
+	t.Parallel()
+	h := newCountingHub(t, 200)
+	_, kirk := h.sender()
+	h.sleep()
+	if _, err := kirk.ThreadNotify(t.Context(), protocol.ThreadNotifyParams{ThreadID: h.thread, FromTitle: "Kirk", Summary: "The sky is blue", NoWake: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.box.setState(h.boxID, sandbox.StateRunning)
+	if h.idle(0) {
+		t.Fatal("the hub didn't see that it runs")
+	}
+	if !h.idle(25 * time.Minute) {
+		t.Error("it stays up")
+	}
+	if q := h.waiting(); len(q) != 1 || q[0].Error != "" {
+		t.Errorf("waiting: %+v", q)
+	}
+	h.checkAsleep()
 }
 
 // The provider's own timer must not stop a machine before the hub would.

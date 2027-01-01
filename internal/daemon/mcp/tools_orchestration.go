@@ -80,7 +80,7 @@ func (s *Server) registerOrchestrationTools() {
 			"text":     strSchema("Alias for message."),
 			"state":    enumSchema("string", "Reporter state for upward/peer status updates. Defaults to 'working'.", "working", "final", "needs_you"),
 			"delivery": enumSchema("string", "Delivery mode if target thread is busy. Defaults to 'auto': your Captain or the thread that started you gets a question (needs_you) within its turn, and other reports once that ends; any other thread gets the message within its turn.", "auto", "queue", "steer", "interrupt"),
-			"wake":     boolSchema("Set to false if the message needs no answer and no work. If the thread is on a sandbox that sleeps, Nova then keeps the message and doesn't start the sandbox for it: the thread gets it together with the next message that does, or once the sandbox is up. Some providers allow only so many starts a day. A thread that is awake gets it right away. A report to your Captain wakes it all the same. Defaults to true."),
+			"wake":     boolSchema("Set to false if the message needs no answer and no work. If the thread is on a sandbox that sleeps, Nova then keeps the message and doesn't start the sandbox for it: the thread gets it together with the next message that does, or once the sandbox is up. Some providers allow only so many starts a day. A thread that is awake gets it right away. Your Captain, or the thread that started you, is woken all the same. Defaults to true."),
 		}),
 		s.handleMessageAgent,
 	)
