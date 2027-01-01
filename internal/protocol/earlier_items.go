@@ -470,7 +470,13 @@ func (m *gapMerge) before(a, b EarlierItems) bool {
 
 // join returns one gap for two that overlap, of which b ends last.
 func (m *gapMerge) join(a, b EarlierItems) EarlierItems {
-	n := max(m.missing(a), 0) + max(m.missing(b), 0)
+	lacks := func(g EarlierItems) int {
+		if g.Span == 0 || m.end(g) < 0 {
+			return g.Rows
+		}
+		return max(g.Span-m.counted(g), 1) // or it wouldn't be a gap
+	}
+	n := lacks(a) + lacks(b)
 	x, _, known := m.window(a)
 	y, to, ok := m.window(b)
 	g := b
@@ -480,9 +486,9 @@ func (m *gapMerge) join(a, b EarlierItems) EarlierItems {
 	if known && ok {
 		g.Limit = to - min(x, y)
 	}
-	g.Rows, g.Calls = max(a.Rows, b.Rows, n), max(a.Calls, b.Calls)
+	g.Rows, g.Calls = n, min(a.Calls+b.Calls, n)
 	g.Mixed = a.Mixed || b.Mixed
-	g.Span = max(n, g.Rows) + m.counted(g)
+	g.Span = n + m.counted(g)
 	return g
 }
 

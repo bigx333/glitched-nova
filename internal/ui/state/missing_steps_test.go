@@ -131,7 +131,7 @@ func TestLongTurnLosesNoSteps(t *testing.T) {
 		unlinked bool // some calls have no message
 		old      bool // the hub doesn't count the steps
 	}{{seed: 0}, {seed: 187}, {seed: 205}, {seed: 542}, {seed: 59}, {seed: 1, unlinked: true}, {seed: 104, unlinked: true}, {seed: 110, unlinked: true},
-		{seed: 147, unlinked: true}, {seed: 149, unlinked: true}, {seed: 356, unlinked: true}, {seed: 117, old: true}, {seed: 120, old: true}} {
+		{seed: 147, unlinked: true}, {seed: 149, unlinked: true}, {seed: 356, unlinked: true}, {seed: 117, old: true}, {seed: 120, old: true}, {seed: 1030, old: true}} {
 		seed := c.seed
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
