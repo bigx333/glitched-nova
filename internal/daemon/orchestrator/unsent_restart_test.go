@@ -456,8 +456,21 @@ func TestDeletionWhileASessionStarts(t *testing.T) {
 
 // A Stop also covers what the stopped turn was to take along.
 func TestStopCoversWhatWasNeverSentBefore(t *testing.T) {
+	t.Run("alone", func(t *testing.T) { testStopCovers(t, false) })
+	t.Run("the PR Autopilot needs the user", func(t *testing.T) { testStopCovers(t, true) })
+}
+
+func testStopCovers(t *testing.T, autopilot bool) {
 	r := newCardRig(t, false)
 	ctx := context.Background()
+	if autopilot {
+		if _, err := r.st.UpdatePRAutopilot(ctx, r.th.ID, time.Now(), func(a *protocol.PRAutopilot) error {
+			a.NeedsUser, a.PRNumber, a.RepoFullName = true, 1, "o/r"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.endAsItStarts(true, func() { r.send("fix it") })
 	starting, goOn := make(chan struct{}), make(chan struct{})
 	var once sync.Once
