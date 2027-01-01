@@ -1704,7 +1704,7 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 		ID:          s.nextID("toast"),
 		Kind:        kind,
 		Title:       title,
-		Body:        body,
+		Body:        LocalTimes(body),
 		ActionLabel: actionLabel,
 		OnAction:    onAction,
 		CreatedAt:   now,
@@ -2231,7 +2231,7 @@ func cleanThreadErrorText(raw string) string {
 	for strings.HasPrefix(s, "⚠") {
 		s = strings.TrimSpace(strings.TrimPrefix(s, "⚠"))
 	}
-	return s
+	return LocalTimes(s)
 }
 
 // ThreadErrorMessage returns the best available human-readable error message

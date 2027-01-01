@@ -1309,7 +1309,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 
 			// Failure details, recovery hint, and Retry or Dismiss.
 			if pl.Failed {
-				errText := strings.TrimSpace(pl.Error)
+				errText := state.LocalTimes(strings.TrimSpace(pl.Error))
 				if errText == "" {
 					errText = "Setup could not be completed."
 				}
