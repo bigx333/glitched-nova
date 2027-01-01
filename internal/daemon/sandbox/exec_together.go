@@ -47,7 +47,7 @@ func execTogether(exec func(protocol.SandboxExecParams) (protocol.SandboxExecRes
 		return nil, err
 	}
 	var results []protocol.SandboxExecResult
-	ended := regexp.MustCompile(`(?s)^\n(.*)` + mark + ` (\d+)\s*$`)
+	ended := regexp.MustCompile(`(?s)^\n(.*)` + mark + ` (\d+)\n`) // ~/.bash_logout can print after it
 	for _, part := range strings.Split(res.Stdout, mark+"\n")[1:] {
 		one := protocol.SandboxExecResult{Stdout: part, Stderr: res.Stderr, ExitCode: res.ExitCode, TimedOut: res.TimedOut}
 		if m := ended.FindStringSubmatch("\n" + part); m != nil {

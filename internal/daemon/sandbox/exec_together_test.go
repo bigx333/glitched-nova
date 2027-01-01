@@ -26,7 +26,7 @@ func (*shellBox) ID() protocol.SandboxProviderID { return protocol.SandboxProvid
 
 func (b *shellBox) Exec(_ context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	b.execCalls = append(b.execCalls, p)
-	cmd := exec.Command("bash", "-c", p.Command)
+	cmd := exec.Command("bash", "-lc", p.Command) // as InstaBox does
 	cmd.Env = []string{"HOME=" + b.home, "PATH=" + os.Getenv("PATH")}
 	for k, v := range p.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -113,6 +113,9 @@ printf '%s' '`+tt.result+`' > "$2.tmp" && mv "$2.tmp" "$2.result"
 
 func TestExecTogetherEndsWithTheFirstFailure(t *testing.T) {
 	box := &shellBox{&mockBootstrapAdapter{}, t.TempDir()}
+	if err := os.WriteFile(filepath.Join(box.home, ".bash_logout"), []byte("echo bye\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run := func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 		return box.Exec(t.Context(), nil, "m_1", p)
 	}

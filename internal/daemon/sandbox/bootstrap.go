@@ -344,7 +344,7 @@ func bootstrapNovad(
 		if _, ok := done[step]; !ok {
 			results, err := execTogether(exec, steps[step:])
 			if err != nil {
-				return protocol.SandboxExecResult{}, err
+				return protocol.SandboxExecResult{}, fmt.Errorf("the command for the whole setup: %w", err)
 			}
 			for i, res := range results {
 				done[step+i] = res
