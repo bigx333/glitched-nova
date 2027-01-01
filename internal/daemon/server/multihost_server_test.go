@@ -57,6 +57,7 @@ type mockSandboxAdapter struct {
 	failGet          atomic.Bool
 	missed           atomic.Pointer[func()] // runs once, after Get found nothing
 	failDelete       atomic.Bool
+	deleteTimeout    atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
 	deletedIDs       []string
@@ -293,8 +294,11 @@ func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id s
 	if f := m.onDelete.Load(); f != nil {
 		(*f)()
 	}
+	if m.deleteTimeout.Load() {
+		return context.DeadlineExceeded
+	}
 	if m.failDelete.Load() {
-		return errors.New("provider unavailable")
+		return &sandbox.APIError{Provider: m.providerID, StatusCode: 403, Message: "provider unavailable"}
 	}
 	m.deleteCalls.Add(1)
 	m.mu.Lock()
@@ -634,6 +638,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	// Start Hub A with a mock sandbox adapter backed by Peer C and isolated SecretStore.
 	hubDir := t.TempDir()
 	mockAdapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peerC)
+	// The fork must have its own daemon. Deleting it successfully keeps
+	// that daemon closed and must leave the original available.
+	mockAdapter.targetServers = []*server.Server{peerC, startTestSandbox(t)}
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         hubDir,
 		DisableKeychain: true,
@@ -1698,7 +1705,7 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 		t.Fatalf("expected non-ephemeral host to remain after thread delete, err=%v", err)
 	}
 
-	// 3. Offline/dead ephemeral sandbox: ThreadDelete still succeeds and tears down the dead sandbox.
+	// 3. An unreachable daemon can still have a running machine. Only a confirmed stop permits teardown.
 	deadSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderBoat,
 		Name:       "eph-dead-box",
@@ -1727,8 +1734,16 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	if err == nil || len(protocol.SandboxDeletesToConfirm(err)) != 0 || !strings.Contains(err.Error(), "Update the app") {
 		t.Fatalf("an older app should stop asking: %v", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err != nil {
-		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, Agreed: []string{ask[0].AgreeID()}}); err == nil || !strings.Contains(err.Error(), "Stop the sandbox first") || adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("deleted an unreachable running sandbox: %v", err)
+	}
+	// What the message says works without a connection to it.
+	if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{HostID: deadSB.Host.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.ThreadDelete(ctx, t4.ID)
+	if _, err := cli.ThreadDeleteWith(ctx, agreedThreadDelete(t, t4.ID, err)); err != nil {
+		t.Fatalf("deleting the last thread after a confirmed stop: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 2 {
 		t.Fatalf("expected dead ephemeral sandbox to be torn down, got deleteCalls=%d", adapter.deleteCalls.Load())
@@ -2708,12 +2723,19 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 		t.Fatalf("expected 0 sandboxes after Captain delete, got %+v err=%v", sbList, err)
 	}
 
-	// Verify peer daemon had both child crew threads deleted before teardown.
+	// The mock provider leaves the sandbox process around. It must stay
+	// closed, with no partial removals, while the hub forgets every chat.
 	peerCli := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
 	for _, id := range []string{cap1.ID, crew1.ID, crew2.ID} {
-		if _, gerr := peerCli.ThreadGet(ctx, id); gerr == nil {
-			t.Fatalf("expected thread %s deleted on sandbox daemon during Captain deletion", id)
+		if _, err := cli.ThreadGet(ctx, id); err == nil {
+			t.Fatalf("thread %s is still on the hub", id)
 		}
+		if _, err := peerCli.ThreadGet(ctx, id); err != nil {
+			t.Fatalf("removed thread %s separately from the sandbox: %v", id, err)
+		}
+	}
+	if _, err := peerCli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Late", WorktreeMode: "scratch"}); err == nil || !strings.Contains(err.Error(), "closed for deletion") {
+		t.Fatalf("submitted sandbox reopened: %v", err)
 	}
 
 	// Verify HintDelete emitted for TableSandboxes and TableHosts.

@@ -276,7 +276,7 @@ func (e *Engine) answerAsk(req protocol.RuntimeRequest, allowed bool) {
 		e.noteSendOutcome(req.ID, protocol.SendOutcomeFailed, notWaiting)
 		return
 	}
-	e.goWorker(func() {
+	e.workersWG.Go(func() {
 		if err := e.sendAsked(taken[0]); err != nil {
 			e.asksMu.Lock()
 			taken[0].failed = true

@@ -47,11 +47,11 @@ func (a *mockSandboxAdapter) vanish(id string) {
 	a.mu.Unlock()
 }
 
-func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemeral bool) *sandboxHub {
+func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemeral bool, adapters ...provider.ProviderAdapter) *sandboxHub {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
-	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}
+	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t, adapters...)}
 	h.adapter = newMockSandboxAdapter(t, providerID, h.peer)
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
 	if providerID == protocol.SandboxProviderBoat {
@@ -336,6 +336,15 @@ func TestDeleteSandboxRechecksAfterWaiting(t *testing.T) {
 	p := protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Agreed: preview.AgreeID()}
 	err = h.changeAfterCopy(protocol.MethodHostRemove, p, func() { h.startWork(two.ID) })
 	h.wantRefused(err, "2 chats are still working and will be stopped")
+	peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	for _, th := range []protocol.Thread{one, two} {
+		if _, err := peer.ThreadGet(h.ctx, th.ID); err != nil {
+			t.Fatalf("lost chat %q on refusal: %v", th.ID, err)
+		}
+	}
+	if _, err := peer.ThreadCreate(h.ctx, protocol.ThreadCreateParams{Title: "Reopened", WorktreeMode: "scratch"}); err != nil {
+		t.Fatalf("sandbox stayed closed after refusal: %v", err)
+	}
 	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := h.cli.HostRemove(h.ctx, p); err != nil {
 		t.Fatal(err)
@@ -388,6 +397,13 @@ func TestDeleteWokenSandboxNeedsAnAnswerAboutUnknownWork(t *testing.T) {
 		t.Fatalf("after wake: %+v", ask)
 	}
 	p.Agreed = ask[0].AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err == nil || !strings.Contains(err.Error(), "Stop the sandbox first") || h.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("deleted a newly awake machine without closing it: %v", err)
+	}
+	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	p.Agreed = preview.AgreeID()
 	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +916,17 @@ func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
 	if len(protocol.SandboxDeletesToConfirm(err)) != 0 {
 		t.Fatal("the old app was asked again")
 	}
-	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err != nil {
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err == nil || h.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("deleted a running sandbox without a close: %v", err)
+	}
+	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || preview.WorkingUnknown {
+		t.Fatalf("stopped: %+v, %v", preview, err)
+	}
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 5)
@@ -1031,9 +1057,8 @@ func TestForgetDeletedMachine(t *testing.T) {
 	}
 }
 
-// wantListed checks that a sandbox which its provider failed to delete is still
-// listed with the error, and that it can be deleted once the provider is back.
-func wantListed(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, sandboxID string) {
+// Check the retained sandbox and its error before allowing a retry.
+func checkFailedDeletion(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, sandboxID string) {
 	t.Helper()
 	ctx := context.Background()
 	res, err := cli.SandboxList(ctx, protocol.SandboxListParams{})
@@ -1056,6 +1081,12 @@ func wantListed(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, s
 		t.Errorf("host of the sandbox: %v", err)
 	}
 	adapter.failDelete.Store(false)
+}
+
+func wantListed(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, sandboxID string) {
+	t.Helper()
+	checkFailedDeletion(t, cli, adapter, sandboxID)
+	ctx := context.Background()
 	preview, err := cli.SandboxDeletePreview(ctx, protocol.SandboxActionParams{ProviderID: adapter.providerID, SandboxID: sandboxID})
 	if err != nil {
 		t.Fatal(err)
@@ -1097,7 +1128,18 @@ func TestFailedDeleteWithTheLastThreadKeepsTheSandboxListed(t *testing.T) {
 				t.Errorf("err = %v, want the provider's", err)
 			}
 			h.wantKept(old.ID, 2)
-			wantListed(t, h.cli, h.adapter, h.sbID)
+			checkFailedDeletion(t, h.cli, h.adapter, h.sbID)
+			// A refusal leaves even the last chat (or Captain) in place.
+			// Retry the same deletion so that the Captain is included.
+			if _, err := h.peer.Store().GetThread(h.ctx, last); err != nil {
+				t.Fatalf("lost the last chat: %v", err)
+			}
+			if err := h.deleteAsAsked(last); err != nil {
+				t.Fatalf("second try: %v", err)
+			}
+			if h.adapter.deleteCalls.Load() != 1 {
+				t.Error("the second try did not delete it")
+			}
 			h.wantKept(old.ID, 2)
 		})
 	}
@@ -1154,7 +1196,15 @@ func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No novad can be reached in the next ones.
+	// No novad can be reached in the next ones. Stop the machine at
+	// the provider before retrying a deletion without a close.
+	stopAndRetry := func(id string) {
+		t.Helper()
+		if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: made.Sandbox.ProviderID, SandboxID: id}); err != nil {
+			t.Fatal(err)
+		}
+		wantListed(t, cli, f.adapter.mockSandboxAdapter, id)
+	}
 	f.adapter.mu.Lock()
 	f.adapter.targetServer = nil
 	f.adapter.mu.Unlock()
@@ -1163,13 +1213,13 @@ func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {
 	if _, err := cli.SandboxFork(ctx, protocol.SandboxForkParams{ProviderID: made.Sandbox.ProviderID, SandboxID: made.Sandbox.ID}); err == nil {
 		t.Fatal("the fork did not fail")
 	}
-	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-3")
+	stopAndRetry("sbx-3")
 
 	f.adapter.failDelete.Store(true)
 	if _, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "eph", Ephemeral: true}); err == nil {
 		t.Fatal("the setup did not fail")
 	}
-	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-4")
+	stopAndRetry("sbx-4")
 }
 
 // A sandbox made for a launch goes when its first Captain can't start, but not
@@ -1417,9 +1467,9 @@ func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
 	}
 }
 
-// An image that can't be saved doesn't keep the thread that the user deletes on
-// a sandbox that then can't be deleted.
-func TestThreadLeavesTheSandboxDespiteUnsavedVisuals(t *testing.T) {
+// Even with consent to lose images, a provider refusal must leave the
+// sandbox and both chats usable.
+func TestFailedDeleteWithUnsavedVisualsReopensBothChats(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
 	old := h.thread("Old", 1)
@@ -1433,11 +1483,17 @@ func TestThreadLeavesTheSandboxDespiteUnsavedVisuals(t *testing.T) {
 	})
 	publishVisual(t, h.ctx, h.peer, old.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
 	h.adapter.failDelete.Store(true)
-	if err := h.deleteAsAsked(last.ID); err == nil {
-		t.Fatal("the sandbox that could not be deleted was reported deleted")
+	if err := h.deleteAsAsked(last.ID); err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+		t.Fatalf("expected provider refusal: %v", err)
 	}
-	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err == nil {
-		t.Error("the thread is still on the sandbox")
+	peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	for _, id := range []string{old.ID, last.ID} {
+		if _, err := peer.ThreadGet(h.ctx, id); err != nil {
+			t.Fatalf("lost thread %s on refusal: %v", id, err)
+		}
+	}
+	if _, err := peer.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: false}); err != nil {
+		t.Fatalf("refused a change after reopening: %v", err)
 	}
 }
 

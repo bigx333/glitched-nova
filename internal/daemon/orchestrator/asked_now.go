@@ -52,10 +52,10 @@ func (e *Engine) askedNext(threadID string, queue []protocol.QueuedMessage) *pro
 // sendWhatWasAsked runs after a run's end is stored, see sendAskedLocked. Its callers may
 // hold the thread's lock.
 func (e *Engine) sendWhatWasAsked(threadID string) {
-	go func() {
+	e.workersWG.Go(func() { // Shutdown waits for it.
 		defer e.threadLocks.Lock(threadID)()
 		e.sendAskedLocked(context.Background(), threadID)
-	}()
+	})
 }
 
 // sendAskedLocked is what an interrupted turn does with the queue once its end is
