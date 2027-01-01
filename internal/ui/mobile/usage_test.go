@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/usage"
 )
 
 // usageHub answers what the hub knows about usage limits.
@@ -222,27 +223,38 @@ func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
 			t.Errorf("at %v: name %+v, plan %+v", width, name, plan)
 		}
 	}
-	all := []protocol.ProviderRateLimits{usageOf("claude", "local", 20, 5), usageOf("codex", "local", 79, 5), usageOf("claude", "vm-1", 97, 5), usageOf("codex", "vm-1", 1, 1)}
-	all[3].Windows[0].Status = protocol.RateLimitStatusRejected
-	fable := 98.0 // One model's limit counts too.
+	// Codex's accounts have used more of their session and week, but Claude Code's
+	// of one model's limit.
+	all := []protocol.ProviderRateLimits{usageOf("claude", "local", 20, 5), usageOf("codex", "local", 79, 5), usageOf("claude", "vm-1", 50, 5), usageOf("codex", "vm-1", 81, 1)}
+	fable := 98.0
 	all[0].Windows = append(all[0].Windows, protocol.RateLimitWindow{ID: "seven_day_fable", Kind: protocol.RateLimitWeekly, Scope: "fable", UsedPercent: &fable, ResetsAt: all[0].Windows[1].ResetsAt})
+	refused := slices.Clone(all)
+	for _, i := range []int{1, 3} {
+		refused[i].Windows = slices.Clone(refused[i].Windows)
+		refused[i].Windows[0].Status = protocol.RateLimitStatusRejected
+	}
 	for _, c := range []struct {
-		room  float32
-		hosts []string
-		more  int
-		fits  bool
+		accounts  []protocol.ProviderRateLimits
+		room      float32
+		providers []string
+		more      int
+		fits      bool
 	}{
-		{44, []string{"vm-1 codex"}, 3, false},
-		{100, []string{"vm-1 codex", "local claude"}, 2, true},
-		{126, []string{"local claude", "local codex", "vm-1 claude", "vm-1 codex"}, 0, true},
+		{all, 44, []string{"claude"}, 1, false},
+		{refused, 44, []string{"codex"}, 1, false},
+		{all, 64, []string{"claude"}, 1, true},
+		{all, 66, []string{"claude", "codex"}, 0, true},
 	} {
-		shown, more, fits := usageInBar(slices.Clone(all), c.room)
-		var hosts []string
-		for _, rl := range shown {
-			hosts = append(hosts, rl.HostID+" "+rl.ProviderID)
+		shown, more, fits := usageInBar(usage.ByProvider(c.accounts), c.room)
+		var providers []string
+		for _, accounts := range shown {
+			if len(accounts) != 2 {
+				t.Errorf("in %v: %d accounts of %s", c.room, len(accounts), accounts[0].ProviderID)
+			}
+			providers = append(providers, accounts[0].ProviderID)
 		}
-		if !slices.Equal(hosts, c.hosts) || more != c.more || fits != c.fits {
-			t.Errorf("in %v: %q and %d more (%v), want %q and %d", c.room, hosts, more, fits, c.hosts, c.more)
+		if !slices.Equal(providers, c.providers) || more != c.more || fits != c.fits {
+			t.Errorf("in %v: %q and %d more (%v), want %q and %d", c.room, providers, more, fits, c.providers, c.more)
 		}
 	}
 }
@@ -286,6 +298,14 @@ func TestPhoneShowsPooledAccounts(t *testing.T) {
 	_, st, _, tt, _ := usagePhone(t, list...)
 	st.ReloadRateLimits(usageNow())
 	tt.Frame()
+	// One ring icon for both Claude Code accounts, and the unknown one doesn't count.
+	a, _ := tt.AccessByRole(ui.RoleButton, "Usage limits")
+	if want := "Claude Code · 2 accounts · 5h 58% left · 7d 46% left\nCodex · 5h 88% left · 7d 70% left"; a.Description != want {
+		t.Errorf("the button says %q, want %q", a.Description, want)
+	}
+	if r, _ := tt.Find("Usage limits"); r.W != 2*usageRingSize+usageRingGap+2*usageBtnPad {
+		t.Errorf("the button is %v wide, want two icons", r.W)
+	}
 	tapUsage(t, tt)
 	wantUsage(t, tt, "open", "Account 1 · work@example.com", "42%", "Account 2 · home@example.com", list[1].Unavailable)
 }

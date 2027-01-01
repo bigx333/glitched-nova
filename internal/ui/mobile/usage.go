@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +28,7 @@ func usageReported(st *state.AppState) bool {
 	return slices.ContainsFunc(usage.Reporting(st), func(rl protocol.ProviderRateLimits) bool { return len(rl.Windows) > 0 })
 }
 
-// renderUsageButton shows the desktop sidebar's usage rings, one per account,
+// renderUsageButton shows the desktop sidebar's usage rings, one icon per provider,
 // in the nav bar, where room is how wide it can be. A tap opens the details of
 // all accounts.
 func renderUsageButton(st *state.AppState, s *Shell, room func() float32) {
@@ -46,8 +45,8 @@ func renderUsageButton(st *state.AppState, s *Shell, room func() float32) {
 		Label("Usage limits").
 		Description(func() string {
 			var lines []string
-			for _, rl := range accounts() {
-				lines = append(lines, usage.ProviderTooltip(st, rl, usageNow()))
+			for _, provider := range usage.ByProvider(accounts()) {
+				lines = append(lines, usage.SharedTooltip(st, provider, usageNow()))
 			}
 			return strings.Join(lines, "\n")
 		}).
@@ -57,21 +56,18 @@ func renderUsageButton(st *state.AppState, s *Shell, room func() float32) {
 		})
 	PressFill(btn, theme.Palette{}).Children(func() {
 		ui.Dynamic(func() {
-			all := accounts()
-			shown, more, fits := usageInBar(slices.Clone(all), room())
-			for i, rl := range shown {
+			shown, more, fits := usageInBar(usage.ByProvider(accounts()), room())
+			for i, provider := range shown {
 				ui.Box().Style(style.Width(usageRingSize), style.Height(usageRingSize), style.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
-					usage.PaintProviderRingIcon(pt, r, rl.ProviderID, usage.ProviderRings(rl, usageNow()), theme.Current(), false)
-					if n := usage.AccountNumber(all, rl); more > 0 && !fits && i == len(shown)-1 {
-						usage.PaintBadge(pt, r, moreAccounts(more), theme.Current())
-					} else if n > 0 {
-						usage.PaintBadge(pt, r, strconv.Itoa(n), theme.Current())
+					usage.PaintProviderRingIcon(pt, r, provider[0].ProviderID, usage.SharedRings(provider, usageNow()), theme.Current(), false)
+					if more > 0 && !fits && i == len(shown)-1 {
+						usage.PaintBadge(pt, r, moreProviders(more), theme.Current())
 					}
 				})
 			}
 			switch {
 			case more > 0 && fits:
-				Label(Meta, moreAccounts(more), theme.Roles.TextSecondary).Style(style.SingleLine(true))
+				Label(Meta, moreProviders(more), theme.Roles.TextSecondary).Style(style.SingleLine(true))
 			case len(shown) == 0 && st.RateLimitsLoading():
 				theme.Spinner(16, theme.Current().TextSecondary)
 			case len(shown) == 0:
@@ -82,19 +78,19 @@ func renderUsageButton(st *state.AppState, s *Shell, room func() float32) {
 	renderUsageSheet(st, s, open, accounts)
 }
 
-func moreAccounts(n int) string { return fmt.Sprintf("+%d", n) }
+func moreProviders(n int) string { return fmt.Sprintf("+%d", n) }
 
-// usageInBar picks the accounts whose rings fit in room, those closest to a
+// usageInBar picks the providers whose rings fit in room, those closest to a
 // limit if not all do, and counts the others. One ring always shows; fits is
 // false if the count has no room beside it.
-func usageInBar(all []protocol.ProviderRateLimits, room float32) (shown []protocol.ProviderRateLimits, more int, fits bool) {
+func usageInBar(all [][]protocol.ProviderRateLimits, room float32) (shown [][]protocol.ProviderRateLimits, more int, fits bool) {
 	fit := max(int((room-2*usageBtnPad+usageRingGap)/(usageRingSize+usageRingGap)), 1)
 	if len(all) <= fit {
 		return all, 0, true
 	}
 	now := usageNow()
-	used := func(rl protocol.ProviderRateLimits) (most float64) {
-		for _, ring := range usage.ProviderRings(rl, now) {
+	used := func(provider []protocol.ProviderRateLimits) (most float64) {
+		for _, ring := range usage.SharedRings(provider, now) {
 			if ring.State == usage.RingRejected {
 				return math.MaxFloat64
 			}
@@ -102,9 +98,9 @@ func usageInBar(all []protocol.ProviderRateLimits, room float32) (shown []protoc
 		}
 		return most
 	}
-	slices.SortStableFunc(all, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(used(b), used(a)) })
+	slices.SortStableFunc(all, func(a, b []protocol.ProviderRateLimits) int { return cmp.Compare(used(b), used(a)) })
 	for n := fit; n > 0; n-- {
-		label := navTextWidth(Meta, moreAccounts(len(all)-n))
+		label := navTextWidth(Meta, moreProviders(len(all)-n))
 		if 2*usageBtnPad+float32(n)*(usageRingSize+usageRingGap)+label <= room {
 			return all[:n], len(all) - n, true
 		}

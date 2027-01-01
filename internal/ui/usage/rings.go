@@ -2,6 +2,7 @@ package usage
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,8 @@ const (
 	RingTintFable
 )
 
-// RingSpec is one limit type of a provider account, drawn as one ring.
+// RingSpec is one limit type of a provider, of one account or of several
+// together, drawn as one ring.
 type RingSpec struct {
 	WindowID string
 	Kind     protocol.RateLimitWindowKind
@@ -66,11 +68,11 @@ var ringSlotsOutermostFirst = [...]ringSlot{
 	{kind: protocol.RateLimitOther},
 }
 
-func (s ringSlot) holds(w protocol.RateLimitWindow) bool {
-	if isFableWindow(w) {
-		return s.fable
+func (r RingSpec) slot() ringSlot {
+	if r.Tint == RingTintFable {
+		return ringSlot{fable: true}
 	}
-	return !s.fable && ringKind(w.Kind) == s.kind
+	return ringSlot{kind: r.Kind}
 }
 
 func isFableWindow(w protocol.RateLimitWindow) bool {
@@ -91,9 +93,16 @@ func ringKind(k protocol.RateLimitWindowKind) protocol.RateLimitWindowKind {
 // take precedence over model-scoped ones, and the tightest competing window
 // wins.
 func ProviderRings(rl protocol.ProviderRateLimits, now time.Time) []RingSpec {
+	return SharedRings([]protocol.ProviderRateLimits{rl}, now)
+}
+
+// SharedRings is ProviderRings for all accounts of one provider together: each
+// ring shows how much of a limit they have used of what it allows them in all.
+func SharedRings(accounts []protocol.ProviderRateLimits, now time.Time) []RingSpec {
+	limits := sharedLimits(accounts, now)
 	var out []RingSpec
 	for _, slot := range ringSlotsOutermostFirst {
-		ring, ok := slotRing(rl, slot, now)
+		ring, ok := slotRing(limits, slot)
 		if !ok {
 			continue
 		}
@@ -105,19 +114,88 @@ func ProviderRings(rl protocol.ProviderRateLimits, now time.Time) []RingSpec {
 	return out
 }
 
-func slotRing(rl protocol.ProviderRateLimits, slot ringSlot, now time.Time) (RingSpec, bool) {
+// sameLimit is what windows of different accounts share if they can be added
+// up: the kind, the length and the model.
+type sameLimit struct {
+	slot         ringSlot
+	label, scope string
+}
+
+// sharedLimits returns a ring for each limit that any of the accounts has.
+func sharedLimits(accounts []protocol.ProviderRateLimits, now time.Time) []RingSpec {
+	var order []sameLimit
+	rings := map[sameLimit][]RingSpec{}
+	for _, rl := range accounts {
+		own := map[sameLimit]RingSpec{}
+		for _, w := range rl.Windows {
+			ring := windowRing(rl, w, now)
+			limit := sameLimit{slot: ring.slot(), label: ring.Label, scope: strings.ToLower(ring.Scope)}
+			if best, seen := own[limit]; !seen || ring.tighter(best) {
+				own[limit] = ring
+			}
+			if !slices.Contains(order, limit) {
+				order = append(order, limit)
+			}
+		}
+		for limit, ring := range own {
+			rings[limit] = append(rings[limit], ring)
+		}
+	}
+	var out []RingSpec
+	for _, limit := range order {
+		out = append(out, addUp(rings[limit]))
+	}
+	return out
+}
+
+// addUp makes one ring of the same limit of several accounts. An account whose
+// usage isn't known doesn't count, and one that is refused has used all of it.
+func addUp(rings []RingSpec) RingSpec {
+	sum := rings[0]
+	if len(rings) == 1 {
+		return sum
+	}
+	used, known, refused := 0.0, 0, 0
+	for _, r := range rings {
+		switch r.State {
+		case RingUnknown:
+			continue
+		case RingRejected:
+			used += 100
+			refused++
+		default:
+			used += r.Used
+		}
+		known++
+	}
+	switch {
+	case known == 0:
+	case refused == known:
+		sum.Used, sum.Known, sum.Remaining, sum.State = 100, true, 0, RingRejected
+	default:
+		sum.setUsed(used / float64(known))
+	}
+	return sum
+}
+
+func (r *RingSpec) setUsed(used float64) {
+	r.Used, r.Known = used, true
+	r.Remaining = float32((100 - used) / 100)
+	r.State = [...]RingState{RingNormal, RingWarning, RingCritical}[state.RateLimitLevel(used)]
+}
+
+func slotRing(limits []RingSpec, slot ringSlot) (RingSpec, bool) {
 	var best RingSpec
 	found := false
 	bestScoped := true
-	for _, w := range rl.Windows {
-		if !slot.holds(w) {
+	for _, ring := range limits {
+		if ring.slot() != slot {
 			continue
 		}
-		scoped := w.Scope != ""
+		scoped := ring.Scope != ""
 		if found && !bestScoped && scoped {
 			continue
 		}
-		ring := windowRing(rl, w, now)
 		if !found || (bestScoped && !scoped) || ring.tighter(best) {
 			best, found, bestScoped = ring, true, scoped
 		}
@@ -144,8 +222,7 @@ func windowRing(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now 
 	case !known:
 		ring.State = RingUnknown
 	default:
-		ring.Remaining = float32((100 - ring.Used) / 100)
-		ring.State = [...]RingState{RingNormal, RingWarning, RingCritical}[state.RateLimitLevel(ring.Used)]
+		ring.setUsed(ring.Used)
 	}
 	return ring
 }
@@ -236,10 +313,10 @@ func RingColors(p theme.Palette, st RingState, tint RingTint) (arc, track s.Colo
 	return arc, track
 }
 
-// PaintProviderRingIcon paints rl's rings around the provider's mark in r:
-// each ring a full track and an arc of the quota left, clockwise from 12
-// o'clock. active brightens the mark, as on hover or while open. An account
-// whose usage isn't known has one empty ring.
+// PaintProviderRingIcon paints rings around the provider's mark in r: each
+// ring a full track and an arc of the quota left, clockwise from 12 o'clock.
+// active brightens the mark, as on hover or while open. Without rings, as when
+// no usage is known, it has one empty ring.
 func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings []RingSpec, p theme.Palette, active bool) {
 	size := min(r.W, r.H)
 	if size <= 0 {
@@ -281,7 +358,7 @@ func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings [
 }
 
 // PaintBadge paints text, a number, in a small pill at the lower right of an
-// account's icon in r.
+// icon in r.
 func PaintBadge(pt *ui.Painter, r ui.Rect, text string, p theme.Palette) {
 	l := ui.ShapeText(text, s.Of(theme.SmallStrong.StyleAttr(), s.FontSize(9)), 0)
 	h := float32(12)
@@ -324,14 +401,32 @@ func onMachine(st *state.AppState, hostID string) string {
 // ProviderAccessibleLabel names an account's ring button: "Claude Code
 // usage limits", or "Claude Code · VPS usage limits" on a remote host.
 func ProviderAccessibleLabel(st *state.AppState, rl protocol.ProviderRateLimits) string {
-	return AccountName(st, rl) + " usage limits"
+	return SharedAccessibleLabel(st, []protocol.ProviderRateLimits{rl})
+}
+
+// SharedAccessibleLabel names the ring button of a provider's accounts. Only a
+// single account goes by its own name.
+func SharedAccessibleLabel(st *state.AppState, accounts []protocol.ProviderRateLimits) string {
+	if len(accounts) == 1 {
+		return AccountName(st, accounts[0]) + " usage limits"
+	}
+	return ProviderName(accounts[0].ProviderID) + " usage limits"
 }
 
 // ProviderTooltip summarises an account's rings: "Claude Code · 5h 58%
 // left · 7d 46% left".
 func ProviderTooltip(st *state.AppState, rl protocol.ProviderRateLimits, now time.Time) string {
-	parts := []string{AccountName(st, rl)}
-	rings := ProviderRings(rl, now)
+	return SharedTooltip(st, []protocol.ProviderRateLimits{rl}, now)
+}
+
+// SharedTooltip summarises the rings of a provider's accounts: "Claude Code ·
+// 2 accounts · 5h 58% left · 7d 46% left".
+func SharedTooltip(st *state.AppState, accounts []protocol.ProviderRateLimits, now time.Time) string {
+	parts := []string{AccountName(st, accounts[0])}
+	if len(accounts) > 1 {
+		parts = []string{ProviderName(accounts[0].ProviderID), fmt.Sprintf("%d accounts", len(accounts))}
+	}
+	rings := SharedRings(accounts, now)
 	for _, ring := range rings {
 		parts = append(parts, ring.summary())
 	}
