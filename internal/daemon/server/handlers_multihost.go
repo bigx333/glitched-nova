@@ -2661,7 +2661,27 @@ func (s *Server) checkSandboxEnded(ctx context.Context, h protocol.Host) bool {
 		state, err := s.sandboxProviderState(ctx, h)
 		return err == nil && state == sandbox.StateStopped
 	}
-	if err := s.sleepSandboxHostIfIdle(ctx, h, nil, stillStopped, nil); err != nil {
+	_, err = s.hosts.DisconnectIfIdleAndRun(ctx, h.ID, stillStopped, nil, func() error {
+		defer s.sandboxLifecycleLocks.Lock(h.Sandbox.SandboxID)()
+		if !stillStopped(ctx) {
+			return nil // The user has started it meanwhile.
+		}
+		sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
+		if err != nil {
+			return err
+		}
+		sb.State = sandbox.StateStopped
+		if sb, err = s.store.UpdateSandbox(ctx, sb); err != nil {
+			return err
+		}
+		s.syncSandboxHostRecord(ctx, sb, nil, false, 0, false)
+		s.forgetSandboxActivity(h.ID)
+		scope := protocol.HintScopes{HostID: h.ID}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, sb.ID, scope)
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
+		return nil
+	})
+	if err != nil {
 		slog.Warn("note that a sandbox has stopped", "host", h.ID, "err", err)
 	}
 	return true

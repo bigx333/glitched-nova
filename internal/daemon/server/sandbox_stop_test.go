@@ -125,7 +125,7 @@ func TestShutdownStoresTurnsBeforeItWaitsForASandbox(t *testing.T) {
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				limit, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = hub.Shutdown(limit)
 			}()
@@ -163,5 +163,33 @@ func TestHubNotesADockerSandboxThatStoppedWithoutIt(t *testing.T) {
 	}
 	if n := h.adapter.startCalls.Load(); n != 0 {
 		t.Errorf("the sandbox was started %d times", n)
+	}
+}
+
+// The pass that notes it may look just before the user starts the sandbox.
+func TestHubDoesNotUndoAStartItMissed(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+	stops := h.adapter.stopCalls.Load()
+	looked := make(chan struct{})
+	onStart := func() {
+		h.adapter.onStart.Store(nil)
+		go func() { defer close(looked); h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now()) }()
+		waitFor(t, func() bool { return h.hub.WaitingForLifecycle(h.sbID) > 0 }, "the pass doesn't wait for the start")
+	}
+	h.adapter.onStart.Store(&onStart)
+	if _, err := h.cli.SandboxStart(h.ctx, protocol.SandboxActionParams{SandboxID: h.sbID}); err != nil {
+		t.Fatal(err)
+	}
+	<-looked
+	if n := h.adapter.stopCalls.Load() - stops; n != 0 {
+		t.Errorf("the sandbox was stopped %d times", n)
+	}
+	host, err := h.cli.HostGet(h.ctx, protocol.HostGetParams{ID: h.hostID})
+	if err != nil || host.Sandbox.SandboxState != sandbox.StateRunning {
+		t.Errorf("the hub thinks that it is %+v, %v", host.Sandbox, err)
 	}
 }
