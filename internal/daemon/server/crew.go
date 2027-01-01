@@ -259,8 +259,11 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 
 	if hostID == "" {
-		provider, ok := s.crewSandboxProvider()
-		if ok {
+		provider, err := s.crewSandboxProvider(ctx)
+		if err != nil {
+			return crewTarget{}, err
+		}
+		if provider != "" {
 			return crewTarget{provider: provider}, s.checkCheckout(p, "a new VM", true)
 		}
 		if s.isRemoteHost(captain.HostID) {
@@ -391,18 +394,37 @@ func (s *Server) checkCheckout(p protocol.CrewStartParams, machine string, forCr
 	return nil
 }
 
-// crewSandboxProvider is the provider of the hub's sandbox account. A provider
-// that needs no account, such as Docker, counts once it was set up.
-func (s *Server) crewSandboxProvider() (protocol.SandboxProviderID, bool) {
-	if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
-		return "", false
+// crewSandboxProvider is the provider that makes VMs for crew: the one chosen in
+// Settings and no other, or else the first of protocol.AutomaticCrewProviders that is
+// set up, or "" if none is. A provider that needs no account, such as Docker, counts
+// once it was set up or chosen.
+func (s *Server) crewSandboxProvider(ctx context.Context) (protocol.SandboxProviderID, error) {
+	prefs, err := s.store.GetPreferences(ctx)
+	if err != nil {
+		return "", err
 	}
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker, protocol.SandboxProviderInstaBox} {
-		if _, err := s.sandboxes.Adapter(id); err == nil && s.sandboxes.Secrets().Status(id).Configured {
-			return id, true
+	ready := func(id protocol.SandboxProviderID) bool {
+		if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
+			return false
 		}
+		a, err := s.sandboxes.Adapter(id)
+		if err != nil {
+			return false
+		}
+		can := a.Info().Capabilities
+		return s.sandboxes.Secrets().Status(id).Configured || id == prefs.CrewSandboxProvider && !can.RequiresAPIKey && !can.SupportsOAuth
 	}
-	return "", false
+	if chosen := prefs.CrewSandboxProvider; chosen != "" {
+		if !ready(chosen) {
+			name := protocol.SandboxProviderShortName(chosen)
+			return "", refuse(protocol.ErrCodePrecondition, "New crew machines are set to %s, which isn't set up on the hub. Ask the user to set up %s, or to choose another provider, in Settings > Machines & sandboxes.", name, name)
+		}
+		return chosen, nil
+	}
+	if i := slices.IndexFunc(protocol.AutomaticCrewProviders, ready); i >= 0 {
+		return protocol.AutomaticCrewProviders[i], nil
+	}
+	return "", nil
 }
 
 // shareWith returns the crew thread that another one is to share a machine with.

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -19,16 +22,44 @@ func TestInstaBoxProxyCookieStaysOutOfHostRecords(t *testing.T) {
 	}
 }
 
-func TestInstaBoxCrewProvider(t *testing.T) {
-	store := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: t.TempDir(), DisableKeychain: true, DisableEnv: true})
-	s := &Server{sandboxes: sandbox.NewRegistry(store)}
-	if _, ok := s.crewSandboxProvider(); ok {
-		t.Fatal("unexpected configured account")
-	}
-	if _, err := s.sandboxes.SetCredentials(t.Context(), protocol.SandboxSetCredentialsParams{ProviderID: protocol.SandboxProviderInstaBox, APIKey: "ibk_example"}); err != nil {
+func TestCrewSandboxProvider(t *testing.T) {
+	const boat, instaBox, docker = protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker
+	db, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if id, ok := s.crewSandboxProvider(); !ok || id != protocol.SandboxProviderInstaBox {
-		t.Fatalf("crew provider %q, configured %t", id, ok)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, c := range []struct {
+		chosen protocol.SandboxProviderID
+		setUp  []protocol.SandboxProviderID
+		want   protocol.SandboxProviderID
+		refuse string
+	}{
+		{},
+		{setUp: []protocol.SandboxProviderID{instaBox}, want: instaBox},
+		{setUp: []protocol.SandboxProviderID{boat}, want: boat},
+		{setUp: []protocol.SandboxProviderID{docker, boat}, want: boat},
+		{setUp: []protocol.SandboxProviderID{docker, boat, instaBox}, want: instaBox},
+		{chosen: boat, setUp: []protocol.SandboxProviderID{instaBox, boat}, want: boat},
+		{chosen: instaBox, setUp: []protocol.SandboxProviderID{instaBox, docker}, want: instaBox},
+		{chosen: instaBox, setUp: []protocol.SandboxProviderID{boat}, refuse: "InstaBox"},
+		{chosen: boat, setUp: []protocol.SandboxProviderID{instaBox}, refuse: "boat.dev"},
+		{chosen: docker, setUp: []protocol.SandboxProviderID{boat}, want: docker},
+		{chosen: "gone", setUp: []protocol.SandboxProviderID{boat}, refuse: "gone"},
+	} {
+		secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: t.TempDir(), DisableKeychain: true, DisableEnv: true})
+		for _, id := range c.setUp {
+			if err := secrets.Set(id, map[string]string{sandbox.CredAPIKey: "example", sandbox.CredAuthMethod: "oauth", sandbox.CredAccessToken: "example", sandbox.CredRefreshToken: "example"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.UpdatePreferences(t.Context(), json.RawMessage(`{"crewSandboxProvider":"`+string(c.chosen)+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{store: db, sandboxes: sandbox.NewRegistry(secrets)}
+		got, err := s.crewSandboxProvider(t.Context())
+		if got != c.want || (err != nil) != (c.refuse != "") || err != nil && !strings.Contains(err.Error(), "set to "+c.refuse+",") {
+			t.Errorf("%q with %v set up = %q, %v", c.chosen, c.setUp, got, err)
+		}
 	}
 }

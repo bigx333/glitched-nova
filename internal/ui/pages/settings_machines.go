@@ -321,6 +321,18 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	crewVMSig := prefIntSignal(st, func() int {
 		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
 	})
+	crewProviders := append([]protocol.SandboxProviderID{""}, canonicalSandboxOrder...)
+	crewProviderLabels := []string{"Automatic"}
+	for _, id := range canonicalSandboxOrder {
+		crewProviderLabels = append(crewProviderLabels, protocol.SandboxProviderShortName(id))
+	}
+	var automatic []string
+	for _, id := range protocol.AutomaticCrewProviders {
+		automatic = append(automatic, protocol.SandboxProviderShortName(id))
+	}
+	crewProviderSig := prefIntSignal(st, func() int {
+		return slices.Index(crewProviders, st.Preferences.CrewSandboxProvider)
+	})
 	clone := newPrefDraft(st, func() string { return st.Preferences.CloneFolder })
 	worktree := newPrefDraft(st, func() string { return st.Preferences.WorktreeFolder })
 
@@ -385,6 +397,33 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 					})
 			},
 		)
+		ui.Show(func() bool {
+			st.Track(state.DomainConnection, state.DomainData)
+			return st.DaemonInfo != nil && slices.Contains(st.DaemonInfo.Capabilities, protocol.CapabilityCrewSandboxProvider)
+		}, func() {
+			settingRowItem(
+				"dev-crew-provider",
+				"New crew machines",
+				"Which provider makes the VM of a new crew thread. If the one you choose refuses, Nova says so and doesn't use another. Automatic takes the first of these that is set up: "+strings.Join(automatic, ", ")+".",
+				"crew vm sandbox provider automatic boat instabox docker",
+				q,
+				pal,
+				func() {
+					setSegmented(crewProviderSig, crewProviderLabels...).
+						Key("set-crew-provider").
+						Label("New crew machines").
+						OnChange(func() {
+							if i := crewProviderSig.Peek(); i >= 0 && i < len(crewProviders) {
+								st.SaveCrewSandboxProvider(crewProviders[i], func(err error) {
+									if err != nil {
+										crewProviderSig.Set(slices.Index(crewProviders, st.Preferences.CrewSandboxProvider))
+									}
+								})
+							}
+						})
+				},
+			)
+		})
 		settingRowItem(
 			"dev-sandbox-git-creds",
 			"Forward GitHub credentials to sandboxes",

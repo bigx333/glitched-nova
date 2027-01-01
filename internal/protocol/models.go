@@ -1838,6 +1838,10 @@ type AppPreferences struct {
 	FavoriteModelIDs    []string         `json:"favoriteModelIds,omitempty"`
 	CompactAtOverrides  map[string]int64 `json:"compactAtOverrides,omitempty"`
 
+	// CrewSandboxProvider makes the VMs of new crew threads that name no machine.
+	// Empty lets the hub choose. It has a save of its own, as SandboxDefaultSizes do.
+	CrewSandboxProvider SandboxProviderID `json:"crewSandboxProvider,omitempty"`
+
 	// Notifications & Sounds
 	SystemNotifications bool   `json:"systemNotifications"`
 	CompletionSound     string `json:"completionSound"` // "" | "chime" | "bloom" | ...
@@ -2277,6 +2281,13 @@ type SandboxSizeSpec struct {
 
 // CapabilitySandboxDefaultSizes means the hub applies per-provider size preferences.
 const CapabilitySandboxDefaultSizes = "sandbox-default-sizes"
+
+// AutomaticCrewProviders are tried in this order while AppPreferences.CrewSandboxProvider
+// is empty. InstaBox comes before Boat, which allows only so many starts a day.
+var AutomaticCrewProviders = []SandboxProviderID{SandboxProviderInstaBox, SandboxProviderBoat, SandboxProviderDocker}
+
+// CapabilityCrewSandboxProvider means the hub follows AppPreferences.CrewSandboxProvider.
+const CapabilityCrewSandboxProvider = "crew-sandbox-provider"
 
 // SandboxCapabilities advertises features supported by a sandbox provider adapter.
 type SandboxCapabilities struct {

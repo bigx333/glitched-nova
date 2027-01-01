@@ -1465,7 +1465,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess, protocol.CapabilitySandboxDefaultSizes, protocol.CapabilityPlanAccess, protocol.CapabilityThreadPulls}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess, protocol.CapabilitySandboxDefaultSizes, protocol.CapabilityCrewSandboxProvider, protocol.CapabilityPlanAccess, protocol.CapabilityThreadPulls}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}

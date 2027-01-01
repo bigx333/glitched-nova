@@ -436,6 +436,34 @@ func TestCrewStartFails(t *testing.T) {
 	}
 }
 
+// A chosen provider that isn't set up never hands crew on to another one.
+func TestCrewStayWithTheChosenProvider(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	choose := func(id string) {
+		t.Helper()
+		if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":"` + id + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choose("instabox")
+	agent := f.agent(t, f.captain.ID)
+	_, err := agent.CaptainCrewStart(t.Context(), crewParams("Painter"))
+	wantRefusal(t, "no InstaBox account", err, protocol.ErrCodePrecondition, "set to InstaBox", "Settings > Machines & sandboxes")
+	if got := f.places(t, f.captain.ID); len(got) != 0 {
+		t.Fatalf("crew after the refusal: %v", got)
+	}
+	close(f.adapter.gate)
+	named := crewParams("Named")
+	named.HostID = "cloud:boat"
+	if th := f.spawn(t, named); !strings.HasPrefix(th.HostID, "sbx_boat_") {
+		t.Errorf("crew for Boat runs on %q", th.HostID)
+	}
+	choose("")
+	if th := f.spawn(t, crewParams("Painter")); !strings.HasPrefix(th.HostID, "sbx_boat_") {
+		t.Errorf("with Automatic, crew runs on %q", th.HostID)
+	}
+}
+
 func TestCrewVMLimit(t *testing.T) {
 	f := newCrewFixture(t, 2)
 	if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewVmLimit":2}`)}); err != nil {

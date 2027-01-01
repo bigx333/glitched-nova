@@ -115,6 +115,18 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 		t.Fatalf("unrelated save changed the other window's size to %q", got)
 	}
 
+	// Nor another choice of who makes the crew's VMs, which may cost money.
+	prefs.CrewSandboxProvider = protocol.SandboxProviderBoat
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"crewSandboxProvider":"docker"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.UpdateSettings(ctx, prefs); err != nil {
+		t.Fatal(err)
+	}
+	if got := hubPrefs().CrewSandboxProvider; got != protocol.SandboxProviderDocker {
+		t.Fatalf("unrelated save changed the crew provider to %q", got)
+	}
+
 	// The worktree folder is saved alone; the others don't put the old one back.
 	folder := t.TempDir()
 	if err := backend.SetWorktreeFolder(ctx, folder); err != nil {
