@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -57,6 +58,36 @@ func (h *sleepyHub) idle(d time.Duration) (asleep bool) {
 	return host.Status == protocol.HostStatusStopped
 }
 
+// watch returns a wait for the end of the next turn, by when the hub has also had what
+// the machine told of it. Until then each event is activity there, which keeps the
+// machine up however late the hub thinks it is.
+func (h *sleepyHub) watch() (awaitTurnEnd func()) {
+	h.t.Helper()
+	live := h.hub.Engine().Hub().Subscribe(orchestrator.EventFilter{ThreadID: h.thread})
+	h.t.Cleanup(live.Close)
+	return func() {
+		h.t.Helper()
+		timeout := time.After(30 * time.Second)
+		for ended := ""; ; {
+			select {
+			case ev, ok := <-live.Events():
+				if !ok {
+					h.t.Fatal("the hub's events ended")
+				}
+				if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd {
+					ended = ev.Delta.RunID
+				}
+				// The machine sends the thread as it is after the run last.
+				if ended != "" && ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && ev.Hint.Scopes.RunID == ended {
+					return
+				}
+			case <-timeout:
+				h.t.Fatal("the hub didn't hear of the turn's end")
+			}
+		}
+	}
+}
+
 // Three rounds of review with pauses of 15 minutes need the one start that woke the
 // machine, and then it stops.
 func TestReviewRoundsNeedOneStart(t *testing.T) {
@@ -65,11 +96,12 @@ func TestReviewRoundsNeedOneStart(t *testing.T) {
 	_, kirk := h.sender()
 	h.sleep()
 	h.box.finish <- nil
+	awaitTurnEnd := h.watch()
 	for i := range 3 {
 		text := fmt.Sprintf("Round %d", i)
 		h.tell(kirk, text, "")
 		waitUntil(t, text, func() bool { return told(t, h.cli, h.thread, text) == 1 })
-		h.awaitTurnEnd()
+		awaitTurnEnd()
 		if h.idle(15 * time.Minute) {
 			t.Fatalf("asleep after round %d", i)
 		}
@@ -108,9 +140,10 @@ func TestIdleTimeByTheStartsLeft(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			awaitTurnEnd := h.watch()
 			h.send(protocol.MessageSendParams{Text: "hello"})
 			h.awaitArrived("hello")
-			h.awaitTurnEnd()
+			awaitTurnEnd()
 			if h.idle(c.stays) {
 				t.Errorf("asleep after %v", c.stays)
 			}
