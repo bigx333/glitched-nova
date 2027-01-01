@@ -101,6 +101,114 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 	}
 }
 
+// The machine gives a Captain the picked access, but its reply gets lost. The hub asks
+// again and records it, unless the user has chosen anew since.
+func TestTheHubLearnsOfAnAccessWhoseReplyWasLost(t *testing.T) {
+	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for _, c := range []struct {
+		name string
+		then func(t *testing.T, h *sleepyHub) // Before the hub reaches the machine again.
+		want protocol.PermissionMode
+	}{
+		{name: "confirmed", want: full},
+		{name: "the hub's record has changed", want: ask, then: func(t *testing.T, h *sleepyHub) {
+			if err := h.hub.Store().SetRemoteCaptainMode(t.Context(), h.thread, ask); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "the thread has another", want: plan, then: func(t *testing.T, h *sleepyHub) {
+			mode := plan
+			if _, err := h.peer.Store().UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &mode}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			link := newSilentLink(t)
+			h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link, planTurn())
+			ctx := t.Context()
+			mode, hub := plan, h.hub.Store()
+			if _, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &mode}); err != nil {
+				t.Fatal(err)
+			}
+			h.send(protocol.MessageSendParams{Text: "plan it"})
+			waitUntil(t, "the plan", func() bool { return len(h.open()) == 1 })
+			card := h.open()[0]
+			if err := hub.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: h.hostID, PermissionMode: plan, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: h.thread, Kind: protocol.ThreadKindCaptain}}}); err != nil {
+				t.Fatal(err)
+			}
+
+			// The connection breaks once the machine has the answer.
+			link.loseReply.Store(true)
+			if _, err := h.cli.RequestResolve(ctx, protocol.RequestResolveParams{ID: card.ID, ThreadID: h.thread, HostID: h.hostID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: full}}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 })
+			if r, err := hub.RemoteCaptain(ctx, h.thread); err != nil || r.PermissionMode != plan {
+				t.Errorf("without the reply, the hub has %q, %v", r.PermissionMode, err)
+			}
+			waitUntil(t, "the access there", func() bool {
+				th, err := h.peer.Store().GetThread(ctx, h.thread)
+				return err == nil && th.PermissionMode == full
+			})
+			if c.then != nil {
+				c.then(t, h)
+			}
+			link.down.Store(false)
+			waitUntil(t, "the second try", func() bool { return len(h.waiting()) == 0 })
+			if r, err := hub.RemoteCaptain(ctx, h.thread); err != nil || r.PermissionMode != c.want {
+				t.Errorf("the hub has %q, want %q, %v", r.PermissionMode, c.want, err)
+			}
+			if n := len(h.resolutions()); n != 1 {
+				t.Errorf("the agent got %d answers", n)
+			}
+		})
+	}
+}
+
+// The same for a machine of the user's own, where nothing else waits for it.
+func TestTheHubLearnsOfAnAccessFromAMachineThatIsNoSandbox(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	agent := provider.NewMockAdapter(planTurn())
+	hub, peer, link := startTestServer(t), startTestServer(t, agent), newSilentLink(t)
+	go link.serve(strings.TrimPrefix(peer.URL(), "http://"))
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: "http://" + link.Addr().String(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: host.ID, Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Store().SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: host.ID, PermissionMode: plan, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: th.ID, Kind: protocol.ThreadKindCaptain}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "plan it"}); err != nil {
+		t.Fatal(err)
+	}
+	var cards []protocol.RuntimeRequest
+	waitUntil(t, "the plan", func() bool {
+		cards, err = peer.Store().ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID, Status: protocol.RequestStatusPending})
+		return err == nil && len(cards) == 1
+	})
+	link.loseReply.Store(true)
+	if _, err := user.RequestResolve(ctx, protocol.RequestResolveParams{ID: cards[0].ID, ThreadID: th.ID, HostID: host.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: full}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := hub.Store().RemoteCaptain(ctx, th.ID); err != nil || r.PermissionMode != plan {
+		t.Errorf("without the reply, the hub has %q, %v", r.PermissionMode, err)
+	}
+	link.down.Store(false)
+	waitUntil(t, "the access", func() bool {
+		r, err := hub.Store().RemoteCaptain(ctx, th.ID)
+		return err == nil && r.PermissionMode == full
+	})
+}
+
 // An answer that waited for its machine and is refused there says why.
 func TestAWaitingPlanAnswerThatIsRefusedSaysWhy(t *testing.T) {
 	t.Parallel()

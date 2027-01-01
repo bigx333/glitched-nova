@@ -73,15 +73,27 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	p.CommandID = commandID
 	send := func(ctx context.Context) (any, error) { return s.sendToHost(ctx, hostID, p, nil) }
 	keep := func() (any, error) { return s.keepMessage(ctx, hostID, p) }
+	var had protocol.PermissionMode // See store.WaitingAnswer.
 	if answer != nil {
-		send = func(ctx context.Context) (any, error) { return s.sendAnswer(ctx, hostID, commandID, *answer) }
-		keep = func() (any, error) { return s.keepAnswer(ctx, hostID, commandID, *answer) }
+		if answer.Resolution.Access != "" {
+			captain, err := s.store.RemoteCaptain(ctx, p.ThreadID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			had = captain.PermissionMode
+		}
+		send = func(ctx context.Context) (any, error) { return s.sendAnswer(ctx, hostID, commandID, *answer, "") }
+		keep = func() (any, error) { return s.keepAnswer(ctx, hostID, commandID, *answer, had) }
 	}
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil || h.Kind != protocol.HostKindSandbox {
 		if err != nil {
 			return nil, err
 		}
-		return send(ctx)
+		res, err := send(ctx)
+		if had != "" && s.unreachable(ctx, err) && !errors.Is(err, client.ErrNotSent) {
+			return keep() // The hub has to learn what became of it.
+		}
+		return res, err
 	}
 	if answer == nil && strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
 		return nil, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)

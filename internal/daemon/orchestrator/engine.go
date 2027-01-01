@@ -2358,6 +2358,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+	p.Resolution.AccessGiven = false // That isn't for the one who answers to say.
 	resCopy := existing.Shown(p.Resolution)
 
 	// If env_request provides env values, validate names & optional git-ignored
@@ -2556,10 +2557,14 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		took := e.giveOwnAnswer(ctx, resolved, resCopy)
 		if as != nil && resCopy.Access != "" {
 			as.mu.Lock()
-			if as.givenPlan == resolved.ID {
-				resolved.AccessGiven = resCopy.Access
-			}
+			given := as.givenPlan == resolved.ID
 			as.mu.Unlock()
+			if given {
+				resolved.AccessGiven = resCopy.Access
+				if err := e.store.NoteAccessGiven(ctx, resolved.ID); err != nil { // The reply still says it.
+					log.Printf("orchestrator: note the access given with plan %s: %v", resolved.ID, err)
+				}
+			}
 		}
 		// A permission cannot be delivered later. For example, ACP may
 		// have cancelled a stale card with no one-time approval option.

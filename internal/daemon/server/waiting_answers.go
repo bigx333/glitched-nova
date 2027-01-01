@@ -26,8 +26,9 @@ var (
 	errCredentialsGone = errors.New("The hub no longer has the credentials. Discard this and enter them again.")
 )
 
-// sendAnswer sends an answer to a card on hostID, which has to be awake.
-func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+// sendAnswer sends an answer to a card on hostID, which has to be awake. had is the
+// CaptainHad of one that has waited.
+func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams, had protocol.PermissionMode) (res protocol.RequestResolveResult, err error) {
 	var captain store.RemoteCaptain
 	if p.Resolution.Access != "" {
 		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a Captain's access go one at a time.
@@ -57,8 +58,21 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	if err == nil && captain.HostID != "" && p.Resolution.Access != "" && res.AccessGiven == p.Resolution.Access {
 		// The hub has to know what a Captain there may do now.
 		err = s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, captain.PermissionMode, res.AccessGiven)
+	} else if err == nil && captain.HostID != "" && had != "" && res.Answered && res.Resolution != nil && res.Resolution.AccessGiven && res.Resolution.Access == p.Resolution.Access {
+		err = s.accessGivenBefore(ctx, hostID, p, had)
 	}
 	return res, err
+}
+
+// accessGivenBefore records the access that a Captain got with this very answer when
+// its reply was lost. A choice of the user since then counts more: the hub's record is
+// another by then, or the Captain's thread has another.
+func (s *Server) accessGivenBefore(ctx context.Context, hostID string, p protocol.RequestResolveParams, had protocol.PermissionMode) error {
+	var now protocol.Thread
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &now); err != nil || now.PermissionMode != p.Resolution.Access {
+		return err
+	}
+	return s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, had, p.Resolution.Access)
 }
 
 // takesPlanAccess refuses a machine that would carry out a plan with another
@@ -92,7 +106,7 @@ func (s *Server) sendWaiting(ctx context.Context, m *store.WaitingMessage) error
 			return errCredentialsGone
 		}
 	}
-	res, err := s.sendAnswer(ctx, m.HostID, m.Params.CommandID, p)
+	res, err := s.sendAnswer(ctx, m.HostID, m.Params.CommandID, p, m.Answer.CaptainHad)
 	if err == nil && res.AlreadyAnswered {
 		return errAnsweredBefore
 	}
@@ -111,8 +125,9 @@ func (s *Server) answerInMemory(commandID string) (protocol.RequestResolveParams
 	return p, ok
 }
 
-// keepAnswer keeps an answer, unless the card has one that waits already.
-func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+// keepAnswer keeps an answer, unless the card has one that waits already. had is its
+// CaptainHad.
+func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams, had protocol.PermissionMode) (res protocol.RequestResolveResult, err error) {
 	ctx = context.WithoutCancel(ctx)
 	unlock, err := s.engine.LockThread(ctx, p.ThreadID) // as in keepMessage
 	if err != nil {
@@ -136,7 +151,7 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 			return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, w.Answer.Resolution), AlreadyAnswered: w.Params.CommandID != commandID}, nil
 		}
 	}
-	stored := store.WaitingAnswer{RequestResolveParams: p}
+	stored := store.WaitingAnswer{RequestResolveParams: p, CaptainHad: had}
 	if card.AsksSecret() {
 		stored.InMemory = true
 		stored.Resolution = card.Shown(p.Resolution)
