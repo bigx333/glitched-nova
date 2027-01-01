@@ -128,7 +128,8 @@ func TestInstaBoxLeaseLastsAsLongAsTheIdleTime(t *testing.T) {
 // ended only its idle time.
 func TestInstaBoxMachineGivesUpTheTimeForItsWork(t *testing.T) {
 	t.Parallel()
-	h := newSleepyHub(t, protocol.SandboxProviderInstaBox, provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
+	h := newSleepyHub(t, protocol.SandboxProviderInstaBox,
+		provider.MockTurnScript{TextChunks: []string{"done"}}, provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
 	ctx, now := t.Context(), time.Now().UTC()
 	check := func(when string, after time.Duration, want int32) {
 		t.Helper()
@@ -137,8 +138,15 @@ func TestInstaBoxMachineGivesUpTheTimeForItsWork(t *testing.T) {
 			t.Errorf("%s the machine has %d s, want %d", when, got, want)
 		}
 	}
+	h.send(protocol.MessageSendParams{Text: "quick"})
+	h.awaitArrived("quick")
+	h.awaitTurnEnd()
+	awaitPeerEvents(t, ctx, h.cli, h.peer, h.hostID)
+	now = time.Now().UTC()
+	check("just after a message, which may not have started its run,", 0, 2*60*60)
 	h.send(protocol.MessageSendParams{Text: "work"})
-	h.awaitArrived("work")
+	h.awaitArrived("quick", "work")
+	now = time.Now().UTC()
 	check("at work", 0, 2*60*60)
 	if _, err := h.cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"sandboxAutoSleepMinutes":20}`)}); err != nil {
 		t.Fatal(err)

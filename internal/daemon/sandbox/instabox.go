@@ -524,7 +524,7 @@ func (a *InstaBoxAdapter) KeepAlive(ctx context.Context, creds map[string]string
 		return got.ExpiresAt, err
 	}
 	ends, err := take()
-	if err != nil || time.Until(ends) < time.Duration(lease)*time.Second+time.Minute {
+	if err != nil || lease == maxInstaBoxLease || time.Until(ends) < time.Duration(lease)*time.Second+time.Minute {
 		return err
 	}
 	// The longer one from before still holds. InstaBox's docs don't say whether it may.
