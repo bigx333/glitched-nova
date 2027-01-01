@@ -52,6 +52,7 @@ func (s *Server) threadFacts(ctx context.Context, threads []protocol.Thread) {
 			remote = append(remote, threads[i].ID)
 		} else if s.engine != nil {
 			s.engine.AddLiveFacts(&threads[i])
+			threads[i].LivePermissionMode = s.livePermissionMode(threads[i])
 		}
 		if threads[i].CaptainID != "" {
 			captains[threads[i].ID] = threads[i].CaptainID

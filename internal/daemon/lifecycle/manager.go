@@ -35,6 +35,8 @@ const (
 	DefaultInitialRetryBackoff = 500 * time.Millisecond
 	// DefaultMaxRetryBackoff caps the early-crash retry backoff.
 	DefaultMaxRetryBackoff = 10 * time.Second
+	// ShutdownTimeout is how long Nova gives the daemon to drain running turns.
+	ShutdownTimeout = 10 * time.Second
 	// DefaultStopGrace is the SIGTERM grace period before SIGKILL escalation.
 	DefaultStopGrace = 5 * time.Second
 	// DefaultStopWait is how long Stop waits for a daemon that is shutting down

@@ -59,11 +59,7 @@ func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayl
 		return nil // Someone named it.
 	}
 	// Beside the thread's lane, which the turn waits in.
-	e.workersWG.Add(1)
-	go func() {
-		defer e.workersWG.Done()
-		e.writeTitle(ctx, thread, p.Prompt)
-	}()
+	e.goWorker(func() { e.writeTitle(ctx, thread, p.Prompt) })
 	return nil
 }
 

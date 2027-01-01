@@ -254,7 +254,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 
 	<-ctx.Done()
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {
 		return fmt.Errorf("shutdown daemon: %w", err)

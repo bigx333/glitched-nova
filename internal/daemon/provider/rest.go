@@ -61,8 +61,6 @@ func (s *claudeSession) Rest() Resting {
 		return Resting{Why: whyTask}
 	case s.crons > 0 || time.Now().Before(s.wakesUntil):
 		return Resting{Why: whyTimer}
-	case s.granted:
-		return Resting{Why: whyGranted}
 	}
 	return Resting{Rights: SessionRights{Allowed: slices.Sorted(maps.Keys(s.allowedTools)), Mode: s.grantedMode}}
 }
@@ -265,42 +263,6 @@ func (s *claudeSession) followTimerLocked(tool string) {
 		s.crons++
 	case "CronDelete":
 		s.crons = max(0, s.crons-1)
-	}
-}
-
-// noteRightsLocked takes note of what an answer allows the session from now
-// on. What isn't for the session only is in the settings, where the next
-// process finds it.
-func (s *claudeSession) noteRightsLocked(updates any) {
-	raw, _ := json.Marshal(updates)
-	var all []struct {
-		Type        string `json:"type"`
-		Destination string `json:"destination"`
-		Mode        string `json:"mode"`
-		Rules       []struct {
-			ToolName string `json:"toolName"`
-		} `json:"rules"`
-	}
-	if json.Unmarshal(raw, &all) != nil {
-		s.granted = true
-		return
-	}
-	for _, u := range all {
-		if u.Destination != "session" {
-			continue
-		}
-		switch u.Type {
-		case "setMode":
-			s.grantedMode = u.Mode
-		case "addRules":
-			for _, r := range u.Rules {
-				if !s.allowedTools[strings.TrimSpace(r.ToolName)] {
-					s.granted = true
-				}
-			}
-		default:
-			s.granted = true
-		}
 	}
 }
 

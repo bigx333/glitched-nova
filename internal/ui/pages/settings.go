@@ -157,7 +157,7 @@ type settingsPageState struct {
 	NewSandboxSnapshot      *ui.Signal[string]
 	NewSandboxRepoURL       *ui.Signal[string]
 	SandboxCreating         *ui.Signal[bool]
-	SandboxBusyID           string
+	sandboxStops            state.InFlight
 	SnapshotTargetSandboxID string
 	SnapshotDraftName       string
 	devicesRev              *ui.Signal[int]
