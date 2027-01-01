@@ -1141,7 +1141,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
-				ep.NovadID = s.novadIDAfterSetup(inst.HostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
+				if ep.NovadID == "" {
+					ep.NovadID = s.novadIDAfterSetup(inst.HostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
+				}
 				if serr := s.hostSecrets.saveSetup(inst.HostID, bootEP); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -2241,7 +2243,9 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 		s.noteSetupFailed(ctx, hostID)
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to set up novad: %w", err)
 	}
-	ep.NovadID = s.novadIDAfterSetup(hostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
+	if ep.NovadID == "" {
+		ep.NovadID = s.novadIDAfterSetup(hostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
+	}
 	if err := s.hostSecrets.saveSetup(hostID, ep); err != nil {
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to save its address: %w", err)
 	}

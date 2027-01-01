@@ -191,7 +191,7 @@ func (m instaBoxMachine) instance() (protocol.SandboxInstance, error) {
 	}
 	inst := protocol.SandboxInstance{
 		ID: m.ID, Name: m.Name, ProviderID: protocol.SandboxProviderInstaBox,
-		Platform: "linux", WorkDir: "/data/home", Labels: m.Metadata, Image: m.Template.ID,
+		Platform: "linux", Arch: "amd64", WorkDir: "/data/home", Labels: m.Metadata, Image: m.Template.ID,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, LastError: m.LastError.Code,
 		// A key only sees the machines of its own workspace.
 		ProviderMeta: map[string]string{"access": "owner", instaBoxState: m.State},
