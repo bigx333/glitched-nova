@@ -259,6 +259,7 @@ type Engine struct {
 	stopEpochs   map[string]uint64
 	stoppedRuns  map[string]string // The run of each thread that was last stopped.
 	turnEpochs   map[string]uint64 // The stop count of each thread as its last turn began.
+	askedNow     sync.Map          // Thread ID to askedNow.
 
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
@@ -1505,7 +1506,11 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		}
 		if e.retryingEnd(thread.ID) || delivery == "interrupt" && e.endingWait(thread.ID) {
-			return enqueue()
+			res, err := enqueue()
+			if err == nil && delivery == "interrupt" {
+				e.sendsNext(thread.ID, res.Queued.ID, e.threadStopEpoch(thread.ID))
+			}
+			return res, err
 		}
 		switch delivery {
 		case "queue":
@@ -2854,6 +2859,8 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	defer func() {
 		if err == nil {
 			e.releaseQueue(context.WithoutCancel(ctx), threadID)
+		} else if endNotStored(err) { // It is still in the queue, and the turn was told to stop.
+			e.sendsNext(threadID, itemID, e.threadStopEpoch(threadID))
 		}
 	}()
 
@@ -6104,7 +6111,8 @@ func (e *Engine) publishStored(events []store.StoredEvent) {
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
 // dequeued, if set, runs once that drain has taken the message, or right away
-// when there is no drain.
+// when there is no drain. After a run that didn't complete, only what was to
+// interrupt it goes out, see sendAskedLocked.
 func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
 	if runStatus == protocol.RunStatusCompleted {
 		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
@@ -6135,6 +6143,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if dequeued != nil {
 		dequeued()
 	}
+	e.sendWhatWasAsked(as.threadID)
 	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
 		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
 	}
@@ -6198,8 +6207,9 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 					return
 				}
-				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-				next = nextQueued(queue)
+				if queue, err := e.store.ListQueuedMessages(ctx, threadID); err == nil {
+					next = e.nextToSend(threadID, queue)
+				}
 				if next != nil && next.EditID != "" {
 					e.holdForEdit(ctx, *next)
 					next = nil
@@ -6214,6 +6224,7 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			done(next != nil || told)
 		}
 		if next == nil {
+			e.sendAskedLocked(ctx, threadID) // It may have been sent after a stop.
 			return
 		}
 		e.sendQueuedLocked(ctx, projectID, *next)
@@ -7045,6 +7056,7 @@ func (e *Engine) endBeforeDispatch(thread protocol.Thread, runID string, status 
 	}
 	e.syncKeepAwake()
 	e.notifyThreadRunEnd(thread.ID, runID, status, reason)
+	e.sendWhatWasAsked(thread.ID)
 	return true
 }
 
