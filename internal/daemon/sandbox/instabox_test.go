@@ -283,3 +283,61 @@ func TestInstaBoxCredentials(t *testing.T) {
 	}
 	saved("ibk_offline_secret")
 }
+
+// A slow check of a key doesn't undo what the user did during it.
+func TestSlowCredentialCheckUndoesNothing(t *testing.T) {
+	const slow, quick = "ibk_slow_secret", "ibk_quick_secret"
+	id := protocol.SandboxProviderInstaBox
+	params := func(key string) protocol.SandboxSetCredentialsParams {
+		return protocol.SandboxSetCredentialsParams{ProviderID: id, APIKey: key}
+	}
+	for name, test := range map[string]struct {
+		meanwhile func(r *Registry, hangUp func()) error
+		want      string
+	}{
+		"another key": {func(r *Registry, _ func()) error {
+			_, err := r.SetCredentials(context.Background(), params(quick))
+			return err
+		}, quick},
+		"removed":              {func(r *Registry, _ func()) error { return r.DeleteCredentials(id) }, ""},
+		"the app has gone off": {func(_ *Registry, hangUp func()) error { hangUp(); return nil }, "ibk_old_secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked, answer := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-API-Key") == slow {
+					close(asked)
+					<-answer
+				}
+				fmt.Fprint(w, `{"machines":[]}`)
+			}))
+			defer srv.Close()
+			store := NewSecretStoreWithOptions(SecretStoreOptions{DataDir: t.TempDir(), DisableKeychain: true, EnvLookup: func(string) string { return "" }})
+			if err := store.Set(id, map[string]string{CredAPIKey: "ibk_old_secret"}); err != nil {
+				t.Fatal(err)
+			}
+			a := NewInstaBoxAdapter()
+			a.BaseURL = srv.URL + "/v1"
+			r := NewRegistry(store, a)
+			ctx, hangUp := context.WithCancel(t.Context())
+			defer hangUp()
+			saved := make(chan error, 1)
+			go func() {
+				_, err := r.SetCredentials(ctx, params(slow))
+				saved <- err
+			}()
+			<-asked
+			err := test.meanwhile(r, hangUp)
+			close(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if <-saved == nil {
+				t.Error("the slow save says that it worked")
+			}
+			if creds, _ := store.Get(id); creds[CredAPIKey] != test.want {
+				t.Error("another key is stored than the user's last choice")
+			}
+		})
+	}
+}
