@@ -633,8 +633,10 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if canonWT == ident.Path {
 		return errors.New("git worktree: refusing to delete primary repository checkout")
 	}
+	halfGone := false
 	if isThere(canonWT) {
-		if !wasMadeHere(canonWT) {
+		made := wasMadeHere(canonWT)
+		if halfGone = !made && m.isHalfDeleted(canonWT); !made && !halfGone {
 			return fmt.Errorf("git worktree: %s wasn't made by Nova, so it stays", canonWT)
 		}
 	} else if !force {
@@ -660,7 +662,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	if hasRiftMarker(canonWT) {
-		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood); err != nil {
+		if err := m.runner.folders.alone(ctx, canonWT, func() error { return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood) }); err != nil {
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))
@@ -681,13 +683,19 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	args = append(args, "--", canonWT)
 
 	remove := func() error {
-		open, err := m.runner.folders.shut(ctx, canonWT)
-		if err != nil {
+		return m.runner.folders.alone(ctx, canonWT, func() error {
+			if halfGone {
+				return os.RemoveAll(canonWT)
+			}
+			if err := m.noteDeletion(canonWT); err != nil {
+				return err
+			}
+			_, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...)
+			if wasMadeHere(canonWT) { // It can be deleted as before.
+				_ = os.Remove(m.deletionPath(canonWT))
+			}
 			return err
-		}
-		defer open()
-		_, _, err = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...)
-		return err
+		})
 	}
 	if err := remove(); err != nil && !m.isGone(ctx, ident.Path, canonWT) {
 		if force || !m.legacyMarkerOnlyObstruction(ctx, canonWT) {
@@ -717,6 +725,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
+	_ = os.Remove(m.deletionPath(canonWT))
 
 	if deleteBranch && branchToDelete != "" {
 		validBranch, berr := validateGitRef("branch", branchToDelete)

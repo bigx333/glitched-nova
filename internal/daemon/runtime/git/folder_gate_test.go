@@ -98,6 +98,59 @@ func TestDeleteAWorktreeThatIsHalfGone(t *testing.T) {
 	}
 }
 
+// Another program, such as a dev server, can keep git from emptying the folder. Git
+// forgets the worktree all the same, and Nova has to finish once that program is done.
+func TestDeleteAWorktreeInUseByAnotherProgram(t *testing.T) {
+	m, wt, admin, _ := busyWorktree(t)
+	busy := filepath.Join(wt.Path, "build")
+	if err := os.MkdirAll(filepath.Join(busy, "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(busy, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(busy, 0o755) })
+	if err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{Force: true}); err == nil {
+		t.Skip("this user can delete anything")
+	}
+	if isThere(admin) || !isThere(wt.Path) {
+		t.Fatal("git left something else")
+	}
+	if err := os.Chmod(busy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// What is in the folder now can be new, so without force Nova asks.
+	err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{})
+	var ask *protocol.RPCError
+	if !errors.As(err, &ask) || !isThere(busy) {
+		t.Fatalf("without force: %v", err)
+	}
+	if err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{Force: true}); err != nil || isThere(wt.Path) {
+		t.Fatalf("again: %v", err)
+	}
+	// The same path is nobody's now.
+	if err := os.MkdirAll(wt.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{Force: true}); err == nil || !isThere(wt.Path) {
+		t.Errorf("a folder that isn't Nova's was deleted: %v", err)
+	}
+}
+
+// Git keeps a worktree that the user locked, and so it isn't gone.
+func TestDeleteALockedWorktreeWithoutItsFolder(t *testing.T) {
+	m, wt, _, _ := busyWorktree(t)
+	if _, _, err := m.runner.Run(t.Context(), wt.RepoPath, PriorityInteractive, nil, "worktree", "lock", wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{Force: true}); err == nil {
+		t.Error("a locked worktree counts as deleted")
+	}
+}
+
 func TestFolderGate(t *testing.T) {
 	t.Parallel()
 	var g folderGate

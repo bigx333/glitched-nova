@@ -460,6 +460,27 @@ func (m *WorktreeManager) Adopt(ctx context.Context, stored []protocol.Worktree)
 	}
 }
 
+// deletionPath is there while Nova deletes the worktree at path. Git deletes its entry,
+// which has Nova's mark, also if another program keeps the folder from going.
+func (m *WorktreeManager) deletionPath(path string) string {
+	return strings.TrimSuffix(m.archiveMetadataPath(path), ".json") + ".deleting"
+}
+
+func (m *WorktreeManager) noteDeletion(path string) error {
+	at := m.deletionPath(path)
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(at, nil, 0o600)
+}
+
+// isHalfDeleted reports whether the folder at path is what was left of a worktree that
+// Nova was deleting. It is no checkout any more.
+func (m *WorktreeManager) isHalfDeleted(path string) bool {
+	dir, ok := ownGitDir(path)
+	return isThere(m.deletionPath(path)) && !(ok && isThere(dir))
+}
+
 // isGone reports whether neither the folder of a worktree is there, nor git knows
 // it, such as after a deletion that ended half way.
 func (m *WorktreeManager) isGone(ctx context.Context, repo, path string) bool {

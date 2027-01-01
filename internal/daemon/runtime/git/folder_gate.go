@@ -83,6 +83,16 @@ func (g *folderGate) shut(ctx context.Context, worktree string) (open func(), er
 	return open, nil
 }
 
+// alone runs do while no command of Nova's is in a worktree.
+func (g *folderGate) alone(ctx context.Context, worktree string, do func() error) error {
+	open, err := g.shut(ctx, worktree)
+	if err != nil {
+		return err
+	}
+	defer open()
+	return do()
+}
+
 // when waits until ready, which runs with the lock held.
 func (g *folderGate) when(ctx context.Context, ready func() bool) error {
 	for {
