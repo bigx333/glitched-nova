@@ -105,6 +105,79 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 	}
 }
 
+// What a subagent still writes while the threads are stopped is asked about, and
+// the subagents before it are still there.
+func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t)
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	project, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: project.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subagents []protocol.Thread
+	for range 2 {
+		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var th protocol.Thread
+		eventually(t, 8*time.Second, func() bool {
+			th, _ = srv.Store().GetThread(ctx, got.Thread.ID)
+			return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+		}, "the subagent did not settle")
+		subagents = append(subagents, th)
+	}
+	last := subagents[1]
+	srv.Engine().AddOnThreadStop(func(id string) string {
+		if id == last.ID {
+			if err := os.WriteFile(filepath.Join(last.WorktreePath, "late.go"), []byte("package x\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+		return ""
+	})
+	var agreed protocol.ThreadDeletePreviewResult
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &agreed); err != nil {
+		t.Fatal(err)
+	}
+	yes := protocol.ThreadDeleteParams{ID: parent.ID}
+	for _, l := range agreed.Losses {
+		yes.Agreed = append(yes.Agreed, l.ID)
+	}
+	_, err = user.ThreadDeleteWith(ctx, yes)
+	losses := protocol.WorkLossesToConfirm(err)
+	if len(losses) == 0 || !strings.Contains(err.Error(), "late.go") {
+		t.Fatalf("got %v, want a question about the late file", err)
+	}
+	for _, th := range append(subagents, *parent) {
+		if _, err := srv.Store().GetThread(ctx, th.ID); err != nil {
+			t.Errorf("%s is gone: %v", th.ID, err)
+		}
+	}
+	if _, err := os.Stat(subagents[0].WorktreePath); err != nil {
+		t.Errorf("the folder of the first is gone: %v", err)
+	}
+	for _, l := range losses {
+		yes.Agreed = append(yes.Agreed, l.ID)
+	}
+	if _, err := user.ThreadDeleteWith(ctx, yes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(last.WorktreePath); !os.IsNotExist(err) {
+		t.Errorf("the folder of the last is left: %v", err)
+	}
+}
+
 // subagentBeyond has a machine start a subagent of its thread on a further one,
 // with a file that is only there. It returns the file.
 func subagentBeyond(t *testing.T, on *server.Server, parentID string) (file string) {

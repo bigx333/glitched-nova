@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/daemon/store"
@@ -197,6 +198,43 @@ func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCre
 	}
 	started, err := s.startSubagent(ctx, start)
 	return started.Thread, err
+}
+
+// holdForDeletion keeps rollbacks out of a thread and of all subagents that go
+// with it, so that none of them changes between the check and the deletion. It
+// returns the subagents that are on this machine.
+func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Context, here []string, release func(), err error) {
+	var releases []func()
+	release = func() {
+		for _, r := range releases {
+			r()
+		}
+	}
+	queue := []string{id}
+	for i := 0; i < len(queue); i++ {
+		// It first, so that no rollback starts in it once its subagents are known.
+		var r func()
+		if ctx, r, err = s.engine.HoldForDeletion(ctx, queue[i]); err != nil {
+			release()
+			return ctx, nil, func() {}, err
+		}
+		releases = append(releases, r)
+		children, err := s.store.ListThreadChildren(ctx, queue[i])
+		if err != nil {
+			release()
+			return ctx, nil, func() {}, err
+		}
+		for _, t := range children {
+			if t.Subagent == nil || slices.Contains(queue, t.ID) {
+				continue
+			}
+			queue = append(queue, t.ID)
+			if !s.isRemoteHost(t.HostID) {
+				here = append(here, t.ID)
+			}
+		}
+	}
+	return ctx, here, release, nil
 }
 
 // Walk only managed subagent edges. Running the normal handlers preserves

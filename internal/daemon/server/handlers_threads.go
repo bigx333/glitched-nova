@@ -3200,13 +3200,29 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeleteParams) error {
+	ctx, subagents, release, err := s.holdForDeletion(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var th protocol.Thread
-	err := s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
-		goes, err := s.deletionPreview(ctx, []string{p.ID})
-		if err != nil {
-			return err
+	err = s.engine.DeleteThreadRecord(ctx, p.ID, func() error {
+		check := func() error {
+			goes, err := s.deletionPreview(ctx, []string{p.ID})
+			if err != nil {
+				return err
+			}
+			return errUnlessAgreedToAll(p, goes)
 		}
-		if err := errUnlessAgreedToAll(p, goes); err != nil {
+		err := check()
+		if err == nil && len(subagents) > 0 {
+			// Until they stop, they can write something that nobody agreed to lose.
+			for _, id := range append([]string{p.ID}, subagents...) {
+				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id, Teardown: true})
+			}
+			err = check()
+		}
+		if err != nil {
 			return err
 		}
 		th, err = s.store.GetThread(ctx, p.ID)
@@ -4211,11 +4227,23 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 		})
 	}
 
+	cleanCtx, _, release, herr := s.holdForDeletion(cleanCtx, watched.id)
+	if herr != nil {
+		return
+	}
+	defer release()
 	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func() error {
-		if err := errUnlessAgreed(protocol.ThreadDeleteParams{}, s.snapshots.RollbackLosses(watched.id)); err != nil {
+		goes, err := s.deletionPreview(cleanCtx, []string{watched.id})
+		if err != nil {
+			return err
+		}
+		if err := errUnlessAgreedToAll(protocol.ThreadDeleteParams{}, goes); err != nil {
 			return err
 		}
 		_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
+		if err := s.cleanupSubagents(cleanCtx, th, &protocol.ThreadDeleteParams{}); err != nil {
+			return err
+		}
 		s.engine.CleanupThreadMCPConfig(watched.id)
 		s.engine.DeleteThreadSecrets(watched.id)
 		s.engine.WithdrawAsksAbout(cleanCtx, watched.id)

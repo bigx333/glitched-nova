@@ -212,8 +212,16 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 	if err := other.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: parent.ID}, &preview); err != nil {
 		t.Fatal(err)
 	}
-	var tried atomic.Bool
+	var below protocol.ThreadRollbackPreview
+	if err := other.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: child.Thread.ID}, &below); err != nil {
+		t.Fatal(err)
+	}
+	var tried, triedBelow atomic.Bool
 	e.srv.Engine().AddOnThreadStop(func(id string) string {
+		if id == parent.ID && !triedBelow.Swap(true) { // The subagent's turn to go comes later.
+			_, err := other.ThreadRollback(ctx, below.Agreed(child.Thread.ID))
+			wantRefusal(t, "rollback in the subagent", err, protocol.ErrCodePrecondition, "being deleted")
+		}
 		if id == child.Thread.ID && !tried.Swap(true) {
 			err := other.Call(ctx, protocol.MethodThreadRollbackUndo, protocol.ThreadRollbackUndoParams{ThreadID: parent.ID, UndoID: undo.ID}, nil)
 			wantRefusal(t, "undo during deletion", err, protocol.ErrCodePrecondition, "being deleted")
@@ -225,8 +233,8 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 	if _, err := e.user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{goes.Losses[0].ID, goes.Losses[1].ID}}); err != nil {
 		t.Fatal(err)
 	}
-	if !tried.Load() {
-		t.Fatal("deletion never stopped the child")
+	if !tried.Load() || !triedBelow.Load() {
+		t.Fatal("deletion never stopped the child, or the parent")
 	}
 	if len(copies(parent.ID))+len(copies(child.Thread.ID)) != 0 {
 		t.Error("the copies are left")

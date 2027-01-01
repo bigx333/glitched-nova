@@ -257,17 +257,54 @@ func errThreadDeleting() error {
 	return protocol.NewRPCError(protocol.ErrCodePrecondition, "this thread is being deleted", false)
 }
 
+type heldForDeletion struct{}
+
+// HoldForDeletion keeps rollback and Undo out of the threads until release. What
+// is called with the context it returns may delete them.
+func (e *Engine) HoldForDeletion(ctx context.Context, threadIDs ...string) (_ context.Context, release func(), err error) {
+	before, _ := ctx.Value(heldForDeletion{}).([]string)
+	var held []string
+	release = func() {
+		for _, id := range held {
+			e.deleting.Delete(id)
+		}
+	}
+	for _, id := range threadIDs {
+		if slices.Contains(before, id) {
+			continue
+		}
+		if _, deleting := e.deleting.LoadOrStore(id, true); deleting {
+			release()
+			return ctx, func() {}, errThreadDeleting()
+		}
+		held = append(held, id)
+	}
+	// Wait for a rollback or Undo that already passed the check under the
+	// thread lock. StopThread and the end of a run need that lock themselves.
+	free := make(chan struct{})
+	go func() {
+		for _, id := range held {
+			e.threadLocks.Lock(id)()
+		}
+		close(free)
+	}()
+	select {
+	case <-free:
+		return context.WithValue(ctx, heldForDeletion{}, slices.Concat(before, held)), release, nil
+	case <-ctx.Done():
+		release()
+		return ctx, func() {}, ctx.Err()
+	}
+}
+
 // DeleteThreadRecord keeps rollback and Undo out while prepare checks what
 // would be lost and tears the thread down. If prepare refuses, both can run again.
 func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, prepare func() error) error {
-	if _, deleting := e.deleting.LoadOrStore(threadID, true); deleting {
-		return errThreadDeleting()
+	ctx, release, err := e.HoldForDeletion(ctx, threadID)
+	if err != nil {
+		return err
 	}
-	defer e.deleting.Delete(threadID)
-
-	// Wait for a rollback or Undo that already passed the check under the
-	// thread lock. StopThread and the end of a run need that lock themselves.
-	e.threadLocks.Lock(threadID)()
+	defer release()
 	if err := prepare(); err != nil {
 		return err
 	}
