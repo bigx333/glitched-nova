@@ -2039,6 +2039,12 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint
 				u.Status, u.Error = protocol.RunStatusFailed, "Usage limit reached"
 			}
 			// One that starts has no turn yet, and that of one that waits has ended.
+			if run.Status == protocol.RunStatusStarting {
+				req.ProjectionStatements = append(req.ProjectionStatements, sqlite.Statement{ // See LatestCheckpointStatus.
+					SQL:  `UPDATE effect_outbox SET payload_json = json_set(payload_json, '$.neverBegan', 1) WHERE thread_id = ? AND kind = ? AND json_extract(payload_json, '$.runId') = ?`,
+					Args: []any{run.ThreadID, EffectTurnStart, run.ID},
+				})
+			}
 			if run.Status == protocol.RunStatusRunning {
 				req.cutTurn(run, asString(more[0]), ended)
 				if dir := asString(more[1]); dir != "" && checkpoint != nil {
@@ -3917,8 +3923,34 @@ func (s *Store) PromoteQueuedMessage(ctx context.Context, threadID, itemID strin
 
 // CreateCheckpoint persists a workspace snapshot checkpoint for a thread turn.
 func (s *Store) CreateCheckpoint(ctx context.Context, cp protocol.Checkpoint) (protocol.Checkpoint, error) {
+	cp, stmt, err := checkpointRow(cp)
+	if err != nil {
+		return protocol.Checkpoint{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt})
+	return cp, err
+}
+
+// StoreTurnCheckpoint stores the checkpoint of a turn, what the turn changed, and that
+// the job for it is done. A restart in between would do the job again, by then maybe
+// with later changes.
+func (s *Store) StoreTurnCheckpoint(ctx context.Context, cp protocol.Checkpoint, td protocol.TurnDiff, job int64) (protocol.Checkpoint, error) {
+	cp, stmt, err := checkpointRow(cp)
+	if err != nil {
+		return protocol.Checkpoint{}, err
+	}
+	td.CheckpointID = cp.ID
+	_, diff, err := turnDiffRow(cp.ThreadID, td)
+	if err != nil {
+		return protocol.Checkpoint{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt, diff, finishedEffect(job, OutboxStatusCompleted)})
+	return cp, err
+}
+
+func checkpointRow(cp protocol.Checkpoint) (protocol.Checkpoint, sqlite.Statement, error) {
 	if cp.ThreadID == "" || cp.TreeSHA == "" {
-		return protocol.Checkpoint{}, fmt.Errorf("%w: threadId and treeSha are required", ErrInvalidInput)
+		return cp, sqlite.Statement{}, fmt.Errorf("%w: threadId and treeSha are required", ErrInvalidInput)
 	}
 	if cp.ID == "" {
 		cp.ID = "cp_" + uuid.NewString()
@@ -3927,17 +3959,11 @@ func (s *Store) CreateCheckpoint(ctx context.Context, cp protocol.Checkpoint) (p
 		cp.CreatedAt = nowUTC()
 	}
 	statsJSON, err := marshalOptionalJSON(cp.Stats)
-	if err != nil {
-		return protocol.Checkpoint{}, err
-	}
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `INSERT INTO checkpoints (id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at)
-			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			Args: []any{cp.ID, cp.ThreadID, cp.RunID, cp.TurnIndex, cp.TreeSHA, cp.BaseSHA, cp.StorePath, statsJSON, timeToInt64(cp.CreatedAt)},
-		},
-	})
-	return cp, err
+	return cp, sqlite.Statement{
+		SQL: `INSERT INTO checkpoints (id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at)
+		      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		Args: []any{cp.ID, cp.ThreadID, cp.RunID, cp.TurnIndex, cp.TreeSHA, cp.BaseSHA, cp.StorePath, statsJSON, timeToInt64(cp.CreatedAt)},
+	}, err
 }
 
 // GetCheckpoint fetches a checkpoint by ID.
@@ -4052,28 +4078,31 @@ func scanCheckpoint(r []any) protocol.Checkpoint {
 
 // CreateTurnDiff stores a turn diff summary row for a thread.
 func (s *Store) CreateTurnDiff(ctx context.Context, threadID string, td protocol.TurnDiff) (protocol.TurnDiff, error) {
+	td, stmt, err := turnDiffRow(threadID, td)
+	if err != nil {
+		return protocol.TurnDiff{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt})
+	return td, err
+}
+
+func turnDiffRow(threadID string, td protocol.TurnDiff) (protocol.TurnDiff, sqlite.Statement, error) {
 	if threadID == "" {
-		return protocol.TurnDiff{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+		return td, sqlite.Statement{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
 	if td.CreatedAt.IsZero() {
 		td.CreatedAt = nowUTC()
 	}
 	statsJSON, err := marshalJSONString(td.Stats)
 	if err != nil {
-		return protocol.TurnDiff{}, err
+		return td, sqlite.Statement{}, err
 	}
 	pathsJSON, err := marshalOptionalJSON(td.ChangedPaths)
-	if err != nil {
-		return protocol.TurnDiff{}, err
-	}
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `INSERT INTO turn_diffs (id, thread_id, turn_index, run_id, checkpoint_id, from_sha, to_sha, summary, stats_json, changed_paths_json, created_at)
-			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			Args: []any{"td_" + uuid.NewString(), threadID, td.TurnIndex, td.RunID, td.CheckpointID, td.FromSHA, td.ToSHA, td.Summary, statsJSON, pathsJSON, timeToInt64(td.CreatedAt)},
-		},
-	})
-	return td, err
+	return td, sqlite.Statement{
+		SQL: `INSERT INTO turn_diffs (id, thread_id, turn_index, run_id, checkpoint_id, from_sha, to_sha, summary, stats_json, changed_paths_json, created_at)
+		      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		Args: []any{"td_" + uuid.NewString(), threadID, td.TurnIndex, td.RunID, td.CheckpointID, td.FromSHA, td.ToSHA, td.Summary, statsJSON, pathsJSON, timeToInt64(td.CreatedAt)},
+	}, err
 }
 
 // ListTurnDiffs lists turn diffs for a thread ordered by turn_index ASC.
