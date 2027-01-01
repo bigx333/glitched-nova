@@ -3,6 +3,7 @@ package thread_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -128,6 +129,15 @@ func TestEarlierStepsBetweenTexts(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 	hub.Settle(t, tt, 60, 480, "Part")
+	// The chat still shows its end as more comes there.
+	hub.Full.Messages = append(hub.Full.Messages, protocol.Message{ID: "next", ThreadID: stepsThread, Role: protocol.RoleAssistant, Status: "complete", Text: "Newest.", CreatedAt: time.Now()})
+	st.Dispatch(func() { hub.Open(st, stepsThread) })
+	for range 60 {
+		tt.Frame()
+	}
+	if box, ok := tt.Find("Newest."); len(hub.Reads) == 0 || !ok || box.Y > 480 {
+		t.Fatalf("the newest message is at %+v (%v)", box, ok)
+	}
 	for range 10 {
 		tt.Scroll(ui.Point{X: 400, Y: 300}, 0, -300)
 		tt.Frame()
