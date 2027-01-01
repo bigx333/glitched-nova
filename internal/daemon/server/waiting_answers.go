@@ -79,7 +79,9 @@ func (s *Server) askAccessGiven(hostID, commandID string, p protocol.RequestReso
 		if _, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); errors.Is(err, hosts.ErrHostNotFound) {
 			return
 		}
-		if known, err := s.accessGiven(ctx, hostID, commandID, p, had); known {
+		known, err := s.accessGiven(ctx, hostID, commandID, p, had)
+		var refused *protocol.RPCError // Such as that the thread is gone. It won't pass.
+		if known || errors.As(err, &refused) && !refused.Retryable && refused.Code != protocol.ErrCodeUnavailable && refused.Code != protocol.ErrCodeTimeout {
 			if err != nil {
 				slog.Error("the access given with a plan", "thread", p.ThreadID, "err", err)
 			}

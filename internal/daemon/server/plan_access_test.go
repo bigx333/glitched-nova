@@ -114,6 +114,7 @@ func TestTheHubLearnsOfAnAccessWhoseReplyWasLost(t *testing.T) {
 		had           protocol.PermissionMode // The hub's record.
 		onHub, there  protocol.PermissionMode // What they have before the hub asks, if that changes.
 		silent, never bool                    // The connection doesn't break. The answer never arrived.
+		gone          bool                    // The thread there, by then.
 		want          protocol.PermissionMode
 	}{
 		{name: "confirmed", had: plan, want: full},
@@ -122,6 +123,7 @@ func TestTheHubLearnsOfAnAccessWhoseReplyWasLost(t *testing.T) {
 		{name: "another choice since", had: plan, onHub: ask, want: ask},
 		{name: "the same choice again", had: plan, onHub: plan, there: plan, want: plan},
 		{name: "the answer never arrived", had: plan, never: true, want: plan},
+		{name: "the thread is gone", had: plan, gone: true, want: plan},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,6 +182,11 @@ func TestTheHubLearnsOfAnAccessWhoseReplyWasLost(t *testing.T) {
 			}
 			if c.never {
 				if _, err := peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET status = 'pending' WHERE id = ?`, Args: []any{cards[0].ID}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.gone {
+				if err := peer.Store().DeleteThread(ctx, th.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
