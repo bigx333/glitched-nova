@@ -521,6 +521,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		s.endReconnect(p.ID)
 		h, err := s.hosts.Disconnect(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -1187,6 +1188,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := firstString(existing.HostID, sandboxHostID(providerID, sandboxID))
+		s.endReconnect(hostID)
 		if providerID == protocol.SandboxProviderBoat && s.hosts != nil {
 			if h, herr := s.store.GetHost(ctx, hostID); herr == nil && h.Sandbox != nil && h.Sandbox.SandboxID == sandboxID && h.Sandbox.ProviderID == providerID {
 				cached, ok := s.snapshotRemoteThreadsForHost(ctx, hostID)
@@ -2851,28 +2853,41 @@ func (s *Server) sleepSandboxHostIfIdle(
 
 // reconnectRunningSandbox connects again to a sandbox that couldn't be stopped.
 // It runs on, and would show as offline with its threads out of reach. The stop may
-// have ended a connection that was just being made again, so it tries more than once.
+// have ended a connection that was just being made again, so it tries more than once,
+// until endReconnect.
 func (s *Server) reconnectRunningSandbox(hostID string) {
 	if s.hosts == nil || hostID == "" {
 		return
 	}
+	ctx, cancel := context.WithCancel(hosts.WithoutWaking(s.bgCtx, hostID))
+	if before, ok := s.reconnects.Swap(hostID, cancel); ok {
+		before.(context.CancelFunc)()
+	}
 	s.goCleanup(func() {
+		defer cancel()
 		for _, pause := range append([]time.Duration{0}, waitingPauses...) {
 			select {
-			case <-s.bgCtx.Done():
+			case <-ctx.Done():
 				return
 			case <-time.After(pause):
 			}
-			if s.reconnectIfRunning(hostID) {
+			if s.reconnectIfRunning(ctx, hostID) {
 				return
 			}
 		}
 	})
 }
 
+// endReconnect ends the tries of reconnectRunningSandbox: the user stops or disconnects it.
+func (s *Server) endReconnect(hostID string) {
+	if cancel, ok := s.reconnects.LoadAndDelete(hostID); ok {
+		cancel.(context.CancelFunc)()
+	}
+}
+
 // reconnectIfRunning reports whether hostID is connected, or need not be.
-func (s *Server) reconnectIfRunning(hostID string) bool {
-	ctx, cancel := context.WithTimeout(hosts.WithoutWaking(s.bgCtx, hostID), 30*time.Second)
+func (s *Server) reconnectIfRunning(ctx context.Context, hostID string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	h, err := s.store.GetHost(ctx, hostID)
 	if err != nil || h.Sandbox == nil {

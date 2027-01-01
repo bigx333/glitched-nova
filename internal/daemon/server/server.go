@@ -432,6 +432,7 @@ type Server struct {
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	repairsByUse          sync.Map // host ID to whether it is repaired now, see novadNotReached
+	reconnects            sync.Map // host ID to a context.CancelFunc, see reconnectRunningSandbox
 	novadWatches          sync.Map // *novadWatch by host ID
 	novadRepair           chan struct{} // holds a value during repairNovad
 	atStepForTest         func(step string)
