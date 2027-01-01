@@ -327,8 +327,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-auto-sleep",
 			"Sandbox auto-sleep",
-			fmt.Sprintf("Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged. Auto waits %d minutes, and on boat.dev, which counts starts, %d minutes, or an hour when less than a third of the day's starts are left.",
-				protocol.DefaultSandboxAutoSleepMinutes, protocol.CountedStartsAutoSleepMinutes),
+			fmt.Sprintf("Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged. Auto: %d min, on boat.dev %d min, or %d while few starts are left.",
+				protocol.DefaultSandboxAutoSleepMinutes, protocol.CountedStartsAutoSleepMinutes, protocol.FewStartsAutoSleepMinutes),
 			"sandbox docker boat auto sleep idle vm container captain wake",
 			q,
 			pal,
@@ -360,7 +360,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				a := ss.sandboxAccounts.Get()[boatID]
 				return fmt.Sprintf("Only %d of %d boat.dev starts are left today. A longer time, or Auto, would save some.", a.StartsLeft, a.StartsPerDay)
 			})).Key("set-sandbox-few-starts").
-				Style(style.Width(style.Fill), style.Padding(0, theme.Space16, theme.Space12, theme.Space16), style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }))
+				Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneWarning).Ink }))
 		})
 		settingRowItem(
 			"dev-crew-vm-limit",
