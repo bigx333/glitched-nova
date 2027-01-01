@@ -60,6 +60,24 @@ func (f *vmCaptainFixture) start(t *testing.T, p protocol.CrewStartParams) proto
 	return *th
 }
 
+// giveKirkFullAccess is the user's raise, once the Captain can use it. News of
+// its crew can start a turn by itself, and a turn keeps the access it began with.
+func (f *vmCaptainFixture) giveKirkFullAccess(t *testing.T) {
+	t.Helper()
+	full := protocol.PermissionFullAccess
+	if _, err := f.app.ThreadUpdate(t.Context(), protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, func() bool {
+		own, err := f.vms[0].Store().GetThread(t.Context(), f.kirk.ID)
+		if err != nil {
+			return false
+		}
+		begun, running := f.vms[0].Engine().LivePermissionModes(own)
+		return (begun == "" || begun == full) && (running == "" || running == full)
+	}, "a turn from before the raise doesn't end")
+}
+
 func (f *vmCaptainFixture) waitKirkTold(t *testing.T, texts ...string) {
 	t.Helper()
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, f.kirk.ID, texts...) > 0 }, "the Captain on the VM was never told "+strings.Join(texts, ", "))
@@ -280,9 +298,7 @@ func TestVMReachesOnlyItsOwnCrew(t *testing.T) {
 	p.ShareWith, p.PermissionMode = painter.ID, full
 	_, err := f.agent.CaptainCrewStart(ctx, p)
 	wantRefusal(t, "more rights than the user gave", err, protocol.ErrCodeForbidden)
-	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
-	}
+	f.giveKirkFullAccess(t)
 	if helper := f.start(t, p); helper.PermissionMode != full {
 		t.Errorf("the helper may do %s after the user allowed it", helper.PermissionMode)
 	}
@@ -607,8 +623,14 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 		t.Fatal(text)
 	}
 	mateID := f.crewID(t, "Mate")
-	if mate, err := f.agent.ThreadGet(ctx, mateID); err != nil || mate.PermissionMode != full {
-		t.Errorf("the mate = %+v, %v", mate, err)
+	var mate *protocol.Thread
+	eventually(t, 20*time.Second, func() bool {
+		var err error
+		mate, err = f.agent.ThreadGet(ctx, mateID)
+		return err == nil
+	}, "the mate doesn't start")
+	if mate.PermissionMode != full {
+		t.Errorf("the mate = %+v", mate)
 	}
 
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
@@ -631,9 +653,7 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("after a steering message")
-	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
-	}
+	f.giveKirkFullAccess(t)
 	if painter := f.start(t, p); painter.PermissionMode != full {
 		t.Errorf("after the user's choice crew may do %s", painter.PermissionMode)
 	}
