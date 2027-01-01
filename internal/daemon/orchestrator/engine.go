@@ -942,7 +942,8 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err == nil {
 		clarifyThreads := make(map[string]bool)
 		for _, r := range pendingReqs {
-			if r.Kind == protocol.RequestKindClarify && !r.AsksSecret() {
+			was, _ := e.store.RequestAnswerState(ctx, r.ID)
+			if r.Kind == protocol.RequestKindClarify && !r.AsksSecret() || was == store.AnswerWithdrawn {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
@@ -2648,6 +2649,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
+			store.SetAsideAnswer(resolved.ID),
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
 			{
@@ -3162,11 +3164,21 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 			return protocol.MessageSendResult{}, err
 		}
 	}
-	edited, err := e.store.EditMessageVersion(ctx, p)
+	// First, so that the agent can't confirm an answer once its card is open again.
+	if thread, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
+		return protocol.MessageSendResult{}, err
+	} else if original.ThreadID == p.ThreadID && original.Role == protocol.RoleUser && e.threadBusy(thread) && !e.retryingEnd(thread.ID) && !e.endingWait(thread.ID) {
+		if err := e.interruptAndAwaitSettleLocked(ctx, thread); err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+	}
+	version, err := e.store.EditMessageVersion(ctx, p)
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
+	edited := version.Message
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, edited.ID, protocol.HintScopes{ThreadID: p.ThreadID})
+	e.cardsMoved(ctx, version)
 
 	// Trigger a fresh turn using the edited text if the message was a user prompt.
 	if edited.Role == protocol.RoleUser {
@@ -3206,7 +3218,8 @@ func (e *Engine) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwi
 		return protocol.Message{}, err
 	}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: p.ThreadID})
-	return msg, nil
+	e.cardsMoved(ctx, msg)
+	return msg.Message, nil
 }
 
 // RetryMessage re-runs a previous prompt (or the user prompt preceding an assistant message).

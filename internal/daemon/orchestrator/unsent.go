@@ -182,11 +182,7 @@ func (e *Engine) accessForUnsent(ctx context.Context, runs []protocol.Run, mode 
 // isUnsent says whether the user's message msg has yet to go out.
 func (e *Engine) isUnsent(ctx context.Context, msg protocol.Message) (bool, error) {
 	if card, ok := strings.CutPrefix(msg.ID, protocol.AnswerMessageID("")); ok {
-		state, err := e.store.RequestAnswerState(ctx, card)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return state == store.AnswerOwed || state == store.AnswerCarry || state == store.AnswerSent, err
+		return e.store.AnswerUnsent(ctx, card)
 	}
 	runs, err := e.store.ListRuns(ctx, msg.ThreadID)
 	return slices.ContainsFunc(e.unsentIn(ctx, runs, true, "", ""), func(u unsentRun) bool { return u.start.UserMessageID == msg.ID }), err
