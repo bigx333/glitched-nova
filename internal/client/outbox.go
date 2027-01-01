@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -24,6 +25,8 @@ type outbox struct {
 	cancel context.CancelFunc // closes the connection, so that the supervisor reconnects
 	stall  time.Duration
 
+	posted, written atomic.Int64 // bytes
+
 	mu      sync.Mutex
 	queue   []*outMessage
 	sending bool
@@ -35,6 +38,7 @@ type outMessage struct {
 }
 
 func (o *outbox) post(payload []byte) *outMessage {
+	o.posted.Add(int64(len(payload)))
 	m := &outMessage{payload: payload, sent: make(chan error, 1)}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -98,7 +102,9 @@ func (o *outbox) write(payload []byte) error {
 	stalled := time.AfterFunc(o.stall, o.cancel)
 	defer stalled.Stop()
 	if len(payload) <= writeChunk {
-		return o.conn.Write(o.ctx, websocket.MessageText, payload)
+		err := o.conn.Write(o.ctx, websocket.MessageText, payload)
+		o.written.Add(int64(len(payload)))
+		return err
 	}
 	w, err := o.conn.Writer(o.ctx, websocket.MessageText)
 	if err != nil {
@@ -108,6 +114,7 @@ func (o *outbox) write(payload []byte) error {
 		if _, err := w.Write(part); err != nil {
 			return err
 		}
+		o.written.Add(int64(len(part)))
 		stalled.Reset(o.stall)
 	}
 	return w.Close()

@@ -151,6 +151,8 @@ type Config struct {
 	SkipSandboxBootstrap bool
 	// SandboxIdleCheckInterval overrides how often the daemon checks idle sandboxes for auto-sleep (default 30s).
 	SandboxIdleCheckInterval time.Duration
+	// PeerSilence overrides how long a machine may be silent, see hosts.Config.
+	PeerSilence time.Duration
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -760,6 +762,7 @@ func New(cfg Config) (*Server, error) {
 			Logins:          hostSec.logins,
 			LoginProven:     hostSec.loginProven,
 			SandboxWaker:    s.wakeSandboxHost,
+			PeerSilence:     cfg.PeerSilence,
 			SandboxFailure:  whyHostFailed,
 			NotReached:      s.novadNotReached,
 			HostDeleted:     s.errIfMachineDeleted,
