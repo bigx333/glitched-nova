@@ -1048,7 +1048,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 		})
 		ui.Checkbox(ps.NewDraft, "Open as Draft PR").Key("new-pr-draft")
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8)).Children(func() {
 			ghostActionButton("new-pr-cancel", "", "Cancel", func() {
 				ps.NewModalOpen.Set(false)
 			})

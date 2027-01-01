@@ -2513,6 +2513,10 @@ type SandboxCreateResult struct {
 	Host    *Host           `json:"host,omitempty"`
 }
 
+// DockerSandboxStopTimeout allows separate waits for novad and Docker, plus
+// time to snapshot threads, inspect the container and save its new state.
+const DockerSandboxStopTimeout = time.Minute
+
 type SandboxActionParams struct {
 	ProviderID SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID  string            `json:"sandboxId,omitempty"`

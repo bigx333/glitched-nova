@@ -107,6 +107,59 @@ func TestSandboxAndMachineGoOnlyAfterAYes(t *testing.T) {
 	}
 }
 
+func TestDockerStopShowsProgressUntilTheHubAnswers(t *testing.T) {
+	bk := &hookBackend{}
+	st := state.NewAppState(bk)
+	sb := protocol.SandboxInstance{ID: "box", Name: "Local", ProviderID: protocol.SandboxProviderDocker, State: "running"}
+	st.Sandboxes = []protocol.SandboxInstance{sb}
+	pg := NewPages()
+	tt := ui.NewTester(func() {
+		pg.renderManagedSandboxesCard(st, func() string { return "" }, pagePalette(st))
+	}, 800, 500)
+	defer tt.Close()
+	frames(tt)
+
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		bk.call = func(method string, _, _ any) error {
+			if method != protocol.MethodSandboxStop {
+				return errNo
+			}
+			<-release
+			return errNo
+		}
+		st.AttachWindow(&mygo.Window{})
+		if err := tt.Click("Stop Local"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		frames(tt)
+		if _, ok := tt.Find("Stop Local"); ok || !tt.HasText("Stopping…") {
+			t.Errorf("while stopping: %q", tt.Texts())
+		}
+		st.AttachWindow(nil) // Apply the failed answer headlessly.
+		close(release)
+		synctest.Wait()
+	})
+	frames(tt)
+	if _, ok := tt.Find("Stop Local"); !ok || tt.HasText("Stopping…") {
+		t.Fatalf("after a failed stop: %q", tt.Texts())
+	}
+
+	hub := newDeadlineBackend()
+	st.Backend = hub
+	if err := tt.Click("Stop Local"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if got := hub.left[protocol.MethodSandboxStop]; got < protocol.DockerSandboxStopTimeout-time.Second {
+		t.Errorf("Docker stop has only %s", got)
+	}
+	if tt.HasText("Stopping…") || st.Sandboxes[0].State != "stopped" {
+		t.Fatalf("after retry: %q, %+v", tt.Texts(), st.Sandboxes)
+	}
+}
+
 // The theme saved before is there to be changed and chosen again (192).
 func TestSavedThemeIsThereAgain(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})

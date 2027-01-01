@@ -1346,7 +1346,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		s.hydrateThreadAttention(ctx, &th)
-		th.LivePermissionMode = s.livePermissionMode(th)
 		return th, nil
 
 	case protocol.MethodThreadCreate:
@@ -1960,7 +1959,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 
-		th, err := s.store.UpdateThread(ctx, p)
+		th, err := s.engine.SaveThreadSettings(ctx, p)
 		if err != nil {
 			return nil, err
 		}

@@ -227,6 +227,17 @@ func renderTouchComposer(
 	ui.Column().Key("mobile-composer-dock").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
 		Children(func() {
+			notice := func() string {
+				st.Track(state.DomainThreads, state.DomainData)
+				return st.AccessNotice(threadID)
+			}
+			ui.Show(func() bool { return notice() != "" }, func() {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+					LabelBind(Meta, notice, theme.Roles.TextSecondary).Style(mygostyle.Grow(1), mygostyle.MinWidth(0))
+					Button("mobile-access-stop", ButtonSpec{Label: "Stop", Compact: true}).
+						OnClick(func() { st.StopThread(phoneRunCall(st), threadID) })
+				})
+			})
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
 			// send button at its corner.
@@ -1027,8 +1038,8 @@ func renderMobilePromptSuggestionPill(
 	threadID string,
 	suggestedText string,
 ) {
-	pill := ui.Row().Key("mobile-prompt-suggestion-"+threadID).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true))
+	pill := theme.SurfaceRow(theme.Roles.Popover).Key("mobile-prompt-suggestion-"+threadID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.NoShrink(true))
 	theme.PopoverSurface(pill, p).Style(mygostyle.Radius(24), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		accept := ui.Row().Key("mobile-prompt-suggestion-accept-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(8, 4, 8, 16), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center)).

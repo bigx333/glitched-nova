@@ -42,6 +42,7 @@ type mockSandboxAdapter struct {
 	onFile   atomic.Pointer[func()]      // runs before an attachment goes through one of them
 	onStart  atomic.Pointer[func()]      // runs before a sandbox wakes
 	onDelete atomic.Pointer[func()]      // runs when the provider receives a delete
+	onStop   atomic.Pointer[func()]      // runs in the middle of a stop
 
 	mu               sync.Mutex
 	providerID       protocol.SandboxProviderID
@@ -265,8 +266,14 @@ func (m *mockSandboxAdapter) Start(_ context.Context, _ map[string]string, id st
 	return sb, nil
 }
 
-func (m *mockSandboxAdapter) Stop(_ context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
+func (m *mockSandboxAdapter) Stop(ctx context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
 	m.stopCalls.Add(1)
+	if f := m.onStop.Load(); f != nil {
+		(*f)()
+	}
+	if err := ctx.Err(); err != nil {
+		return protocol.SandboxInstance{}, err
+	}
 	if m.failStop.Load() {
 		return protocol.SandboxInstance{}, errors.New("engine unreachable")
 	}

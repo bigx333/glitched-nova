@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestAllowedPlanGivesBackTheAccessBefore(t *testing.T) {
 			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.thread || now.PlanEntry != "" {
 				t.Errorf("the thread has %q (%q), want %q", now.PermissionMode, now.PlanEntry, c.thread)
 			}
-			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.permissionMode != c.agent {
+			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.access.State().Limit != c.agent {
 				t.Errorf("the agent's session isn't at %s", c.agent)
 			}
 			waitUntil(t, 5*time.Second, func() bool {
@@ -276,11 +277,8 @@ func TestAYesThatDoesNotArriveKeepsPlanMode(t *testing.T) {
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the thread has %s", now.PermissionMode)
 	}
-	as.mu.Lock()
-	mode := as.permissionMode
-	as.mu.Unlock()
-	if mode != protocol.PermissionPlan {
-		t.Errorf("the agent has %s", mode)
+	if !as.access.State().Stopping || !as.ctrl.StopRequested() {
+		t.Error("the undelivered plan left the session usable")
 	}
 }
 
@@ -519,7 +517,7 @@ func TestAPlanIsCarriedOutWithThePickedAccess(t *testing.T) {
 			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.thread || now.PlanEntry != "" || now.AccessAfterPlan != "" {
 				t.Errorf("the thread has %q (%q, then %q), want %q", now.PermissionMode, now.PlanEntry, now.AccessAfterPlan, c.thread)
 			}
-			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.permissionMode != c.pick || mock.Sessions()[0].StopCount() != 0 {
+			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.access.State().Limit != c.pick || mock.Sessions()[0].StopCount() != 0 {
 				t.Errorf("the agent's session isn't at %s, or was stopped", c.pick)
 			}
 			waitUntil(t, 5*time.Second, func() bool {
@@ -549,8 +547,13 @@ func TestAnAccessChangedAsAPickedOneIsHandedOverCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := openPlan(t, eng, st, th.ID)
-		eng.allowPlan(ctx, eng.session(th.ID), req, edits, func(after protocol.PermissionMode) error {
-			if picked := eng.PickedAccess(th.ID); after != edits || picked != edits {
+		as := eng.session(th.ID)
+		eng.allowPlan(ctx, as, req, edits, func(after protocol.PermissionMode) error {
+			if _, calls := eng.LivePermissionModes(th); calls != plan {
+				t.Errorf("calls before confirmation have %s", calls)
+			}
+			as.access.Confirm(after)
+			if _, picked := eng.LivePermissionModes(th); after != edits || picked != edits {
 				t.Errorf("the agent gets %s, and its calls %s", after, picked)
 			}
 			_, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &c.later})
@@ -608,28 +611,36 @@ func TestAPickedAccessThatTheAgentCannotHaveIsRefused(t *testing.T) {
 	}
 }
 
-// An agent that fails to take the answer has no more access than before, and the
-// plan says why it wasn't begun.
+// A refused switch leaves no process waiting on the answered card.
 func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	ctx := t.Context()
-	eng, st, mock := newMockEngine(t, planTurn())
+	retry := planTurn()
+	retry.Requests[0].ID, retry.Requests[0].ToolCallID = "retry", "call-retry"
+	eng, st, mock := newMockEngine(t, planTurn(), retry)
 	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionSupervised})
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
-	mock.Sessions()[0].RefuseAnswers(errors.New("no such sandbox"))
-	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil {
-		t.Fatal(err)
+	as := eng.liveSession(th.ID)
+	refusal := fmt.Errorf("%w: no such sandbox", provider.ErrUnsupported)
+	mock.Sessions()[0].RefuseAnswers(refusal)
+	if _, used, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil || used {
+		t.Fatalf("refused plan used=%t, %v", used, err)
 	}
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan || now.AccessAfterPlan != protocol.PermissionSupervised {
 		t.Errorf("the thread has %q, then %q", now.PermissionMode, now.AccessAfterPlan)
 	}
-	if as := eng.liveSession(th.ID); as == nil || as.permissionMode != protocol.PermissionPlan {
-		t.Error("the agent's session left plan mode")
+	if eng.liveSession(th.ID) != nil {
+		t.Error("the agent is still waiting for its plan answer")
 	}
-	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: "no such sandbox"}) {
+	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: refusal.Error()}) {
 		t.Errorf("the chat keeps %+v", got)
+	}
+	waitPumpDone(t, as)
+	again := openPlan(t, eng, st, th.ID)
+	if again.ID == req.ID || len(mock.Sessions()) != 2 {
+		t.Fatal("the plan could not be submitted again on a fresh session")
 	}
 }
 
@@ -643,9 +654,13 @@ func TestAnAgentThatDoesNotConfirmThePickedAccessIsStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
+	as := eng.liveSession(th.ID)
 	mock.Sessions()[0].RefuseAnswers(provider.ErrPlanAccess)
-	if now, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil || now.AccessGiven != "" {
-		t.Fatalf("given %q, %v", now.AccessGiven, err)
+	if now, used, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil || used || now.AccessGiven != "" {
+		t.Fatalf("undelivered plan used=%t, given %q, %v", used, now.AccessGiven, err)
+	}
+	if state := as.access.State(); !state.Stopping || state.Upper != protocol.PermissionAutoEdit || !as.ctrl.StopRequested() {
+		t.Fatalf("unconfirmed change rolled back while the agent might have it: %+v", state)
 	}
 	waitUntil(t, 5*time.Second, func() bool {
 		now, _ := st.GetThread(ctx, th.ID)

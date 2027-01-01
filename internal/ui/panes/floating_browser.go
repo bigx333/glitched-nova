@@ -466,7 +466,7 @@ func (m *Manager) floatingCard(st *state.AppState, bt *browserTab, threadID stri
 			g.place.Set(p)
 		}
 	})
-	card := theme.PopoverSurface(ui.Column().Key(key).Label("Floating browser"), theme.Palette{}).Style(
+	card := theme.PopoverSurface(theme.SurfaceColumn(theme.Roles.Popover).Key(key).Label("Floating browser"), theme.Palette{}).Style(
 		s.Position(s.Absolute),
 		s.Overflow(s.Clip),
 		s.Left(func() float32 { return shown.Get().X }),

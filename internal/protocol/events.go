@@ -187,11 +187,12 @@ type RealtimeEvent struct {
 
 // RunStartDelta is emitted when a provider run begins.
 type RunStartDelta struct {
-	RunID             string `json:"runId"`
-	Ordinal           int    `json:"ordinal"`
-	ProviderID        string `json:"providerId"`
-	ModelID           string `json:"modelId"`
-	ProviderSessionID string `json:"providerSessionId,omitempty"`
+	RunID              string         `json:"runId"`
+	Ordinal            int            `json:"ordinal"`
+	ProviderID         string         `json:"providerId"`
+	ModelID            string         `json:"modelId"`
+	ProviderSessionID  string         `json:"providerSessionId,omitempty"`
+	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 }
 
 // RunEndDelta is emitted when a provider run terminates.

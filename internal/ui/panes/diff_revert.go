@@ -23,12 +23,13 @@ import (
 func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *editor.DiffState, threadID string, f protocol.DiffFile) {
 	cur.HunkActions = st != nil && ds.CanRevert(f, ds.ask.Peek().name != "")
 	cur.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
-		theme.PopoverSurface(bar, theme.Current())
 		n, gone, back := a.Index, a.Hunk.NewEnd-a.Hunk.NewStart, a.Hunk.OldEnd-a.Hunk.OldStart
 		bar.Children(func() {
-			theme.Button(fmt.Sprintf("diff-revert-%d", n), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Revert"}).
-				Label("Revert this change").
-				OnClick(func() { ds.AskToRevert(st, m.runCall(nil, st), threadID, f, n, gone, back) })
+			theme.PopoverSurface(theme.SurfaceRow(theme.Roles.Popover), theme.Palette{}).Children(func() {
+				theme.Button(fmt.Sprintf("diff-revert-%d", n), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Revert"}).
+					Label("Revert this change").
+					OnClick(func() { ds.AskToRevert(st, m.runCall(nil, st), threadID, f, n, gone, back) })
+			})
 		})
 	}
 }

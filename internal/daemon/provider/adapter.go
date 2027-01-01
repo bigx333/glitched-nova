@@ -81,9 +81,28 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// PermissionLowerer is a session that can restrict the running turn. A nil
+// error means it recorded the confirmed mode in SessionRequest.Access.
+// Codex turn/settings/update can only change the reviewer.
+type PermissionLowerer interface {
+	LowerPermission(context.Context, protocol.PermissionMode) error
+}
+
+// permissionCards orders answers and reductions on the wire. A card can
+// grant session rights only under the access it was opened with. The
+// session state lock protects revision, including agent-initiated changes.
+type permissionCards struct {
+	wire     sync.Mutex
+	revision uint64
+}
+
+func (c *permissionCards) canGrant(access *SessionAccess, opened uint64, req protocol.RuntimeRequest) bool {
+	return opened == c.revision && !req.OnceOnly && !access.State().Stopping
+}
+
 // ErrPlanAccess is the answer of RespondRequest if the agent didn't confirm the
 // access that the user picked for its plan. What the process has now isn't known, so it must not go on.
-var ErrPlanAccess = errors.New("Claude Code didn't confirm the access you picked, so Nova stopped it before it began the plan.")
+var ErrPlanAccess = errors.New("Nova could not confirm the access for this plan and stopped the agent.")
 
 // PlanAccessSession is implemented by sessions that may not be able to carry out
 // a plan with some access.
@@ -164,6 +183,7 @@ type QuestionAdapter interface{ AnswersQuestions() }
 
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
+	Access            *SessionAccess           `json:"-"` // Shared with the run for this process only.
 	ThreadID          string                   `json:"threadId,omitempty"`
 	RunID             string                   `json:"runId,omitempty"`
 	ProviderSessionID string                   `json:"providerSessionId,omitempty"`
@@ -281,6 +301,7 @@ const (
 	EventProviderRetry      AgentEventKind = "provider_retry"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
+	EventPermissionMode     AgentEventKind = "permission_mode"
 	// The conversation has the session's Instructions.
 	EventInstructionsTold AgentEventKind = "instructions_told"
 )
@@ -309,6 +330,7 @@ type AgentEvent struct {
 
 	// Notice is for the user, who is told once in a thread.
 	Notice string `json:"notice,omitempty"`
+	PermissionMode protocol.PermissionMode `json:"permissionMode,omitempty"`
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
@@ -775,6 +797,13 @@ func (tc *TurnControl) StopTurn(ctx context.Context) error {
 // Cancel performs full runtime teardown: cancels the runtime context and kills
 // the tracked subprocess group (SIGTERM -> grace -> SIGKILL).
 func (tc *TurnControl) Cancel() {
+	tc.cancelSession()
+	_ = tc.KillProcessGroup()
+}
+
+// The session watches this context to close stdin and kill the process
+// group. Its reader must remain free to reap the child during teardown.
+func (tc *TurnControl) cancelSession() {
 	tc.mu.Lock()
 	if !tc.stopRequested {
 		tc.stopRequested = true
@@ -784,7 +813,6 @@ func (tc *TurnControl) Cancel() {
 
 	tc.limitRoom()
 	tc.cancelFn()
-	_ = tc.KillProcessGroup()
 }
 
 // ConfigureProcessGroup configures cmd to run in its own Unix process group so
