@@ -272,15 +272,17 @@ func TestTheLastOfAPlanAnswerAndAnAccessChoiceCounts(t *testing.T) {
 		chosen      protocol.PermissionMode // Empty leaves plan mode.
 		choiceFirst bool
 		notCaptain  bool
-		refused     bool
+		problem     string // Why the agent can't have full access.
+		refused     string
 		want        protocol.PermissionMode
 	}{
 		{name: "lower", picked: full, chosen: ask, want: ask},
 		{name: "lower, not a Captain", picked: full, chosen: ask, notCaptain: true, want: ask},
 		{name: "higher", picked: ask, chosen: full, want: full},
 		{name: "after a plain yes", chosen: ask, want: ask},
-		{name: "plan mode", picked: full, chosen: plan, refused: true, want: plan},
-		{name: "plan mode after a plain yes", chosen: plan, refused: true, want: plan},
+		{name: "plan mode", picked: full, chosen: plan, refused: "You chose plan mode after this answer", want: plan},
+		{name: "plan mode after a plain yes", chosen: plan, refused: "You chose plan mode after this answer", want: plan},
+		{name: "more than the agent can have", picked: ask, chosen: full, problem: "Not here.", refused: "can't be carried out with it. Not here.", want: full},
 		{name: "out of plan mode", picked: full, notCaptain: true, want: edit},
 		{name: "the answer is newer", picked: full, chosen: ask, choiceFirst: true, want: full},
 	} {
@@ -304,6 +306,7 @@ func TestTheLastOfAPlanAnswerAndAnAccessChoiceCounts(t *testing.T) {
 				t.Fatal(err)
 			}
 			card := h.askAndSleep()
+			h.agent.Sessions()[0].SetPlanAccessProblem(full, c.problem)
 
 			change := protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &c.chosen}
 			if c.chosen == "" {
@@ -337,13 +340,16 @@ func TestTheLastOfAPlanAnswerAndAnAccessChoiceCounts(t *testing.T) {
 			if err := <-changed; err != nil {
 				t.Fatal(err)
 			}
-			if c.refused {
+			if c.refused != "" {
 				waitUntil(t, "the refusal", func() bool {
 					q := h.waiting()
-					return len(q) == 1 && strings.Contains(q[0].Error, "You chose plan mode after this answer")
+					return len(q) == 1 && strings.Contains(q[0].Error, c.refused)
 				})
 				if got := h.resolutions(); len(got) != 0 {
 					t.Errorf("the agent got %+v", got)
+				}
+				if r, err := h.peer.Store().GetRuntimeRequest(ctx, card.ID); err != nil || r.Status != protocol.RequestStatusPending {
+					t.Errorf("the plan doesn't wait any more: %+v, %v", r, err)
 				}
 			} else {
 				waitUntil(t, "the answer", func() bool { return len(h.waiting()) == 0 && len(h.resolutions()) == 1 })

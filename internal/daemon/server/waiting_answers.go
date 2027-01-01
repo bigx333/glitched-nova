@@ -65,11 +65,15 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, answe
 			return res, err
 		}
 		if newer != nil {
-			if there.Status == protocol.RequestStatusPending && !newer.Done {
-				return res, refuse(protocol.ErrCodePrecondition, "You changed the thread's access after this answer, but it isn't known whether the change arrived. So the plan wasn't carried out. Change the access again before you retry.")
-			}
-			if there.Status == protocol.RequestStatusPending && newer.Mode == protocol.PermissionPlan {
-				return res, refuse(protocol.ErrCodePrecondition, "You chose plan mode after this answer, so the plan wasn't carried out.")
+			if there.Status == protocol.RequestStatusPending {
+				switch {
+				case !newer.Done:
+					return res, refuse(protocol.ErrCodePrecondition, "You changed the thread's access after this answer, but it isn't known whether the change arrived. So the plan wasn't carried out. Change the access again before you retry.")
+				case newer.Mode == protocol.PermissionPlan:
+					return res, refuse(protocol.ErrCodePrecondition, "You chose plan mode after this answer, so the plan wasn't carried out.")
+				case newer.Mode == protocol.PermissionFullAccess && there.FullAccessProblem != "":
+					return res, refuse(protocol.ErrCodePrecondition, "You chose full access after this answer, but this plan can't be carried out with it. %s", there.FullAccessProblem)
+				}
 			}
 			p.Resolution.Access = "" // The thread has the newer one.
 		}
