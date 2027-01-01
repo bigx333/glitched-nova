@@ -57,8 +57,8 @@ func TestCrewSandboxProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := &Server{store: db, sandboxes: sandbox.NewRegistry(secrets)}
-		got, err := s.crewSandboxProvider(t.Context())
-		if got != c.want || (err != nil) != (c.refuse != "") || err != nil && !strings.Contains(err.Error(), "set to "+c.refuse+",") {
+		got, automatic, err := s.crewSandboxProvider(t.Context())
+		if got != c.want || automatic != (c.chosen == "") || (err != nil) != (c.refuse != "") || err != nil && !strings.Contains(err.Error(), "set to "+c.refuse+",") {
 			t.Errorf("%q with %v set up = %q, %v", c.chosen, c.setUp, got, err)
 		}
 	}

@@ -404,7 +404,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			settingRowItem(
 				"dev-crew-provider",
 				"New crew machines",
-				"Which provider makes the VM of a new crew thread. If the one you choose refuses, Nova says so and doesn't use another. Automatic takes the first of these that is set up: "+strings.Join(automatic, ", ")+".",
+				"Which provider makes the VM of a new crew thread. If the one you choose refuses, Nova says so and doesn't use another. Automatic takes the first of these that is set up and has room for a new machine: "+strings.Join(automatic, ", ")+".",
 				"crew vm sandbox provider automatic boat instabox docker",
 				q,
 				pal,

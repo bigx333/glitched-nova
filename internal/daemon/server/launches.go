@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -278,7 +279,7 @@ func (it *launchItem) crewThread() protocol.Thread {
 	if l.Status == protocol.LaunchFailed {
 		th.Status, th.LastError = protocol.ThreadStatusError, "Starting the thread failed: "+l.Error
 	}
-	provider, isNew := protocol.ParseCloudProviderHostID(t.HostID)
+	provider, isNew := protocol.ParseCloudProviderHostID(l.HostID) // It may have moved on from t.HostID.
 	if !isNew {
 		th.HostID = t.HostID
 	} else if l.Status == protocol.LaunchRunning {
@@ -464,6 +465,22 @@ func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bo
 	return true
 }
 
+// movedTo notes that another provider makes the sandbox of the launch id, as from has
+// no room. A retry begins with the first one again.
+func (m *launchManager) movedTo(id string, from, to protocol.SandboxProviderID, why string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it, ok := m.items[id]
+	if !ok || it.Launch.Status != protocol.LaunchRunning {
+		return
+	}
+	now := time.Now().UTC()
+	it.Launch.HostID = protocol.CloudProviderHostPrefix + string(to)
+	it.Launch.SetStep("create_sandbox", sandboxCreateStepLabel(from), why, protocol.LaunchStepDone, "", now)
+	it.Launch.SetStep(protocol.LaunchStepSandbox, "Setting up "+protocol.SandboxProviderShortName(to)+" sandbox", "", protocol.LaunchStepRunning, "", now)
+	m.saveLocked(it)
+}
+
 func (m *launchManager) runLocked(it *launchItem) {
 	timeout := launchTimeout
 	if _, ok := protocol.ParseCloudProviderHostID(it.Launch.HostID); ok {
@@ -608,14 +625,8 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		return protocol.Thread{}, errors.New("selected project has no Git remote URL to clone into the sandbox")
 	}
 
-	var sb protocol.SandboxCreateResult
-	if err := s.callLocal(ctx, protocol.MethodSandboxCreate, protocol.SandboxCreateParams{
-		ProviderID: provider,
-		Name:       launchSandboxName(provider, p.Title),
-		RepoURL:    protocol.WithoutLogin(cloneURL),
-		Ephemeral:  true,
-		LaunchID:   p.ID,
-	}, &sb); err != nil {
+	sb, provider, err := s.launchSandbox(ctx, &p, provider, cloneURL)
+	if err != nil {
 		return protocol.Thread{}, err
 	}
 	sbHostID := sb.Sandbox.HostID
@@ -632,6 +643,43 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		_ = s.destroyFailedSetup(cleanCtx, host, s.launches.blockOf(p.ID)) // Listed with the error.
 	}
 	return th, err
+}
+
+// launchSandbox makes the sandbox of a launch. If the hub chose the provider, and that
+// one has no room for a new machine, the next one that is set up makes it, and the new
+// thread says so. After any other failure a machine may exist, so that ends the launch.
+func (s *Server) launchSandbox(ctx context.Context, p *protocol.LaunchStartParams, provider protocol.SandboxProviderID, cloneURL string) (sb protocol.SandboxCreateResult, _ protocol.SandboxProviderID, err error) {
+	var full []protocol.SandboxProviderID
+	var why []string
+	for {
+		err = s.callLocal(ctx, protocol.MethodSandboxCreate, protocol.SandboxCreateParams{
+			ProviderID: provider,
+			Name:       launchSandboxName(provider, p.Title),
+			RepoURL:    protocol.WithoutLogin(cloneURL),
+			Ephemeral:  true,
+			LaunchID:   p.ID,
+		}, &sb)
+		noRoom, ok := errors.AsType[*sandbox.NoRoomError](err)
+		if !ok || p.Crew == nil || !p.Crew.Automatic {
+			break
+		}
+		full = append(full, provider)
+		next := s.automaticCrewProvider(full)
+		if next == "" {
+			break
+		}
+		why = append(why, protocol.SandboxProviderShortName(provider)+" "+noRoom.Why)
+		crew := *p.Crew
+		crew.Notice = strings.Join(why, " and ") + ", so this runs on " + protocol.SandboxProviderShortName(next) + "."
+		p.Crew = &crew
+		s.launches.movedTo(p.ID, provider, next, crew.Notice)
+		provider = next
+	}
+	if err != nil && len(why) > 0 {
+		last := mapRPCError(err)
+		err = protocol.NewRPCError(last.Code, strings.Join(why, " and ")+". "+last.Message, last.Retryable)
+	}
+	return sb, provider, err
 }
 
 func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartParams, hostID string, project protocol.Project, cloneURL, branch string) (protocol.Thread, error) {

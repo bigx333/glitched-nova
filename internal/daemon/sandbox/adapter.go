@@ -186,6 +186,8 @@ type APIError struct {
 	Code       string
 	Message    string
 	Body       string
+	// Window is which limit on starts a "rate_limited" is about, in the provider's word.
+	Window string
 }
 
 func (e *APIError) Error() string {
@@ -297,17 +299,24 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 	var envelope struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		Window  string `json:"window"` // Boat
 		Error   any    `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err == nil {
 		apiErr.Code = strings.TrimSpace(envelope.Code)
 		apiErr.Message = strings.TrimSpace(envelope.Message)
+		apiErr.Window = strings.TrimSpace(envelope.Window)
 		switch v := envelope.Error.(type) {
 		case string:
-			if apiErr.Message == "" {
-				apiErr.Message = strings.TrimSpace(v)
+			if v = strings.TrimSpace(v); apiErr.Message == "" {
+				apiErr.Message = v
+			} else if apiErr.Code == "" {
+				apiErr.Code = v // {"error": "rate_limited", "message": "…"}
 			}
 		case map[string]any:
+			if r, ok := v["reason"].(string); ok && apiErr.Window == "" { // InstaBox
+				apiErr.Window = strings.TrimSpace(r)
+			}
 			if apiErr.Code == "" {
 				if c, ok := v["code"].(string); ok {
 					apiErr.Code = strings.TrimSpace(c)
