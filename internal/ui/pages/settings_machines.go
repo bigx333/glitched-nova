@@ -727,6 +727,10 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 											draft.APIKey.Set("")
 											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 											st.Touch(state.DomainData)
+											if status.Error != "" {
+												st.PushToast(state.ToastWarning, dispName+" saved, but not checked", status.Error)
+												return
+											}
 											st.PushToast(state.ToastSuccess, "Credentials saved", dispName)
 										})
 									}).Label("Save Key " + dispName)

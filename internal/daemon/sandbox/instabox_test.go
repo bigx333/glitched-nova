@@ -227,21 +227,59 @@ func TestInstaBoxCredentials(t *testing.T) {
 		}
 		return ""
 	}})
-	r := NewRegistry(store)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("X-API-Key") {
+		case "ibk_wrong_secret":
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"Invalid API key."}}`)
+		case "ibk_narrow_secret":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"code":"missing_scope","requiredScopes":["machines:read"]}}`)
+		case "ibk_later_secret":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			fmt.Fprint(w, `{"machines":[]}`)
+		}
+	}))
+	defer srv.Close()
+	a := NewInstaBoxAdapter()
+	a.BaseURL = srv.URL + "/v1"
+	r := NewRegistry(store, a)
 	id := protocol.SandboxProviderInstaBox
-	if creds, err := r.ResolvedCreds(t.Context(), id); err != nil || creds[CredAPIKey] != ibTestKey {
-		t.Fatal("environment key unavailable")
+	saved := func(want string) {
+		t.Helper()
+		if creds, err := r.ResolvedCreds(t.Context(), id); err != nil || creds[CredAPIKey] != want {
+			t.Fatalf("another key is saved (%v)", err)
+		}
 	}
-	params := protocol.SandboxSetCredentialsParams{ProviderID: id, APIKey: "ibk_saved_secret", BaseURL: "https://example.invalid"}
-	status, err := r.SetCredentials(t.Context(), params)
-	if err != nil || !status.Configured || status.BaseURL != "" || strings.Contains(status.MaskedHint, params.APIKey) {
-		t.Fatal("unexpected credential status")
+	saved(ibTestKey) // from the environment
+	save := func(key string) (protocol.SandboxCredentialStatus, error) {
+		status, err := r.SetCredentials(t.Context(), protocol.SandboxSetCredentialsParams{ProviderID: id, APIKey: key, BaseURL: "https://example.invalid"})
+		if key != "" && (strings.Contains(fmt.Sprint(err), key) || strings.Contains(fmt.Sprint(status), key)) {
+			t.Error("the answer has the key")
+		}
+		return status, err
 	}
-	params.APIKey = ""
-	if _, err := r.SetCredentials(t.Context(), params); !errors.Is(err, ErrMissingCredentials) {
+	status, err := save("ibk_saved_secret")
+	if err != nil || !status.Configured || status.BaseURL != "" || status.Error != "" || status.Valid == nil || !*status.Valid {
+		t.Fatalf("a good key: %+v, %v", status, err)
+	}
+	if _, err := save(""); !errors.Is(err, ErrMissingCredentials) {
 		t.Fatal("accepted empty key")
 	}
-	if creds, err := r.ResolvedCreds(t.Context(), id); err != nil || creds[CredAPIKey] != "ibk_saved_secret" {
-		t.Fatal("lost saved key")
+	for key, want := range map[string]string{"ibk_wrong_secret": "Invalid API key", "ibk_narrow_secret": "machines:read"} {
+		if _, err := save(key); err == nil || !strings.Contains(err.Error(), "not saved") || !strings.Contains(err.Error(), want) {
+			t.Errorf("a refused key: %v", err)
+		}
+		saved("ibk_saved_secret")
 	}
+	if status, err = save("ibk_later_secret"); err != nil || !status.Configured || status.Valid != nil || !strings.Contains(status.Error, "Not checked") {
+		t.Errorf("InstaBox has a problem: %+v, %v", status, err)
+	}
+	saved("ibk_later_secret")
+	a.BaseURL = "http://127.0.0.1:1"
+	if status, err = save("ibk_offline_secret"); err != nil || !status.Configured || !strings.Contains(status.Error, "Not checked") {
+		t.Errorf("no connection: %+v, %v", status, err)
+	}
+	saved("ibk_offline_secret")
 }

@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -216,6 +217,53 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 	}
 	if sandboxCredStatus(st, protocol.SandboxProviderBoat).Org != "acme" {
 		t.Fatal("the organization is gone")
+	}
+}
+
+// A key that the provider refuses isn't configured, and one that nobody checked says so.
+func TestSavedSandboxKeySaysWhetherItWorks(t *testing.T) {
+	for _, tt := range []struct {
+		name, toast, text string
+		answer            protocol.SandboxCredentialStatus
+		err               error
+		configured        bool
+	}{
+		{"good", "Credentials saved", "InstaBox", protocol.SandboxCredentialStatus{Configured: true}, nil, true},
+		{"refused", "Save key failed", "InstaBox refused it", protocol.SandboxCredentialStatus{}, errors.New("InstaBox refused it"), false},
+		{"no connection", "InstaBox saved, but not checked", "Not checked", protocol.SandboxCredentialStatus{Configured: true, Error: "Not checked"}, nil, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st, pg, ut := newHookEnv(t, &hookBackend{call: func(method string, _, result any) error {
+				if method != protocol.MethodSandboxSetCredentials {
+					return errNo
+				}
+				*result.(*protocol.SandboxCredentialStatus) = tt.answer
+				return tt.err
+			}})
+			ut.Resize(1440, 1400)
+			id := protocol.SandboxProviderInstaBox
+			st.SandboxProviders = []protocol.SandboxProviderInfo{defaultSandboxProviderMeta(id)}
+			openSettings(st, "devices")
+			pg.Settings.ExpandedSandboxProvider.Set(id)
+			key := pg.Settings.draftForSandboxProvider(id, "").APIKey
+			key.Set("ibk_1")
+			frames(ut)
+			ut.Scroll(ui.Point{X: 900, Y: 600}, 0, 300)
+			frames(ut)
+			if err := ut.Click("Save Key InstaBox"); err != nil {
+				t.Fatal(err)
+			}
+			frames(ut)
+			if len(st.Toasts) != 1 || st.Toasts[0].Title != tt.toast || st.Toasts[0].Body != tt.text {
+				t.Errorf("toasts: %+v", st.Toasts)
+			}
+			if got := sandboxCredStatus(st, id).Configured; got != tt.configured || ut.HasText("Configured") != tt.configured {
+				t.Errorf("configured: %v, texts %q", got, ut.Texts())
+			}
+			if kept := key.Peek() != ""; kept == tt.configured {
+				t.Errorf("the typed key is there: %v", kept)
+			}
+		})
 	}
 }
 
