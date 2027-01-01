@@ -696,7 +696,9 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 // unsent are the starts of a thread's runs whose agents haven't taken their turns, see
 // StartSent. Those from before that was noted are among them only if a restart ended
 // them before their turns began.
-const unsent = ` FROM effect_outbox WHERE thread_id = ? AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
+const unsent = ` FROM effect_outbox WHERE thread_id = ?` + isUnsent
+
+const isUnsent = ` AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
 
 // UnsentStarts returns the starts of the thread's runs whose agents haven't taken their
 // turns, by run ID.

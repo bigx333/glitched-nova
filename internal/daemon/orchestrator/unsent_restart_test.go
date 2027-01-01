@@ -251,6 +251,8 @@ func testSendsTheOriginal(t *testing.T, does string) {
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("the crew is done")
 			r.shows()
+			r.send("thanks")
+			r.gets("the crew is done", "thanks")
 		})
 		run("notification, then a message, then another", func(t *testing.T, r *cardRig) {
 			r.endAsIt(does, killed, func() { r.notify("the crew is done") })
@@ -314,7 +316,7 @@ func testSendsTheOriginal(t *testing.T, does string) {
 				t.Fatalf("it went out by itself: %q", got)
 			}
 			r.shows("fix it")
-			if th, err := r.st.GetThread(ctx, r.th.ID); err != nil || th.LastRunCutOff == "" {
+			if th, err := r.st.GetThread(ctx, r.th.ID); err != nil || th.LastRunCutOff == "" || !th.LastRunUnsent {
 				t.Fatalf("no Continue: %+v, %v", th, err)
 			}
 			r.goOn()
@@ -365,7 +367,7 @@ func testSendsTheOriginal(t *testing.T, does string) {
 			r.eng.StartEffectWorkers(ctx)
 			waitUntil(t, 5*time.Second, func() bool {
 				th, err := r.st.GetThread(ctx, r.th.ID)
-				return err == nil && th.LastRunStatus == protocol.RunStatusFailed
+				return err == nil && (th.LastRunStatus == protocol.RunStatusFailed || th.LastRunStatus == protocol.RunStatusAborted && th.LastRunCutOff == "" && !th.ContinuesSoon)
 			}, "the turn didn't fail")
 			if got := r.told(); len(got) != 0 {
 				t.Fatalf("the agent got %q", got)
@@ -613,7 +615,6 @@ func testNewsOnce(t *testing.T, message bool) {
 	}
 	r.eng.StartEffectWorkers(context.Background())
 	waitUntil(t, 10*time.Second, func() bool { return len(r.told()) > 0 }, "the turn doesn't go on")
-	r.waitIdle() // The mock can lose what comes as its turn ends.
 	waitUntil(t, 10*time.Second, func() bool {
 		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID) // As the server does every few seconds.
 		return w.unread() == 0

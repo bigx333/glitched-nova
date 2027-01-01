@@ -477,6 +477,8 @@ type Thread struct {
 	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
 	// ContinuesSoon says that it was cut off so, and goes on by itself.
 	ContinuesSoon bool `json:"continuesSoon,omitempty"`
+	// LastRunUnsent says that it was cut off so before its agent got the message.
+	LastRunUnsent bool `json:"lastRunUnsent,omitempty"`
 	// LastRunLimit is set if that run ended at a usage limit.
 	LastRunLimit *RunLimit `json:"lastRunLimit,omitempty"`
 	// LastRunStartedAt is when that run began.
