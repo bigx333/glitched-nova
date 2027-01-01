@@ -4049,14 +4049,7 @@ func (e *Engine) followCopy(ctx context.Context, threadID string, sess provider.
 	if !ok || c.CopiedFrom() == "" || c.CopiedFrom() != from {
 		return false, nil
 	}
-	to := sess.ProviderSessionID()
-	e.restedMu.Lock()
-	if kept, ok := e.rested[threadID]; ok && kept.sessionID == from {
-		kept.sessionID = to
-		e.rested[threadID] = kept
-	}
-	e.restedMu.Unlock()
-	return true, e.store.MoveConversation(ctx, threadID, from, to)
+	return true, e.store.MoveConversation(ctx, threadID, from, sess.ProviderSessionID())
 }
 
 // latestProviderSessionID returns the most recent non-stale provider session ID

@@ -71,25 +71,19 @@ func TestThreadGoesOnInACopyOfItsConversation(t *testing.T) {
 		t.Errorf("the copy was told %v", told)
 	}
 
-	// A compaction too, with what the user allowed.
+	// A compaction too.
 	thread, err := st.GetThread(ctx, th.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.restedMu.Lock()
-	eng.rested[th.ID] = restedSession{providerID: provider.MockDriverID, sessionID: copied, permissionMode: thread.PermissionMode}
-	eng.restedMu.Unlock()
 	copies(true)
 	if _, err := eng.compactConversation(ctx, adapter, thread, copied, "mock-fast", "", true, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	copies(false)
 	compacted := latest()
-	eng.restedMu.Lock()
-	kept := eng.rested[th.ID].sessionID
-	eng.restedMu.Unlock()
-	if compacted == copied || kept != compacted {
-		t.Errorf("compacted in a copy of %q, but the thread goes on in %q, and its rights are for %q", copied, compacted, kept)
+	if compacted == copied {
+		t.Errorf("compacted in a copy, but the thread goes on in %q", copied)
 	}
 	turn(th.ID, "three")
 	reqs := adapter.RecordedRequests()
