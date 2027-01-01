@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -538,16 +539,18 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 	}
 }
 
-// Threads that have left had more to say than fits into one answer.
-func TestLastReportsArriveInParts(t *testing.T) {
-	const n = 60
+// lastReports gives a machine n threads that have left and still have something to
+// say, more than fits into one answer. The hub collects nothing until unlock. rows
+// counts in the store of either.
+func lastReports(t *testing.T, n int) (f *crewFixture, hostID string, rows func(st *store.Store, query string) int, unlock func()) {
+	t.Helper()
 	ctx := t.Context()
-	f := newCrewFixture(t, 1)
+	f = newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	hub, vm := f.hub.Store(), f.vms[0].Store()
 	painter := f.spawn(t, crewParams("Painter"))
 	f.waitTold(t, "Painter")
-	defer f.hub.LockCrewOn(painter.HostID)()
+	unlock = f.hub.LockCrewOn(painter.HostID)
 	for i := range n {
 		id := fmt.Sprintf("thr_left_%02d", i)
 		if err := errors.Join(
@@ -557,17 +560,57 @@ func TestLastReportsArriveInParts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	count := func(st *store.Store, query string) string {
+	return f, painter.HostID, func(st *store.Store, query string) int {
+		t.Helper()
 		rows, err := st.ReadQuery(ctx, query)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprint(rows.Values[0][0])
+		n, err := strconv.Atoi(fmt.Sprint(rows.Values[0][0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}, unlock
+}
+
+const (
+	reportsLeft = `SELECT COUNT(*) FROM crew_outbox`
+	linksLeft   = `SELECT COUNT(*) FROM crew_links WHERE leaving`
+	reportsHere = `SELECT COUNT(*) FROM crew_inbox WHERE thread_id LIKE 'thr_left_%'`
+)
+
+// The hub collects by itself until it has all of them. However long that takes on
+// a busy machine, something has to move on.
+func TestHubCollectsAllLastReports(t *testing.T) {
+	const n = 60
+	f, _, count, unlock := lastReports(t, n)
+	unlock()
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	left, moved := 2*n+1, time.Now()
+	for left > 0 {
+		now := count(vm, reportsLeft) + count(hub, linksLeft)
+		if now < left {
+			left, moved = now, time.Now()
+		} else if time.Since(moved) > 30*time.Second {
+			t.Fatalf("nothing has moved for 30 s: %d reports and %d links remain", count(vm, reportsLeft), count(hub, linksLeft))
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	// Drive the real peer calls one at a time. The periodic collector can
-	// give up on a multi-megabyte answer and retry it on the next tick.
+	if got := count(hub, reportsHere); got != n {
+		t.Errorf("%d of %d reports arrived", got, n)
+	}
+}
+
+// Threads that have left had more to say than fits into one answer.
+func TestLastReportsArriveInParts(t *testing.T) {
+	const n = 60
+	f, hostID, count, unlock := lastReports(t, n)
+	defer unlock()
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	// One answer after the other, to see what each does.
 	for left := n; ; {
-		found, settled, err := f.hub.CollectCrewBatch(ctx, painter.HostID)
+		found, settled, err := f.hub.CollectCrewBatch(t.Context(), hostID)
 		if err != nil || found != settled || found > left || left > 0 && found == 0 {
 			t.Fatalf("%d left: got %d reports, settled %d: %v", left, found, settled, err)
 		}
@@ -577,16 +620,16 @@ func TestLastReportsArriveInParts(t *testing.T) {
 		if left == n && found == n {
 			t.Fatal("all the reports fit in one answer")
 		}
-		if got := count(hub, `SELECT COUNT(*) FROM crew_links WHERE leaving`); got != fmt.Sprint(left) {
-			t.Fatalf("%s links remain, want %d for the reports in this answer and those still waiting", got, left)
+		if got := count(hub, linksLeft); got != left {
+			t.Fatalf("%d links remain, want %d for the reports in this answer and those still waiting", got, left)
 		}
 		left -= found
 	}
-	if out, links := count(vm, `SELECT COUNT(*) FROM crew_outbox`), count(hub, `SELECT COUNT(*) FROM crew_links WHERE leaving`); out != "0" || links != "0" {
-		t.Errorf("%s reports and %s links remain", out, links)
+	if out, links := count(vm, reportsLeft), count(hub, linksLeft); out != 0 || links != 0 {
+		t.Errorf("%d reports and %d links remain", out, links)
 	}
-	if got := count(hub, `SELECT COUNT(*) FROM crew_inbox WHERE thread_id LIKE 'thr_left_%'`); got != fmt.Sprint(n) {
-		t.Errorf("%s of %d reports arrived", got, n)
+	if got := count(hub, reportsHere); got != n {
+		t.Errorf("%d of %d reports arrived", got, n)
 	}
 }
 
@@ -639,10 +682,14 @@ func TestMessagesHaveALargestSize(t *testing.T) {
 	}, "It is gone."); err != nil {
 		t.Fatal(err)
 	}
-	// The delivery goroutine may not have started yet. Once it does,
-	// wait for it instead of repeatedly fetching the large queued notice.
+	// Look only between deliveries, instead of fetching the large notice again and
+	// again while one is under way.
 	eventually(t, 20*time.Second, func() bool {
-		f.hub.WaitForDelivery(painter.HostID)
+		unlock, ok := f.hub.TryLockDelivery(painter.HostID)
+		if !ok {
+			return false
+		}
+		unlock()
 		waiting, err := f.hub.Store().MessagesWaitingHere(ctx, []string{painter.ID})
 		return err == nil && len(waiting) == 0
 	}, "the notice to the sender is still waiting")

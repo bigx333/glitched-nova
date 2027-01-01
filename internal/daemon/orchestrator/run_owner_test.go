@@ -78,6 +78,28 @@ func eachHeldStart(t *testing.T, do func(t *testing.T, h *heldStart)) {
 	}
 }
 
+// No program of a provider is replaced from the start of a turn on it until the
+// turn has ended.
+func TestAStartingTurnCountsWithoutAGap(t *testing.T) {
+	for _, step := range startSteps[1:] { // Before, its provider isn't looked up.
+		t.Run(step, func(t *testing.T) {
+			h := holdStart(t, step, false)
+			if h.ActiveRunCountForProvider(provider.MockDriverID) == 0 {
+				t.Error("the provider counts as idle")
+			}
+			if release, idle := h.HoldStarts(provider.MockDriverID); idle {
+				release()
+				t.Error("its program can be replaced")
+			}
+			h.letGo()
+			waitUntil(t, 10*time.Second, func() bool { return h.ActiveRunCountForProvider(provider.MockDriverID) == 0 }, "it counts after its end")
+			if got := runStatuses(h.st, h.id); !slices.Equal(got, []protocol.RunStatus{protocol.RunStatusCompleted}) {
+				t.Errorf("the runs are %v", got)
+			}
+		})
+	}
+}
+
 // A run that takes the thread doesn't wait for the old start, which then neither
 // sends its turn, nor writes to the thread, nor ends the new run.
 func TestOldStartLeavesTheNewRunAlone(t *testing.T) {

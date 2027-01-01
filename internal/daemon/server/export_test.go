@@ -293,11 +293,6 @@ func (s *Server) TryLockDelivery(hostID string) (unlock func(), ok bool) {
 // DeliverWaiting has what waits for a machine tried now.
 func (s *Server) DeliverWaiting(hostID string) { s.deliverWaiting(hostID) }
 
-// WaitForDelivery waits for an in-flight delivery to hostID to finish.
-func (s *Server) WaitForDelivery(hostID string) {
-	s.subagentPeerLocks.Lock("deliver:" + hostID)()
-}
-
 // SetWaitingPauses sets the pauses between the tries to deliver what waits for
 // a machine. It must come before the first message.
 func (s *Server) SetWaitingPauses(pauses ...time.Duration) {
