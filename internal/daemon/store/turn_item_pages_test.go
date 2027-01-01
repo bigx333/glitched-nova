@@ -440,3 +440,58 @@ func TestReplicaStepCursorSurvivesNewMessages(t *testing.T) {
 		t.Fatalf("expected only the 300 calls from m1 and m2, got %d", len(older.TurnItems))
 	}
 }
+
+// A page has up to 200 messages. Their runs are short, so it has all the steps
+// of each, and no run but the long one lacks any.
+func TestShortRunsAreNotCut(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Short runs"}))(t)
+	must(st.writer.Execute(ctx, `WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i<99)
+		INSERT INTO messages(id,thread_id,run_id,role,created_at,updated_at)
+		SELECT printf('m%04d',i),?,printf('r%04d',i),'assistant',i+1,i+1 FROM m`, th.ID))(t)
+	must(st.writer.Execute(ctx, `WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM k WHERE i<149)
+		INSERT INTO turn_items(id,thread_id,run_id,message_id,kind,phase,ordinal,created_at,updated_at)
+		SELECT printf('%s-%03d',m.id,i),thread_id,run_id,m.id,'command','done',i,created_at,updated_at
+		FROM messages m, k WHERE thread_id=? AND (i<4 OR m.id='m0050')`, th.ID))(t)
+	p := protocol.MessageListParams{ThreadID: th.ID, PageTurnItems: true, Limit: 200}
+	page := must(st.ListMessages(ctx, p))(t)
+	if n := len(must(json.Marshal(page.TurnItems))(t)); n > turnItemPageBytes {
+		t.Fatalf("%d bytes of steps", n)
+	}
+	if len(page.Messages) != 100 || len(page.Earlier) != 1 || page.Earlier[0].RunID != "r0050" || len(page.TurnItems) != 99*4+turnItemPageRows {
+		t.Fatalf("%d steps, gaps %+v", len(page.TurnItems), page.Earlier)
+	}
+	gap := page.Earlier[0]
+	p.BeforeItems = &gap.TurnItemCursor
+	if older := must(st.ListMessages(ctx, p))(t); !gap.AdvancedBy(older) || len(older.Earlier) != 0 || len(older.TurnItems) != 150-turnItemPageRows {
+		t.Fatalf("the rest: %d steps, gaps %+v", len(older.TurnItems), older.Earlier)
+	}
+}
+
+// A running step is sent apart from the gap it is in. The gap still loads
+// if the step has ended by then, and so is one of those before the cursor.
+func TestEarlierStepsLoadAfterAnOldStepEnds(t *testing.T) {
+	var full protocol.MessageListResult
+	for i := range 300 {
+		full.TurnItems = append(full.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("s%03d", i), RunID: "r", Ordinal: i, Phase: protocol.TurnPhaseDone})
+	}
+	full.TurnItems[100].Phase = protocol.TurnPhaseRunning
+	page := full
+	page.TurnItems = slices.Clone(full.TurnItems)
+	PageCopiedItems(&page, protocol.MessageListParams{PageTurnItems: true})
+	full.TurnItems[100].Phase = protocol.TurnPhaseDone
+	gap, rows := page.Earlier[0], len(page.TurnItems)
+	for len(page.Earlier) > 0 {
+		gap = page.Earlier[0]
+		page = full
+		page.TurnItems = slices.Clone(full.TurnItems)
+		PageCopiedItems(&page, protocol.MessageListParams{BeforeItems: &gap.TurnItemCursor})
+		if !gap.AdvancedBy(page) {
+			t.Fatalf("refused %d steps before %s, %d more", len(page.TurnItems), gap.BeforeItemID, len(page.Earlier))
+		}
+		rows += len(page.TurnItems)
+	}
+	if rows != 301 { // the one that ended twice
+		t.Fatalf("%d rows", rows)
+	}
+}

@@ -643,15 +643,17 @@ func TestLoadEarlierSteps(t *testing.T) {
 		st.EarlierSteps[toolsThread] = []protocol.EarlierItems{gap}
 		st.Backend = hubAnswer{res: protocol.MessageListResult{TurnItems: []protocol.TurnItem{a, b}}}
 	})
-	tapByLabel(t, tt, "3 tool calls · 1 failed · 1 running")
-	before, ok := tt.Find("3 tool calls")
-	if !ok || tt.HasText("Step a") {
-		t.Fatalf("before loading: %q", tt.Texts())
+	for range 3 {
+		tt.Frame()
 	}
-	tapByLabel(t, tt, "Load earlier steps")
+	before, ok := tt.Find("Ran 3 commands")
+	if !ok || tt.HasText("Step a") {
+		t.Fatalf("before opening: %q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Ran 3 commands · 1 failed · 1 running")
 	tt.Frame()
 	after, ok := tt.Find("Ran 3 commands")
-	if !ok || math.Abs(float64(after.Y-before.Y)) > 1 || tt.HasText("Load earlier steps") {
+	if !ok || math.Abs(float64(after.Y-before.Y)) > 1 {
 		t.Fatalf("group moved from %v to %v: %q", before.Y, after.Y, tt.Texts())
 	}
 	var y float32

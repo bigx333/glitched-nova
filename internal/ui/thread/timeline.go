@@ -357,6 +357,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			return keys
 		}, slices.Equal).Get,
 		Top: theme.Space16, Bottom: timelineEnd, Side: theme.Space24, Gap: theme.Space16,
+		Gaps: ui.NewMemoFunc(func() []chat.StepGap {
+			keys := make([]string, 0, len(entriesFn()))
+			byKey := make(map[string]timelineEntry, len(entriesFn()))
+			for _, e := range entriesFn() {
+				keys = append(keys, e.Key)
+				byKey[e.Key] = e
+			}
+			return chat.StepGaps(keys, func(k string) timelineEntry { return byKey[k] }, st.MessagesFor(threadID))
+		}, nil).Get,
 	}
 
 	ts.Find.Place = place
@@ -2270,6 +2279,10 @@ func renderActivityCluster(
 		}
 		return threadPaletteCtx(c, st)
 	}
+	if len(items) == 0 && len(earlier) > 0 { // They go to several places, when they are here.
+		ts.Find.Place.EarlierSteps(st, earlier[0].FirstID, clusterKey, false, theme.SizeDefault.Height())
+		return
+	}
 	stats := timeline.Stats(items, earlier...)
 	runningCount, failedCount, summary := stats.Running, stats.Failed, stats.Label()
 
@@ -2330,9 +2343,7 @@ func renderActivityCluster(
 							return titles.String()
 						}, func(string) {
 							for _, gap := range earlier {
-								chat.EarlierItemsButton(st, threadID, gap.FirstID, theme.SizeDefault.Height(), func(button ui.Element) {
-									ts.Find.Place.HoldInsertion(clusterKey, button)
-								})
+								ts.Find.Place.EarlierSteps(st, gap.FirstID, clusterKey, true, theme.SizeDefault.Height())
 							}
 							for i, item := range items {
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)

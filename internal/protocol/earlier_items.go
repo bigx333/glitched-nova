@@ -218,7 +218,9 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 }
 
 // AdvancedBy rejects replies for a different page or from a hub that only
-// understands message paging. Do not erase a cursor on a stale reply.
+// understands message paging. Do not erase a cursor on a stale reply. The
+// number of rows can differ: a call that was running, and so was sent apart
+// from the prefix, counts as one of it once it has ended.
 func (g EarlierItems) AdvancedBy(page MessageListResult) bool {
 	if page.Messages != nil || len(page.TurnItems) == 0 || len(page.Earlier) > 1 {
 		return false
@@ -229,8 +231,8 @@ func (g EarlierItems) AdvancedBy(page MessageListResult) bool {
 		}
 	}
 	if len(page.Earlier) == 0 {
-		return len(page.TurnItems) == g.Rows && page.TurnItems[0].ID == g.FirstID
+		return page.TurnItems[0].ID == g.FirstID
 	}
 	next := page.Earlier[0]
-	return next.FirstID == g.FirstID && next.RunID == g.RunID && next.Rows+len(page.TurnItems) == g.Rows && next.BeforeItemID == page.TurnItems[0].ID
+	return next.FirstID == g.FirstID && next.RunID == g.RunID && next.BeforeItemID == page.TurnItems[0].ID
 }
