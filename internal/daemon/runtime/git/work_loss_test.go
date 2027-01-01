@@ -139,6 +139,18 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			}
 			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
 		}, want: "cache/"},
+		"a Drive folder that can't be read": {do: func(r *lossRig) {
+			if os.Geteuid() == 0 {
+				r.Skip("root reads every folder")
+			}
+			r.ignore(".nova/\n")
+			r.mkdir(".nova/drive")
+			at := filepath.Join(r.wt, ".nova", "drive")
+			if err := os.Chmod(at, 0); err != nil {
+				r.Fatal(err)
+			}
+			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+		}, want: ".nova/drive/"},
 		"an edit that Git was told not to look for": {do: func(r *lossRig) {
 			gitIn(r.T, r.wt, "update-index", "--assume-unchanged", "README.md")
 			r.put("README.md", "mine\n")

@@ -238,7 +238,7 @@ func filesBelow(ctx context.Context, at string, names []string) []string {
 			rel = filepath.ToSlash(rel)
 			switch {
 			case relErr != nil || errors.Is(err, fs.ErrNotExist) || rel == artifactsIgnoreFile:
-			case err != nil: // Nobody knows what is in there.
+			case err != nil || !d.IsDir() && rel+"/" == name: // Nobody knows what is in there, or it just became something else.
 				files = append(files, strings.TrimSuffix(rel, "/")+"/")
 			case !d.IsDir():
 				files = append(files, rel)
@@ -259,10 +259,13 @@ const (
 const DriveStateFile = ".state.json"
 
 // UnsyncedDrive lists the files in a checkout's .nova/drive that the Drive
-// doesn't have as they are.
+// doesn't have as they are. If the folder can't be read, it is listed itself.
 func UnsyncedDrive(at string) []string {
 	var files []string
-	threads, _ := os.ReadDir(filepath.Join(at, driveFolder))
+	threads, err := os.ReadDir(filepath.Join(at, driveFolder))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		files = append(files, driveFolder) // Nobody knows what is in there.
+	}
 	for _, t := range threads {
 		if t.Name() == ".gitignore" { // Nova's own. The Drive takes none that a user makes further down.
 			continue
