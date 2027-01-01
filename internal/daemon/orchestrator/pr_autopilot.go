@@ -565,7 +565,7 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		p.e.preemptIdleCompaction(id)
 		p.e.NotifyThreadChanged(id)
 		pid, model, effort, speed, perm, target := p.e.resolveThreadExecutionConfigLocked(ctx, th)
-		_, err = p.e.startNotificationTurnWithCwdLocked(ctx, target, runID, wake.prompt, nil, pid, model, effort, speed, perm, true, fixDir,
+		_, err = p.e.startNotificationTurnAsLocked(ctx, target, runID, wake.prompt, nil, pid, model, effort, speed, perm, true, notificationStart{cwd: fixDir},
 			store.PRWakeProjection(a, runID, wake.keys, wake.cursor, p.cfg.Now()))
 		if err != nil {
 			p.mu.Lock()

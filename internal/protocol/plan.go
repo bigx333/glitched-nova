@@ -27,6 +27,18 @@ func (r RuntimeRequest) Plan() string {
 	return r.Description
 }
 
+// PlanAccessProblem is why the agent can't carry out the plan of r with access, or
+// "". An older hub doesn't say all of them.
+func (r RuntimeRequest) PlanAccessProblem(access PermissionMode) string {
+	switch access {
+	case PermissionFullAccess:
+		return r.FullAccessProblem
+	case PermissionAutoEdit:
+		return r.AutoEditProblem
+	}
+	return ""
+}
+
 // Allows reports whether decision, of an answer, is a yes.
 func Allows(decision string) bool {
 	switch strings.ToLower(strings.TrimSpace(decision)) {

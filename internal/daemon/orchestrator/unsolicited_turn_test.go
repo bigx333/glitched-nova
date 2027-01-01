@@ -37,7 +37,9 @@ func settledFirstRun(t *testing.T, more ...provider.MockTurnScript) (context.Con
 		return err == nil && len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted &&
 			!eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID)
 	}, "first run did not settle")
-	return ctx, st, eng, sessionFor(t, eng, th.ID), th, runs[0].ID
+	as := sessionFor(t, eng, th.ID)
+	as.session.(*provider.MockSession).TakeLateSteers()
+	return ctx, st, eng, as, th, runs[0].ID
 }
 
 func providerTurnStart() provider.AgentEvent {

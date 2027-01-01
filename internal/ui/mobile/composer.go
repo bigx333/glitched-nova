@@ -284,6 +284,7 @@ func renderTouchComposer(
 				field := ui.TextArea(s.draftTextSig)
 				s.composerText = field
 				s.watchSendWait()
+				s.watchKeys(field)
 				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).
@@ -298,7 +299,12 @@ func renderTouchComposer(
 					mygostyle.BorderWidth(0),
 					mygostyle.BorderColor(mygostyle.Transparent),
 					mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)),
-					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
+					mygostyle.TextColor(func() mygostyle.Color {
+						if s.lateSend().Get() != "" {
+							return theme.Current().TextMuted // It is being sent.
+						}
+						return theme.Current().Text
+					}),
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
 				if s.typeNew && threadID == "" {
@@ -826,6 +832,9 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
+		if s.lateSend().Get() != "" {
+			return false
+		}
 		if editsFn() {
 			return draftedFn() && !st.SavingEdit(threadID)
 		}
@@ -841,10 +850,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
 			mygo.Haptics.Light()
-			// Blur commits any marked text to draftTextSig before send reads it.
-			// Without the focus, a keyboard's Enter can't press it again.
-			c.Blur()
-			send(delivery)
+			s.sendAfterKeys(c, threadID, delivery, send)
 		}
 	}
 
@@ -871,7 +877,11 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 
 	pressed := ui.NewSignal(false)
 	pressedOn, presses := "", 0 // the face under the finger as it came down
-	btn := ui.ButtonBase().Key("mobile-action-btn").Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true))
+	btn := ui.ButtonBase().Key("mobile-action-btn").Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center))
+	if s.keys.possible {
+		btn.KeepFocus() // see lateKeys
+	}
+	sending := func() bool { return s.lateSend().Get() != "" }
 	btn.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -897,6 +907,9 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 		}
 		if editsFn() {
 			return st.SendEditLabel(threadID)
+		}
+		if sending() {
+			return "Sending message"
 		}
 		return "Send message"
 	}).
@@ -949,16 +962,23 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
 			return
 		}
+		if ui.Untrack(sending) {
+			return // The spinner shows.
+		}
 		var path ui.Path
 		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
 		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
 		pt.StrokePath(&path, 2, ink)
 	})
 	ui.Effect(func() {
-		_, _ = stopFn(), canSendFn()
+		_, _, _ = stopFn(), canSendFn(), sending()
 		_ = pressed.Get()
 		_ = st.Track(state.DomainTheme)
 		btn.Repaint()
+	})
+
+	btn.Children(func() {
+		ui.Show(sending, func() { theme.Spinner(16, theme.Roles.TextSecondary) })
 	})
 
 	held := ui.NewSignal("") // the delivery that the sheet offers

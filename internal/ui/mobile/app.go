@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -104,7 +105,8 @@ type Shell struct {
 	typeNew                 bool                                    // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
-	sendWaits               map[string]*sendWait    // by DraftChat
+	sendWaits               map[string]*sendWait // by DraftChat
+	keys                    lateKeys
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
@@ -258,6 +260,7 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		pickFiles:               pickFiles,
+		keys:                    lateKeys{possible: runtime.GOOS == "android"},
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
 		ChatScroll:              ui.NewScrollState(),

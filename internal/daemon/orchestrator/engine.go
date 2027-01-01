@@ -274,6 +274,7 @@ type Engine struct {
 	workersWG  workers
 	started    atomic.Bool
 	closed     atomic.Bool
+	forGood    atomic.Bool // No start follows that could go on with the runs.
 	closing    chan struct{} // Closed with closed.
 
 	pollInterval time.Duration
@@ -442,6 +443,11 @@ type activeSession struct {
 	// turnUnsent is set while the agent hasn't been given the active turn yet.
 	// A result that comes then is of an earlier one.
 	turnUnsent bool
+	// gaveBack is set once the session's turn goes to another one, see noteTaken.
+	gaveBackMu sync.Mutex
+	gaveBack   bool
+	// neverBegan is set if this only stands for a run that ends without a session.
+	neverBegan bool
 	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
 	// taken as answered only because output came from a later provider
 	// message. Run-less output within followUpWindow of lastSettledAt may
@@ -936,7 +942,8 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err == nil {
 		clarifyThreads := make(map[string]bool)
 		for _, r := range pendingReqs {
-			if r.Kind == protocol.RequestKindClarify && !r.AsksSecret() {
+			was, _ := e.store.RequestAnswerState(ctx, r.ID)
+			if r.Kind == protocol.RequestKindClarify && !r.AsksSecret() || was == store.AnswerWithdrawn {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
@@ -1078,6 +1085,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 // ShutdownForDeletion also records which turns it interrupted. FinishDeletion has
 // to follow.
 func (e *Engine) ShutdownForDeletion(ctx context.Context) ([]protocol.Thread, error) {
+	e.forGood.Store(true)
 	var interrupted []protocol.Thread
 	err := e.shutdown(ctx, &interrupted)
 	return interrupted, err
@@ -1341,11 +1349,16 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
+	News          bool     `json:"news,omitempty"`      // Crew news, see carryNews.
+	Limited       bool     `json:"limited,omitempty"`   // Permission is less than the thread's.
+	Unsent        bool     `json:"unsent,omitempty"`    // Until the agent has taken the turn.
+	TakenBy       string   `json:"takenBy,omitempty"`   // The run that is to send this instead.
+	InPlaceOf     string   `json:"inPlaceOf,omitempty"` // The run whose content this is again, see neverSent.
 
 	startID int64 // Of the effect.
-	// Set as the turn starts, see carryAnswers.
-	carried    string // Answers to cards that go along with Text.
-	hasAnswers bool   // Text or carried has any.
+	// Set as the turn starts, see carryAnswers and carryUnsent.
+	carried    string // Answers to cards, and what an earlier run was to send, that go along with Text.
+	hasAnswers bool   // Text or carried has any answer.
 }
 
 type turnSteerEffectPayload struct {
@@ -1522,6 +1535,24 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 			p.PermissionMode = protocol.PermissionPlan
 		}
 	}
+	if p.AfterRun != "" {
+		if runs, err := e.store.ListRuns(ctx, thread.ID); err != nil {
+			return protocol.MessageSendResult{}, err
+		} else if len(runs) == 0 || runs[len(runs)-1].ID != p.AfterRun {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: the chat has gone on since", store.ErrConflict)
+		}
+	}
+	var again *turnStartEffectPayload
+	if p.Text == protocol.ContinuePrompt && existingUserMsg == nil {
+		if again, existingUserMsg, err = e.neverSent(ctx, thread.ID, cmp.Or(p.Continues, p.AfterRun)); err != nil {
+			return protocol.MessageSendResult{}, err
+		} else if again != nil {
+			if e.threadBusy(thread) {
+				return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+			}
+			p.Text, p.AttachmentIDs = again.Text, again.AttachmentIDs
+		}
+	}
 	if p.FromQueue != "" {
 		_, _, _, _, _, thread = e.resolveThreadExecutionConfigLocked(ctx, thread)
 	}
@@ -1544,13 +1575,6 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 	if p.Continues != "" {
 		if err := e.sameAsLimited(ctx, thread, p.Continues, providerID, modelID); err != nil {
 			return protocol.MessageSendResult{}, err
-		}
-	}
-	if p.AfterRun != "" {
-		if runs, err := e.store.ListRuns(ctx, thread.ID); err != nil {
-			return protocol.MessageSendResult{}, err
-		} else if len(runs) == 0 || runs[len(runs)-1].ID != p.AfterRun {
-			return protocol.MessageSendResult{}, fmt.Errorf("%w: the chat has gone on since", store.ErrConflict)
 		}
 	}
 	upd := settingsNamedIn(p, providerID, modelID)
@@ -1640,7 +1664,22 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		}
 	}
 
-	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
+	inPlaceOf := ""
+	if again != nil {
+		inPlaceOf = again.RunID
+		if p.Continues != "" { // By itself, so as it was to be.
+			providerID, modelID, effort, speed = again.ProviderID, again.ModelID, protocol.ReasoningEffort(again.Effort), protocol.ModelSpeed(again.Speed)
+		}
+	}
+	if again != nil && existingUserMsg == nil {
+		return e.startNotificationTurnAsLocked(ctx, thread, uuid.NewString(), p.Text, p.AttachmentIDs, providerID, modelID, effort, speed, permMode, again.Notification,
+			notificationStart{commandID: commandID, continues: p.Continues, startedBy: p.StartedBy, news: again.News, inPlaceOf: inPlaceOf})
+	}
+	var also []sqlite.Statement
+	if existingUserMsg != nil && isAnswer(existingUserMsg.ID) {
+		also = append(also, answerSent(thread.ID, existingUserMsg.ID))
+	}
+	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf, also...)
 }
 
 // settingsNamedIn is what p asks to change in its thread, where it runs with modelID
@@ -1929,6 +1968,24 @@ func (e *Engine) startTurnLocked(
 	existingUserMsg *protocol.Message,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, "", projections...)
+}
+
+// startTurnAsLocked is startTurnLocked that can send the content of the run inPlaceOf
+// again.
+func (e *Engine) startTurnAsLocked(
+	ctx context.Context,
+	commandID string,
+	thread protocol.Thread,
+	p protocol.MessageSendParams,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	permMode protocol.PermissionMode,
+	existingUserMsg *protocol.Message,
+	inPlaceOf string,
+	projections ...sqlite.Statement,
+) (protocol.MessageSendResult, error) {
 	if err := e.mayWork(thread.ID); err != nil {
 		return protocol.MessageSendResult{}, err
 	}
@@ -1994,6 +2051,7 @@ func (e *Engine) startTurnLocked(
 	// chosen, and the user may have changed them since.
 	projections = append(projections, dequeue(p))
 
+	permMode = e.accessForUnsent(ctx, existingRuns, permMode, !isAnswer(userMsg.ID), p.Continues != "")
 	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
@@ -2006,7 +2064,10 @@ func (e *Engine) startTurnLocked(
 		Effort:        string(effort),
 		Speed:         string(speed),
 		Permission:    string(permMode),
+		Limited:       permMode.AllowsLess(e.cappedAccess(ctx, thread.ID, "")),
 		RunOrdinal:    ordinal,
+		InPlaceOf:     inPlaceOf,
+		Unsent:        true,
 	})
 
 	effects := []store.EffectInput{
@@ -2588,6 +2649,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
+			store.SetAsideAnswer(resolved.ID),
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
 			{
@@ -3102,11 +3164,21 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 			return protocol.MessageSendResult{}, err
 		}
 	}
-	edited, err := e.store.EditMessageVersion(ctx, p)
+	// First, so that the agent can't confirm an answer once its card is open again.
+	if thread, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
+		return protocol.MessageSendResult{}, err
+	} else if original.ThreadID == p.ThreadID && original.Role == protocol.RoleUser && e.threadBusy(thread) && !e.retryingEnd(thread.ID) && !e.endingWait(thread.ID) {
+		if err := e.interruptAndAwaitSettleLocked(ctx, thread); err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+	}
+	version, err := e.store.EditMessageVersion(ctx, p)
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
+	edited := version.Message
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, edited.ID, protocol.HintScopes{ThreadID: p.ThreadID})
+	e.cardsMoved(ctx, version)
 
 	// Trigger a fresh turn using the edited text if the message was a user prompt.
 	if edited.Role == protocol.RoleUser {
@@ -3146,7 +3218,8 @@ func (e *Engine) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwi
 		return protocol.Message{}, err
 	}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: p.ThreadID})
-	return msg, nil
+	e.cardsMoved(ctx, msg)
+	return msg.Message, nil
 }
 
 // RetryMessage re-runs a previous prompt (or the user prompt preceding an assistant message).
@@ -3171,14 +3244,20 @@ func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.
 			return protocol.MessageSendResult{}, fmt.Errorf("%w: no question comes before this answer", store.ErrInvalidInput)
 		}
 	}
-	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
+	var again *protocol.Message // One that no agent got goes out as it is, not as another.
+	if unsent, err := e.isUnsent(ctx, msg); err != nil {
+		return protocol.MessageSendResult{}, err
+	} else if unsent && msg.ThreadID == p.ThreadID {
+		again = &msg
+	}
+	return e.sendMessageWithExistingUser(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      p.ThreadID,
 		Text:          msg.Text,
 		AttachmentIDs: attachmentIDs(msg.Attachments),
 		ModelID:       p.ModelID,
 		Delivery:      "interrupt",
 		StartedBy:     protocol.RunByUser,
-	})
+	}, again)
 }
 
 func attachmentIDs(atts []protocol.Attachment) []string {
@@ -3560,6 +3639,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	e.carryAnswers(ctx, &p)
 	e.carryNews(ctx, thread, &p)
+	e.carryUnsent(ctx, thread, &p)
 
 	// Prepare assistant streaming message record in SQLite.
 	now := e.nowFn()
@@ -3683,6 +3763,26 @@ func (e *Engine) dispatchTurnToSession(
 		return
 	}
 
+	// Stored before the session has the turn: otherwise a restart would take it for one
+	// that never began, although the agent got it.
+	as.mu.Lock()
+	unused, storedSessionID := !as.turnEnded, as.providerSessionID
+	if p.CwdOverride != "" || as.isolatedWorktree || as.replaces != "" {
+		storedSessionID = ""
+	}
+	as.mu.Unlock()
+	if p.CwdOverride == "" {
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	}
+	if err := e.updateRunStatus(context.WithoutCancel(ctx), p.RunID, protocol.RunStatusRunning, storedSessionID, "", nil, nil); err != nil {
+		unlockThread()
+		if unused { // It may still owe the agent the conversation from before. The next one begins anew.
+			e.evictAndCloseSession(as)
+		}
+		e.startFailed(ctx, thread, p, assistantMsgID, fmt.Errorf("Nova couldn't save the start of this turn, so the agent didn't start on it: %w", err))
+		return
+	}
+
 	e.turnModes.Store(p.RunID, as.access)
 	now := e.nowFn()
 	as.mu.Lock()
@@ -3761,10 +3861,9 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
-	if p.CwdOverride == "" {
-		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	if provSessionID != storedSessionID { // The agent has said it meanwhile.
+		_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 	}
-	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
@@ -3826,8 +3925,11 @@ func (e *Engine) dispatchTurnToSession(
 			e.startFailed(ctx, thread, p, assistantMsgID, startErr)
 			return
 		}
-		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
+		outcome, why := e.whyTurnEnded(as, "error", err.Error())
+		e.settleTurnTerminal(ctx, as, outcome, why, nil)
+		return
 	}
+	e.noteTaken(as, p, true)
 }
 
 // sessionAttempt is how the next session for a turn begins after one that
@@ -3891,6 +3993,7 @@ func (e *Engine) keepReplacement(ctx context.Context, as *activeSession, ended *
 func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeRetryState, next sessionAttempt) {
 	ctx := context.Background()
 	if staleSession != nil {
+		e.noteTaken(staleSession, retry.payload, false)
 		if staleSession.ctrl != nil {
 			staleSession.ctrl.Cancel()
 		}
@@ -4048,6 +4151,16 @@ func (e *Engine) isProviderSessionStale(threadID, providerID, sessionID string) 
 	e.staleSessionsMu.Lock()
 	defer e.staleSessionsMu.Unlock()
 	return e.staleSessions[key][sessionID]
+}
+
+// followCopy has the thread go on in the copy that sess has made of the conversation
+// from, if it made one.
+func (e *Engine) followCopy(ctx context.Context, threadID string, sess provider.Session, from string) (copied bool, err error) {
+	c, ok := sess.(provider.Copier)
+	if !ok || c.CopiedFrom() == "" || c.CopiedFrom() != from {
+		return false, nil
+	}
+	return true, e.store.MoveConversation(ctx, threadID, from, sess.ProviderSessionID())
 }
 
 // latestProviderSessionID returns the most recent non-stale provider session ID
@@ -4390,10 +4503,17 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
-		// The agent couldn't load the conversation and began another one,
-		// which needs to be told what was said.
-		e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
-		resumeID = ""
+		if copied, err := e.followCopy(ctx, thread.ID, sess, resumeID); copied {
+			if err != nil { // This run still keeps the copy's ID.
+				log.Printf("orchestrator: move the conversation of thread %s: %v", thread.ID, err)
+			}
+			resumeID = got
+		} else {
+			// The agent couldn't load the conversation and began another one,
+			// which needs to be told what was said.
+			e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
+			resumeID = ""
+		}
 	}
 
 	as := &activeSession{
@@ -7117,10 +7237,10 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 					m.ModelID = modelID
 				}
 				m.UpdatedAt = now
-				if updated, uerr := e.store.UpdateMessage(ctx, m); uerr == nil {
-					return updated.ID, errText, protocol.HintUpdate
+				if _, err := e.store.UpdateMessage(ctx, m); err != nil {
+					e.keepUnstored(runID, m) // It goes with the run's end.
 				}
-				return "", "", ""
+				return m.ID, errText, protocol.HintUpdate
 			}
 		}
 	}
@@ -7143,6 +7263,9 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 }
 
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
+	if e.closed.Load() && !e.forGood.Load() {
+		return // See endUnsentRun.
+	}
 	now := e.nowFn()
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, e.redactValues(thread.ID)))
 
@@ -7205,11 +7328,14 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
 	defer e.newsRuns.Delete(runID) // Also if the run has ended already.
+	if e.closed.Load() && !e.forGood.Load() {
+		return // Or Nova shuts down: it stays as it is, and the next start goes on with it.
+	}
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
 	over := false
-	if !e.untilStored(&activeSession{threadID: thread.ID}, runID, func() error {
+	if !e.untilStored(&activeSession{threadID: thread.ID, neverBegan: true}, runID, func() error {
 		run, err := e.store.GetRun(context.Background(), runID)
 		over = err != nil || run.CompletedAt != nil
 		return err
@@ -7227,7 +7353,7 @@ func (e *Engine) endBeforeDispatch(thread protocol.Thread, runID string, status 
 	}
 	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: thread.ID, Timestamp: now,
 		Scopes: protocol.HintScopes{ThreadID: thread.ID, ProjectID: thread.ProjectID, RunID: runID}}
-	if !e.commitEnd(context.Background(), &activeSession{threadID: thread.ID}, update, hint, events...) {
+	if !e.commitEnd(context.Background(), &activeSession{threadID: thread.ID, neverBegan: true}, update, hint, events...) {
 		return false
 	}
 	e.syncKeepAwake()

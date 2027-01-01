@@ -1721,10 +1721,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask
 		}
+		chosen := time.Now()
+		s.reachedForTest("access chosen")
 		if p.PermissionMode != nil {
 			// An agent's change is checked against the mode it replaces, and the hub
 			// records what a Captain's machine has, so they go one at a time.
 			defer s.accessLocks.Lock(p.ID)()
+			if noCancel := context.WithoutCancel(ctx); !isAgent && s.resolveThreadHost(noCancel, p.ID) != "" {
+				// Whatever becomes of it, an older answer to a plan doesn't replace it.
+				if err := s.store.BeginAccessChoice(noCancel, p.ID, chosen); err != nil {
+					return nil, err
+				}
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -1773,6 +1781,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if p.PermissionMode != nil && !isAgent {
 				// Its machine has the change now, so record it even if the caller has gone.
 				if err := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ID, *p.PermissionMode); err != nil {
+					return nil, err
+				}
+				mode := *p.PermissionMode
+				if p.LeavePlan != nil {
+					mode = ""
+				}
+				if err := s.store.FinishAccessChoice(context.WithoutCancel(ctx), p.ID, chosen, mode); err != nil {
 					return nil, err
 				}
 			}
@@ -2971,6 +2986,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		return s.engine.CreateRuntimeRequest(ctx, p)
 
 	case protocol.MethodRequestResolve:
+		given := time.Now()
 		p, err := decodeParams[protocol.RequestResolveParams](req.Params)
 		if err != nil {
 			return nil, err
@@ -2982,7 +2998,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
 			p.ThreadID = cmp.Or(p.ThreadID, there.ThreadID)
-			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &p)
+			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &userAnswer{p, given})
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
 		if err != nil {

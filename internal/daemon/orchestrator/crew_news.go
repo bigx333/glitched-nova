@@ -339,7 +339,7 @@ func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, inter
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
 	runID := uuid.NewString()
 	e.newsRuns.Store(runID, ids)
-	if _, err = e.startNotificationTurnLocked(ctx, target, runID, text, nil, providerID, modelID, effort, speed, permMode, true); err != nil {
+	if _, err = e.startNotificationTurnAsLocked(ctx, target, runID, text, nil, providerID, modelID, effort, speed, permMode, true, notificationStart{news: true}); err != nil {
 		e.newsRuns.Delete(runID)
 	}
 	return err == nil
@@ -353,7 +353,7 @@ func (e *Engine) waitingNewsLocked(ctx context.Context, target protocol.Thread) 
 
 // carryNews gives a turn for news what is unread by now, with its agent ready.
 func (e *Engine) carryNews(ctx context.Context, thread protocol.Thread, p *turnStartEffectPayload) {
-	if _, ok := e.newsRuns.Load(p.RunID); !ok {
+	if _, ok := e.newsRuns.Load(p.RunID); !ok && !p.News { // One that sends it again has none yet.
 		return
 	}
 	defer e.threadLocks.Lock(thread.ID)()

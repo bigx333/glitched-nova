@@ -42,12 +42,19 @@ func (m *WorktreeManager) WorkLoss(ctx context.Context, repoPath, worktreePath s
 	}
 	commits, err := m.lookForWork(ctx, repoPath, at, &loss)
 	inside := filesBelow(ctx, at, slices.Concat(loss.Changed, loss.Ignored))
+	if !isCheckout(at) { // So a yes is only for what is left there now.
+		inside = filesBelow(ctx, at, []string{"./"})
+	}
 	if ctx.Err() != nil {
 		return loss, ctx.Err()
 	}
 	if err != nil {
 		loss.Unchecked, _, _ = strings.Cut(strings.TrimSpace(err.Error()), "\n")
 	}
+	// Git also names an ignored folder that has no files, such as that of a
+	// thread without screenshots.
+	empty := func(name string) bool { return strings.HasSuffix(name, "/") && countBelow(name, inside) == 0 }
+	loss.Changed, loss.Ignored = slices.DeleteFunc(loss.Changed, empty), slices.DeleteFunc(loss.Ignored, empty)
 	loss.ChangedCount, loss.IgnoredCount, loss.CommitCount = len(loss.Changed), len(loss.Ignored), len(commits)
 	loss.CommitsKept = loss.CommitCount > 0 && !loss.Rift && loss.Branch != ""
 	if loss.ChangedCount+loss.IgnoredCount+loss.CommitCount > 0 || loss.Submodules || loss.Unchecked != "" {
@@ -73,7 +80,7 @@ func (m *WorktreeManager) WorkLoss(ctx context.Context, repoPath, worktreePath s
 
 // lookForWork fills in the files, and returns the commits as "SHA title".
 func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, loss *protocol.WorkLoss) ([]string, error) {
-	if _, ok := ownGitDir(at); !ok { // Git would look in the folders above for a repository.
+	if !isCheckout(at) { // Git would look in the folders above for a repository.
 		return nil, errors.New("this folder is no longer a Git checkout")
 	}
 	ident, err := m.runner.CheckoutIdentity(ctx, at)
@@ -107,11 +114,11 @@ func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, 
 		switch {
 		case state != "??" && state != "!!": // Also of a file that Nova would leave out below.
 			loss.Changed = append(loss.Changed, name)
-		case name == riftMarkerFile || name == archiveMarkerFile || name == ".nova/artifacts/.gitignore":
+		case name == riftMarkerFile || name == archiveMarkerFile || name == artifactsIgnoreFile:
 		case strings.HasPrefix(name, driveFolder): // see below
 		case strings.HasSuffix(name, "/") && strings.HasPrefix(driveFolder, name):
 			loss.Ignored = append(loss.Ignored, slices.DeleteFunc(filesBelow(ctx, at, []string{name}), func(n string) bool {
-				return strings.HasPrefix(n, driveFolder) || n == ".nova/artifacts/.gitignore"
+				return strings.HasPrefix(n, driveFolder)
 			})...)
 		case state == "!!":
 			loss.Ignored = append(loss.Ignored, name)
@@ -202,17 +209,24 @@ func withCount(name string, files []string) string {
 	if !strings.HasSuffix(name, "/") {
 		return name
 	}
-	n := 0
+	if slices.ContainsFunc(files, func(f string) bool { return strings.HasPrefix(f, name) && strings.HasSuffix(f, "/") }) {
+		return name // There can be more than Nova sees.
+	}
+	return name + " (" + protocol.Counted(countBelow(name, files), "file") + ")"
+}
+
+func countBelow(folder string, files []string) (n int) {
 	for _, f := range files {
-		if strings.HasPrefix(f, name) {
+		if strings.HasPrefix(f, folder) {
 			n++
 		}
 	}
-	return name + " (" + protocol.Counted(n, "file") + ")"
+	return n
 }
 
 // filesBelow lists the files in those of names that are folders. Git names such
-// a folder once, whatever comes to be in it.
+// a folder once, whatever comes to be in it. Nova's own ignore rule doesn't count.
+// A folder that can't be read is there itself, with a slash at its end.
 func filesBelow(ctx context.Context, at string, names []string) []string {
 	var files []string
 	for _, name := range names {
@@ -223,10 +237,14 @@ func filesBelow(ctx context.Context, at string, names []string) []string {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err != nil || !d.IsDir() {
-				if rel, relErr := filepath.Rel(at, p); relErr == nil {
-					files = append(files, filepath.ToSlash(rel))
-				}
+			rel, relErr := filepath.Rel(at, p)
+			rel = filepath.ToSlash(rel)
+			switch {
+			case relErr != nil || errors.Is(err, fs.ErrNotExist) || rel == artifactsIgnoreFile:
+			case err != nil || !d.IsDir() && rel+"/" == name: // Nobody knows what is in there, or it just became something else.
+				files = append(files, strings.TrimSuffix(rel, "/")+"/")
+			case !d.IsDir():
+				files = append(files, rel)
 			}
 			return nil
 		})
@@ -234,17 +252,23 @@ func filesBelow(ctx context.Context, at string, names []string) []string {
 	return files
 }
 
-const driveFolder = ".nova/drive/"
+const (
+	driveFolder         = ".nova/drive/"
+	artifactsIgnoreFile = ".nova/artifacts/.gitignore"
+)
 
 // DriveStateFile is in the folder of each thread in .nova/drive, and has the
 // SHA-256 of every file there as the Drive has it, by "scope/path".
 const DriveStateFile = ".state.json"
 
 // UnsyncedDrive lists the files in a checkout's .nova/drive that the Drive
-// doesn't have as they are.
+// doesn't have as they are. If the folder can't be read, it is listed itself.
 func UnsyncedDrive(at string) []string {
 	var files []string
-	threads, _ := os.ReadDir(filepath.Join(at, driveFolder))
+	threads, err := os.ReadDir(filepath.Join(at, driveFolder))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		files = append(files, driveFolder) // Nobody knows what is in there.
+	}
 	for _, t := range threads {
 		if t.Name() == ".gitignore" { // Nova's own. The Drive takes none that a user makes further down.
 			continue

@@ -336,12 +336,17 @@ func (e *Engine) startAnswerTurnLocked(ctx context.Context, thread protocol.Thre
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	// startTurnLocked has made its run the thread's active one by then.
-	sent := sqlite.Statement{
+	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, answerSent(thread.ID, msg.ID))
+}
+
+// answerSent notes that the run that is to start has the answer of a message, if it is
+// one, so that no other brings it too. The run is the thread's active one by then.
+func answerSent(threadID, messageID string) sqlite.Statement {
+	id, _ := strings.CutPrefix(messageID, protocol.AnswerMessageID(""))
+	return sqlite.Statement{
 		SQL:  `UPDATE runtime_requests SET answer_state = 'sent', answer_via = (SELECT active_run_id FROM threads WHERE id = ?) WHERE id = ?`,
-		Args: []any{thread.ID, req.ID},
+		Args: []any{threadID, id},
 	}
-	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, sent)
 }
 
 func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) error {
@@ -399,6 +404,19 @@ func (e *Engine) answerMessage(ctx context.Context, thread protocol.Thread, req 
 		e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: runID})
 	}
 	return msg, err
+}
+
+// cardsMoved tells the apps of the cards whose unsent answers left the chat or came back,
+// and the user of those that can't be answered again.
+func (e *Engine) cardsMoved(ctx context.Context, v store.VersionShown) {
+	ctx = context.WithoutCancel(ctx)
+	for _, req := range slices.Concat(v.Reopened, v.Closed) {
+		e.publishRequest(ctx, req, protocol.HintUpdate, e.nowFn())
+	}
+	for _, req := range v.Expired {
+		e.insertNotice(ctx, req.ThreadID, "", "", fmt.Sprintf("One of your answers didn't reach the agent\nIt was to \"%s\". The agent no longer waits for it. If it still matters, write a message.",
+			strings.TrimSpace(firstNonEmpty(req.Title, req.Description))))
+	}
 }
 
 // carryAnswers adds what the agent hasn't heard yet to a turn about to start.

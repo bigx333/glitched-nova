@@ -134,6 +134,7 @@ var Tables = []Entry{
 	note(Machine, "deleted_machines", "the sandboxes that are gone; their chats are in the hub's copies"),
 	note(Machine, "launches", "progress of the hub starting a thread on another host"),
 	note(Machine, "subagent_peers", "how this daemon reaches a subagent on another host"),
+	note(Machine, "access_choices", "when the user last chose the access of a thread on another host, to tell which answers to its plans are older"),
 	note(Machine, "remote_tokens", "pairing"),
 	note(Machine, "pairing_codes", "pairing"),
 	note(Machine, "push_devices", "the phones that this hub sends notifications to; each registers again as it connects"),

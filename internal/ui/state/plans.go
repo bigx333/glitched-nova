@@ -102,8 +102,10 @@ func (s *AppState) PlanAccess(req protocol.RuntimeRequest) (mode protocol.Permis
 		mode = th.AccessAfterPlan
 	}
 	mode = protocol.PermissionMode(cmp.Or(s.planPick(req).Get(), string(mode)))
-	if mode == protocol.PermissionFullAccess && req.FullAccessProblem != "" {
-		mode = protocol.PermissionAutoEdit
+	for _, less := range []protocol.PermissionMode{protocol.PermissionAutoEdit, protocol.PermissionSupervised} {
+		if req.PlanAccessProblem(mode) != "" {
+			mode = less
+		}
 	}
 	return mode, mode != "" && mode != protocol.PermissionPlan && mode.Valid()
 }

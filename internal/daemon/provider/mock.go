@@ -327,6 +327,8 @@ type MockSession struct {
 	turnDone    chan struct{}
 	activeStop  chan struct{}
 	steerCh     chan RoutedSteer
+	takesNoSteer bool // Since its turn has come to its end.
+	lateSteers   bool // See TakeLateSteers.
 	resting     Resting
 
 	emitMu       sync.RWMutex
@@ -452,6 +454,7 @@ func (s *MockSession) SendTurn(ctx context.Context, input TurnInput) error {
 		}
 	}
 	s.turnIndex++
+	s.takesNoSteer = false
 
 	turnID := input.TurnID
 	if turnID == "" {
@@ -725,6 +728,9 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 		}
 	}
 
+	s.mu.Lock()
+	s.takesNoSteer = true
+	s.mu.Unlock()
 	if checkSteers() {
 		return
 	}
@@ -802,6 +808,14 @@ func (s *MockSession) emitTurnEnd(finish func(), turnID, msgID, outcome string, 
 	})
 }
 
+// TakeLateSteers has the session take steers while it has no turn, for a test that plays
+// a turn of the provider's own.
+func (s *MockSession) TakeLateSteers() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lateSteers = true
+}
+
 func (s *MockSession) Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -811,11 +825,21 @@ func (s *MockSession) Steer(ctx context.Context, steerID, text string, attachmen
 		s.mu.Unlock()
 		return ErrSessionClosed
 	}
+	if s.takesNoSteer && !s.lateSteers {
+		s.mu.Unlock()
+		return ErrNoActiveTurn
+	}
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 	sent := entry
 	sent.Text = text
 	s.steers = append(s.steers, sent)
-	s.mu.Unlock()
+	select {
+	case s.steerCh <- entry: // In the lock: a turn about to end sees it, or takes none.
+		s.mu.Unlock()
+		return nil
+	default:
+		s.mu.Unlock()
+	}
 
 	select {
 	case s.steerCh <- entry:

@@ -167,7 +167,14 @@ func (e *Engine) tellOfStoring(as *activeSession, runID string, problem error) {
 		Title: "Nova can't save a reply",
 		Body: fmt.Sprintf("The last reply in %s isn't saved yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. If Nova restarts there first, the end of the reply is lost.",
 			title, problem)}
-	if problem == nil {
+	if as.neverBegan {
+		n.Title = "An agent didn't start"
+		n.Body = fmt.Sprintf("The agent didn't start its last turn in %s, and Nova can't save that yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. You can try again once there is space.", title, problem)
+	}
+	switch {
+	case problem == nil && as.neverBegan:
+		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "Nova can save again", fmt.Sprintf("The agent didn't start its last turn in %s. You can try again now.", title)
+	case problem == nil:
 		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "The reply is saved", fmt.Sprintf("Nova could save the last reply in %s now.", title)
 	}
 	e.hub.PublishDelta(protocol.DeltaEvent{

@@ -35,6 +35,9 @@ const (
 	LocalHostIDAlias = "local"
 	// defaultProbeTimeout bounds unauthenticated /healthz and TestHost probes.
 	defaultProbeTimeout = 8 * time.Second
+	// defaultPeerSilence leaves a busy machine time: novad only has to get a moment
+	// of computing in it.
+	defaultPeerSilence = 45 * time.Second
 	// peerSessionReadyTimeout bounds how long Connect waits for PeerSession.
 	peerSessionReadyTimeout = 5 * time.Second
 )
@@ -124,6 +127,9 @@ type Config struct {
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
+	// PeerSilence is how long a machine gives no sign of life before the hub gives up
+	// its connection (default 45s).
+	PeerSilence time.Duration
 	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
 	// PeerSession runs alongside each peer connection until ctx ends. Connect
 	// waits, up to peerSessionReadyTimeout, for it to call ready or return, so
@@ -137,6 +143,9 @@ type storedSecret struct {
 	extraHeaders map[string]string
 	tokenHeader  string
 }
+
+// peerIsSilent is what the apps show for a machine whose connection ended that way.
+const peerIsSilent = "Nova on this machine isn't answering. It may be stuck or cut off. The hub keeps trying to reach it."
 
 type peerConn struct {
 	hostID      string
@@ -152,6 +161,7 @@ type peerConn struct {
 	status          protocol.HostStatus
 	latencyMs       int64
 	lastError       string
+	silent          bool   // the connection ended by Config.PeerSilence, and isn't back
 	problem         string // of the peer session
 	lastSeenAt      *time.Time
 	activeRuns      int
@@ -1156,12 +1166,22 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			if mapped == protocol.HostStatusOnline {
 				now := time.Now().UTC()
 				pc.lastSeenAt = &now
-				pc.lastError = ""
+				pc.lastError, pc.silent = "", false
+			} else if pc.silent && mapped == protocol.HostStatusConnecting {
+				mapped = protocol.HostStatusError
+				pc.status, pc.lastError = mapped, peerIsSilent
 			}
 			pc.mu.Unlock()
 			if prev != mapped {
 				m.emitHostHint(protocol.HintUpdate, host.ID)
 			}
+		},
+		SilenceLimit: cmp.Or(m.cfg.PeerSilence, defaultPeerSilence),
+		OnSilent: func() {
+			slog.Warn("a machine is silent, so its connection is given up", "host", host.ID)
+			pc.mu.Lock()
+			pc.silent = true
+			pc.mu.Unlock()
 		},
 		OnReconnect: func() {
 			select {
@@ -1230,6 +1250,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	host.HasToken = host.HasToken || newToken
 
 	pc.mu.Lock()
+	// It may be lost again, which OnStateChange has told already. From here on that waits.
+	if cli.State() != client.StateConnected {
+		pc.mu.Unlock()
+		_ = initialStream.Cancel()
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(unreached(host, client.ErrConnectionLost))
+	}
 	pc.status = protocol.HostStatusOnline
 	pc.latencyMs = login.latencyMs
 	pc.lastError = ""
@@ -2710,7 +2738,10 @@ func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error
 	if pc != nil { // It still redials, and clears this once it is back.
 		pc.mu.Lock()
 		if pc.status != protocol.HostStatusOnline {
-			pc.status, pc.lastError = protocol.HostStatusError, reason
+			pc.status = protocol.HostStatusError
+			if _, ok := errors.AsType[*unreachedError](err); !ok || !pc.silent { // That one says less.
+				pc.lastError = reason
+			}
 		}
 		pc.mu.Unlock()
 	} else {

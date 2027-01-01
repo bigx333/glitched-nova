@@ -29,7 +29,7 @@ var threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('autopilot', '` + protocol.ContinuesStopped + `') THEN CASE r.continues WHEN '' THEN 'soon' ELSE r.id END ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('autopilot', '` + protocol.ContinuesStopped + `') THEN CASE r.continues WHEN '' THEN 'soon' ELSE r.id END || CASE WHEN r.id IN (SELECT json_extract(payload_json, '$.runId') FROM effect_outbox WHERE thread_id = r.thread_id` + unsentStart + `) THEN ' unsent' ELSE '' END ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at,
 	(SELECT CASE WHEN ` + limitRun + ` THEN runs.id || ' ' || COALESCE(runs.limit_resets_at, 0) || ' ' || ` + limitThen + ` END FROM runs WHERE runs.thread_id = t.id ORDER BY runs.ordinal DESC LIMIT 1)`
 
@@ -1799,6 +1799,16 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 	return out, nil
 }
 
+// RunOfShownMessage returns the run that a message belongs to, or "" if its chat doesn't
+// show it, such as another version of it.
+func (s *Store) RunOfShownMessage(ctx context.Context, id string) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT run_id FROM messages WHERE id = ? AND is_active = 1`, id)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
 // RunIsByUser notes that the user's words have come into a run.
 func RunIsByUser(runID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `UPDATE runs SET started_by = ? WHERE id = ?`, Args: []any{string(protocol.RunByUser), runID}}
@@ -1837,6 +1847,16 @@ func (s *Store) InstructionsTold(ctx context.Context, threadID, sessionID string
 	var told InstructionsTold
 	err = json.Unmarshal([]byte(asString(rows.Values[0][0])), &told)
 	return told.Sections, err
+}
+
+// MoveConversation has the thread go on in the conversation to, a copy of from: every
+// run of from, and what it was told, is then of to.
+func (s *Store) MoveConversation(ctx context.Context, threadID, from, to string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runs SET provider_session_id = ? WHERE thread_id = ? AND provider_session_id = ?`, Args: []any{to, threadID, from}},
+		{SQL: `UPDATE runs SET instructions_told = json_set(instructions_told, '$.session', ?) WHERE thread_id = ? AND instructions_told ->> '$.session' = ?`, Args: []any{to, threadID, from}},
+	})
+	return err
 }
 
 func runIsOver(status protocol.RunStatus) bool {
@@ -2119,16 +2139,23 @@ func (s *Store) StoppedRunsLeft(ctx context.Context, threadID string) (bool, err
 }
 
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
-// before the run does. One that was cut off and has yet to go on doesn't then.
+// before the run does. One that was cut off and has yet to go on doesn't then, and what
+// the agent never got isn't sent, also if the thread has gone on since.
 func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
 		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `'
+			AND id IN (SELECT json_extract(payload_json, '$.runId')` + unsent + `)`, Args: []any{threadID, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
 		// The provider may have yet to say that a limit ended it.
 		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
 	}
 }
+
+// GoesOnWithin is how long after it was cut off a run may still go on by itself, see
+// cutLongAgo.
+const GoesOnWithin = 12 * time.Hour
 
 const (
 	// A run that was cut off goes on by itself while its continues is empty. That is
@@ -2595,14 +2622,15 @@ func (s *Store) UserMessageAround(ctx context.Context, threadID string, at time.
 // EditMessageVersion creates a new branched version of a message in the same
 // version_group_id, deactivates previous versions and their downstream subtrees,
 // and activates the new edited version.
-func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditParams) (protocol.Message, error) {
+func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditParams) (VersionShown, error) {
 	if p.ThreadID == "" || p.MessageID == "" {
-		return protocol.Message{}, fmt.Errorf("%w: threadId and messageId are required", ErrInvalidInput)
+		return VersionShown{}, fmt.Errorf("%w: threadId and messageId are required", ErrInvalidInput)
 	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 	newID := "msg_" + uuid.NewString()
 	newBranchID := "br_" + uuid.NewString()
+	var out VersionShown
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id, attachments_json
@@ -2641,7 +2669,10 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 			return err
 		}
 
-		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+2)
+		stmts, err := out.moveCardsConn(ctx, writer, p.ThreadID, groupID, toDeactivate, nil)
+		if err != nil {
+			return err
+		}
 		for _, deactivateID := range toDeactivate {
 			stmts = append(stmts, sqlite.Statement{
 				SQL:  `UPDATE messages SET is_active = 0 WHERE id = ?`,
@@ -2670,19 +2701,21 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 		return err
 	})
 	if err != nil {
-		return protocol.Message{}, err
+		return VersionShown{}, err
 	}
-	return s.GetMessage(ctx, newID)
+	out.Message, err = s.GetMessage(ctx, newID)
+	return out, err
 }
 
 // SwitchMessageVersion activates the specified 1-based version within a message's
 // version group, deactivating sibling branches and restoring the chosen branch's
 // downstream conversation chain.
-func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (protocol.Message, error) {
+func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (VersionShown, error) {
 	if p.ThreadID == "" || p.MessageID == "" || p.Version <= 0 {
-		return protocol.Message{}, fmt.Errorf("%w: threadId, messageId, and positive version are required", ErrInvalidInput)
+		return VersionShown{}, fmt.Errorf("%w: threadId, messageId, and positive version are required", ErrInvalidInput)
 	}
 	var targetID string
+	var out VersionShown
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT version_group_id FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
 		if err != nil {
@@ -2717,7 +2750,10 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 			return err
 		}
 
-		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+len(toActivate))
+		stmts, err := out.moveCardsConn(ctx, writer, p.ThreadID, groupID, toDeactivate, toActivate)
+		if err != nil {
+			return err
+		}
 		for _, id := range toDeactivate {
 			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE messages SET is_active = 0 WHERE id = ?`, Args: []any{id}})
 		}
@@ -2728,9 +2764,10 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		return err
 	})
 	if err != nil {
-		return protocol.Message{}, err
+		return VersionShown{}, err
 	}
-	return s.GetMessage(ctx, targetID)
+	out.Message, err = s.GetMessage(ctx, targetID)
+	return out, err
 }
 
 // linkShownMessagesConn writes down which of the messages that are shown follows
@@ -3656,12 +3693,13 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ? AND status = 'pending'`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
+		SetAsideAnswer(id),
+		{SQL: `UPDATE runtime_requests SET status = ?, resolution_json = NULL, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ? AND status = 'pending'`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	if len(results) < 2 || results[1].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -3725,7 +3763,9 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 	if ef := asString(r[13]); ef != "" {
 		_ = unmarshalJSONString(ef, &req.EnvFields)
 	}
-	if res := asString(r[14]); res != "" {
+	if req.Status == protocol.RequestStatusPending {
+		req.ResolvedAt = nil // It is of a withdrawn answer.
+	} else if res := asString(r[14]); res != "" {
 		var rr protocol.RuntimeRequestResolution
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr
@@ -4232,6 +4272,7 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")
 		started, cutOff, _ := strings.Cut(started, " ")
+		cutOff, thr.LastRunUnsent = strings.CutSuffix(cutOff, " unsent")
 		if thr.ContinuesSoon = cutOff == "soon"; !thr.ContinuesSoon {
 			thr.LastRunCutOff = cutOff
 		}
