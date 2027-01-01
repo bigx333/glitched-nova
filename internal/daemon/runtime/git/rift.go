@@ -260,7 +260,9 @@ func (m *WorktreeManager) deleteRiftWorkspace(ctx context.Context, repoPath, can
 			return err
 		}
 		if err := endCheckout(canonWT); err != nil {
-			_ = os.Remove(m.deletionPath(canonWT)) // It can be deleted as before.
+			if wasMadeHere(canonWT) { // It can be deleted as before.
+				_ = os.Remove(m.deletionPath(canonWT))
+			}
 			return err
 		}
 		return os.RemoveAll(canonWT)

@@ -648,8 +648,11 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
-	forGood := opts.Force || opts.Unused // a Rift copy that Rift can't move to its trash
-	if !opts.Force && !opts.Unused {
+	forGood := opts.Force // a Rift copy that Rift can't move to its trash
+	look := func(ctx context.Context) error {
+		if opts.Force || opts.Unused {
+			return nil
+		}
 		loss, err := m.WorkLoss(ctx, ident.Path, canonWT)
 		if err != nil {
 			return err
@@ -660,15 +663,25 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		// Git still refuses if files have changed since the look, unless it has to be forced.
 		forGood = loss.Trash == ""
 		force = loss.ChangedCount > 0 || loss.Submodules || loss.Unchecked != ""
+		return nil
 	}
 
 	if hasRiftMarker(canonWT) {
-		if err := m.runner.folders.alone(ctx, canonWT, func() error { return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood) }); err != nil {
+		if err := m.runner.folders.alone(ctx, canonWT, func(ctx context.Context) error {
+			if err := look(ctx); err != nil { // Only here: nothing refuses what comes after it.
+				return err
+			}
+			return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood)
+		}); err != nil {
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))
 		_ = os.Remove(m.deletionPath(canonWT))
 		return nil
+	}
+
+	if err := look(ctx); err != nil {
+		return err
 	}
 
 	var branchToDelete string
@@ -685,7 +698,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	args = append(args, "--", canonWT)
 
 	remove := func() error {
-		return m.runner.folders.alone(ctx, canonWT, func() error {
+		return m.runner.folders.alone(ctx, canonWT, func(ctx context.Context) error {
 			first := m.noteDeletion
 			if halfGone {
 				first = os.RemoveAll // Git may still have its entry, or else isGone is true.

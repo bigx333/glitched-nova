@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -340,10 +341,39 @@ func TestDeleteARiftCopyWithoutRift(t *testing.T) {
 	}
 }
 
+// The deletion waits for a command of Nova's in the copy. What comes there meanwhile
+// isn't deleted without a question.
+func TestDeleteARiftCopySeesWorkFromDuringItsWait(t *testing.T) {
+	r := newLossRig(t)
+	r.riftCopy()
+	gate := &r.m.runner.folders
+	leave, err := gate.enter(t.Context(), r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{}) }()
+	for waits := false; !waits; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-deleted:
+			t.Fatalf("it didn't wait: %v", err)
+		default:
+		}
+		gate.mu.Lock()
+		waits = gate.closed[canonicalPath(r.wt)]
+		gate.mu.Unlock()
+	}
+	r.put("new.go", "x")
+	leave()
+	if l := protocol.WorkLossesToConfirm(<-deleted); len(l) != 1 || l[0].ChangedCount != 1 || !isThere(filepath.Join(r.wt, "new.go")) {
+		t.Errorf("asks about %+v", l)
+	}
+}
+
 // Another program can keep a folder of the copy from going. Nova finishes once that is
 // over, whatever was deleted before.
 func TestFinishDeletingARiftCopyWithoutRift(t *testing.T) {
-	for _, held := range []string{"build", ".git/held"} {
+	for _, held := range []string{".", "build", ".git/held"} {
 		t.Run(held, func(t *testing.T) {
 			r := newLossRig(t)
 			r.riftCopy()
@@ -366,8 +396,14 @@ func TestFinishDeletingARiftCopyWithoutRift(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{})
-			if l := protocol.WorkLossesToConfirm(err); len(l) != 1 || l[0].Unchecked == "" || !isThere(at) {
+			seen := protocol.WorkLossesToConfirm(err)
+			if len(seen) != 1 || seen[0].Unchecked == "" || !isThere(at) {
 				t.Fatalf("without force: %v", err)
+			}
+			r.put("new.go", "x")
+			err = r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Agreed: []string{seen[0].ID}})
+			if l := protocol.WorkLossesToConfirm(err); len(l) != 1 || !isThere(at) {
+				t.Fatalf("with a yes from before a new file: %v", err)
 			}
 			if err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Force: true}); err != nil || isThere(r.wt) || isThere(r.m.deletionPath(r.wt)) {
 				t.Fatalf("again: %v", err)
