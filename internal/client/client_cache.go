@@ -451,8 +451,8 @@ func loadHistory(ctx context.Context, db *sqlite.DB, key, threadID string, p pro
 	turnItems := filterClientTurnItemsForPage(messages, allTurnItems, hasBefore, beforeTime, hasMore, scope)
 	if len(earlier) != 0 {
 		// A cache read can span several of the hub's message pages.
-		page := protocol.MessageListResult{TurnItems: turnItems, Earlier: earlier}
-		page.MergeSteps(nil, nil)
+		page := protocol.MessageListResult{TurnItems: turnItems, Earlier: earlier, Cached: true}
+		page.MergeSteps(nil, nil, messages...)
 		turnItems, earlier = page.TurnItems, page.Earlier
 	} else {
 		slices.SortFunc(turnItems, protocol.CompareTurnItems)
@@ -555,6 +555,22 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		return nil
 	}
 
+	has := func(id string) (bool, error) {
+		rows, err := db.Query(ctx, `SELECT 1 FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`, key, threadID, id)
+		return len(rows.Values) > 0, err
+	}
+	// Messages from before a latest page that doesn't reach back to them go, as
+	// nothing would tell that some are missing in between.
+	pastGap := false
+	if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		joins, err := has(first.ID)
+		if err != nil {
+			return err
+		}
+		pastGap = !joins
+	}
+
 	partial := len(res.Earlier) != 0
 	unsure := false
 	if partial {
@@ -573,8 +589,15 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 					return g.RunID != p.ExtendSteps.RunID
 				})
 			}
+			if pastGap {
+				old.Messages, old.Earlier = nil, nil
+			}
 			unsure = res.LacksUncounted(old.TurnItems)
-			page.MergeSteps(old.TurnItems, old.Earlier)
+			messages := slices.Concat(slices.DeleteFunc(old.Messages, func(m protocol.Message) bool {
+				return slices.ContainsFunc(res.Messages, func(sent protocol.Message) bool { return sent.ID == m.ID })
+			}), res.Messages)
+			slices.SortStableFunc(messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+			page.MergeSteps(old.TurnItems, old.Earlier, messages...)
 			res.Earlier = page.Earlier
 		}
 		// Without a message to carry the cursor, ask for a fresh page next time.
@@ -617,28 +640,12 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	}
 
 	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+7)
-	has := func(id string) (bool, error) {
-		rows, err := db.Query(ctx, `SELECT 1 FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`, key, threadID, id)
-		return len(rows.Values) > 0, err
-	}
 	if p.BeforeID != "" {
 		// The hub's copy may miss messages after these, and a latest page may have
 		// taken the place of what they go with.
 		if joins, err := has(p.BeforeID); err != nil || !joins || res.Cached {
 			return err
 		}
-	}
-
-	// Messages from before a latest page that doesn't reach back to them go, as
-	// nothing would tell that some are missing in between.
-	pastGap := false
-	if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
-		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
-		joins, err := has(first.ID)
-		if err != nil {
-			return err
-		}
-		pastGap = !joins
 	}
 
 	if p.BeforeID == "" {

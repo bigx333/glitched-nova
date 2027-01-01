@@ -249,9 +249,6 @@ fill:
 // countGap tells how many steps there are in g and before its end. scope has the
 // indexes of the steps on the page.
 func countGap(ctx context.Context, db *sqlite.DB, threadID string, g *protocol.EarlierItems, items []protocol.TurnItem, scope []int) error {
-	if g.BeforeItemID == "" {
-		return nil
-	}
 	within := false
 	var end protocol.TurnItem
 	for _, i := range scope {
@@ -264,7 +261,7 @@ func countGap(ctx context.Context, db *sqlite.DB, threadID string, g *protocol.E
 			g.Span++
 		}
 	}
-	if db == nil {
+	if db == nil || g.BeforeItemID == "" {
 		return nil // A copy may lack steps of other pages.
 	}
 	rows, err := db.Query(ctx, `SELECT COUNT(*) FROM turn_items t
