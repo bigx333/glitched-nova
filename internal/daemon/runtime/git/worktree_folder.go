@@ -459,3 +459,13 @@ func (m *WorktreeManager) Adopt(ctx context.Context, stored []protocol.Worktree)
 		}
 	}
 }
+
+// isGone reports whether neither the folder of a worktree is there, nor git knows
+// it, such as after a deletion that ended half way.
+func (m *WorktreeManager) isGone(ctx context.Context, repo, path string) bool {
+	if isThere(path) {
+		return false
+	}
+	known, err := m.knownWorktrees(ctx, repo)
+	return err == nil && !slices.Contains(known, path)
+}

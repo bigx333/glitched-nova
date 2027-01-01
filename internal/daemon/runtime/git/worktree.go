@@ -680,7 +680,16 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 	args = append(args, "--", canonWT)
 
-	if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); err != nil {
+	remove := func() error {
+		open, err := m.runner.folders.shut(ctx, canonWT)
+		if err != nil {
+			return err
+		}
+		defer open()
+		_, _, err = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...)
+		return err
+	}
+	if err := remove(); err != nil && !m.isGone(ctx, ident.Path, canonWT) {
 		if force || !m.legacyMarkerOnlyObstruction(ctx, canonWT) {
 			return err
 		}
@@ -697,7 +706,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		if renameErr := os.Rename(markerPath, backupPath); renameErr != nil {
 			return err
 		}
-		if _, _, retryErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); retryErr != nil {
+		if retryErr := remove(); retryErr != nil {
 			if _, statErr := os.Lstat(markerPath); os.IsNotExist(statErr) {
 				_ = os.Rename(backupPath, markerPath)
 			}
