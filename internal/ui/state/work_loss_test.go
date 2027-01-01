@@ -144,7 +144,7 @@ func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
 		"clean":   {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one"}}, has: []string{"The branch nova/one is kept."}, not: "Not committed", agreed: [][]string{nil}},
 		"work":    {hub: lossyHub{preview: oneLoss}, has: []string{"is kept", "1 file (a.go)"}, agreed: [][]string{{"one"}}},
 		"Rift":    {hub: lossyHub{preview: rift}, has: []string{"its branch nova/one goes with it", "/w/.trash", "rift gc"}, not: "is kept", agreed: [][]string{nil}},
-		"no Rift": {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one", Rift: true}}, has: []string{"goes with it", "Nova needs it to delete"}, not: "for good", agreed: [][]string{nil}},
+		"no Rift": {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one", Rift: true}}, has: []string{"goes with it", "deletes the folder for good", "Rift's own record of the copy stays"}, not: "needs it", agreed: [][]string{nil}},
 		"work, no Rift": {hub: lossyHub{preview: protocol.WorkLoss{ID: "r", Rift: true, CommitCount: 2, Commits: []string{"“A”", "“B”"}}},
 			has: []string{"doesn't have them", "deletes the folder for good"}, not: "needs it", agreed: [][]string{{"r"}}},
 		"more since": {hub: lossyHub{preview: oneLoss, refusals: []error{protocol.NewWorkLossNeedsConfirm(otherLoss)}},
