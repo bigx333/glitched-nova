@@ -132,6 +132,7 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 	for wait := storeRetry; ; wait = min(2*wait, longest) {
 		if errors.Is(err, store.ErrClosed) || !until.IsZero() && time.Now().After(until) {
 			log.Printf("orchestrator: the end of run %s on thread %s was not stored: %v", runID, as.threadID, err)
+			e.shutdownFailed.Store(true)
 			return false
 		}
 		if time.Since(began) >= storeTellAfter && time.Since(told) >= storeTellAgain {
