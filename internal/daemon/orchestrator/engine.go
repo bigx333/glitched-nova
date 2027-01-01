@@ -3557,7 +3557,8 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	// The turn takes its access here. If the user lowers it later, that is as if
 	// the turn were already running.
-	has := as.access.State().Limit
+	// A change that waits for the agent's answer leaves the process what it had.
+	has := as.access.State().Upper
 	mode := e.cappedAccess(ctx, thread.ID, has)
 	p.Permission = string(mode)
 	if mode.AllowsLess(has) {
@@ -4136,7 +4137,7 @@ func (e *Engine) ensureSessionAttempt(
 			existing.cwd == cwd &&
 			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
-			state.Limit == perm &&
+			state.Limit == perm && state.Upper == perm && // Not while a change waits for its answer.
 			(perm != full || existing.mayHaveFull) && // The user may have given it while the agent planned.
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&

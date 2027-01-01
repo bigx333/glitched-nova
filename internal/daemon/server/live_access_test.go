@@ -351,3 +351,51 @@ func TestLoweringMessageGetsItsOwnTurn(t *testing.T) {
 		})
 	}
 }
+
+// The running turn can end before the agent answers. Its process may still have
+// the old access then, so the message gets another one.
+func TestLoweringMessageDoesNotStartBeforeTheAnswer(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	srv := startTestServer(t, a)
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess, InitialPrompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "turn didn't start")
+	first := a.Sessions()[0]
+	done := make(chan error, 1)
+	go func() {
+		_, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+		done <- err
+	}()
+	select {
+	case <-a.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no mode request")
+	}
+	first.Emit(provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "settled"}})
+	var second *provider.MockSession
+	waitFor(t, func() bool {
+		for _, s := range a.Sessions() {
+			if turns := s.SentTurns(); s == first && len(turns) > 1 {
+				t.Fatalf("the message went to a process that may have %s", s.Request().Access.State().Upper)
+			} else if s != first && len(turns) == 1 && turns[0].Text == "read only" {
+				second = s
+			}
+		}
+		return second != nil
+	}, "the message never started in a process of its own")
+	if got := second.Request().Access.State(); got.Upper != protocol.PermissionPlan {
+		t.Errorf("the message runs with %+v", got)
+	}
+	a.reply <- provider.ErrUnsupported // The old process ends, and only that.
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if len(second.SentTurns()) != 1 || second.Request().Access.State().Stopping {
+		t.Error("the message's turn was sent again or stopped")
+	}
+}
