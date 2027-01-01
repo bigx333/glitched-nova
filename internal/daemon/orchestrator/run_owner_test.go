@@ -78,8 +78,8 @@ func eachHeldStart(t *testing.T, do func(t *testing.T, h *heldStart)) {
 	}
 }
 
-// No program of a provider is replaced from the start of a turn on it until the
-// turn has ended.
+// An update of a provider's program doesn't begin from the start of a turn on it
+// until the turn has ended.
 func TestAStartingTurnCountsWithoutAGap(t *testing.T) {
 	for _, step := range startSteps[1:] { // Before, its provider isn't looked up.
 		t.Run(step, func(t *testing.T) {
