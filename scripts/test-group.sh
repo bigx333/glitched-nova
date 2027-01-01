@@ -67,6 +67,7 @@ if [[ "${branch}" == ci/group---run ]]; then
   while [[ "$(git log -1 --format=%s "${main}")" == "Test #"*" in ci/group-"* ]]; do
     main="$(git rev-parse "${main}^1")"
   done
+  [[ "${main}" != "${commit}" ]] || die "run ${run} isn't one of a group"
 else
   left="$(git ls-remote origin 'refs/heads/ci/group-*' | cut -f2)"
   for ref in ${left}; do
