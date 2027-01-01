@@ -525,14 +525,15 @@ func (a *DockerAdapter) Stop(ctx context.Context, creds map[string]string, id st
 
 	// Docker's init forwards SIGTERM to sleep, not to the novad that bootstrap
 	// starts separately. Ask that daemon to drain first. A broken sandbox
-	// must still be stoppable if novad is missing or unresponsive.
+	// must still be stoppable if novad is missing or unresponsive. Then the
+	// container ends itself, in case this hub is gone by then.
 	containerURL := fmt.Sprintf("%s/%s/containers/%s", baseURL, dockerAPIVersion, url.PathEscape(id))
 	drainCtx, cancel := context.WithTimeout(ctx, dockerStopGrace)
 	var info dockerContainerInspect
 	_, _, inspectErr := doJSONRequest(drainCtx, client, a.ID(), http.MethodGet, containerURL+"/json", nil, nil, &info)
 	if inspectErr == nil && info.Config.Labels[LabelManaged] == "true" && info.State.Status == "running" {
 		res, err := a.Exec(drainCtx, creds, info.ID, protocol.SandboxExecParams{
-			Command: `exec "` + remoteNovadPath + `" stop --data-dir "` + remoteNovadData + `"`,
+			Command: `"` + remoteNovadPath + `" stop --data-dir "` + remoteNovadData + `"; c=$?; (sleep 2; kill 1) >/dev/null 2>&1 & exit $c`,
 		})
 		if err != nil || res.ExitCode != 0 {
 			slog.Warn("could not confirm novad shutdown before stopping Docker container", "container", info.ID, "exit", res.ExitCode, "err", err)
