@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// The rows are counted by run: a page has up to 200 messages, and together
+	// their short runs easily have more. The size is that of the whole page.
 	turnItemPageRows  = 128
 	turnItemPageBytes = 256 << 10
 	// Same positions as turnItemSelectCols. Leave previews and other large
@@ -73,9 +75,9 @@ func PageCopiedItems(page *protocol.MessageListResult, p protocol.MessageListPar
 	_ = pageReplicaItems(context.Background(), nil, page, p)
 }
 
-// pageTurnItems keeps a suffix of ordinary steps and all the calls the
-// reader needs now. A cursor always points before the suffix, never at a
-// hole between two ordinary steps. db is nil for a full copy.
+// pageTurnItems keeps a suffix of the ordinary steps of each run and all the
+// calls the reader needs now. A cursor always points before the suffix, never
+// at a hole between two ordinary steps of a run. db is nil for a full copy.
 func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageListResult, p protocol.MessageListParams) error {
 	pending := map[string]bool{}
 	for _, r := range page.Requests {
@@ -138,44 +140,47 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 			ordinary = append(ordinary, i)
 		}
 	}
-	split := max(0, len(ordinary)-max(0, turnItemPageRows-len(required)))
-	if db != nil {
-		want := slices.Concat(required, ordinary[split:])
-		for chunk := range slices.Chunk(want, turnItemQueryChunkSize) {
-			args := []any{p.ThreadID}
-			index := make(map[string]int, len(chunk))
-			for _, i := range chunk {
-				index[items[i].ID] = i
-				args = append(args, items[i].ID)
-			}
-			rows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+` FROM turn_items WHERE thread_id = ? AND id IN (?`+
-				strings.Repeat(",?", len(chunk)-1)+")", args...)
-			if err != nil {
-				return err
-			}
-			for _, row := range rows.Values {
-				it := scanTurnItem(row)
-				items[index[it.ID]] = it
-			}
-		}
-	}
-
-	// Charge both the summaries and real rows, including JSON escaping.
-	// Never skip a large row to squeeze an older one in. A single oversized
-	// step can travel alone on explicit request.
 	size := func(i int) int { b, _ := json.Marshal(items[i]); return len(b) + 1 }
+	// Charge both the summaries and real rows, including JSON escaping.
+	if err := readTurnItems(ctx, db, p.ThreadID, items, required); err != nil {
+		return err
+	}
 	used := 0
+	rows := map[string]int{}
 	for _, i := range required {
 		used += size(i)
+		rows[items[i].RunID]++
 	}
-	for i := len(ordinary) - 1; i >= split; i-- {
-		n := size(ordinary[i])
-		if used+n > turnItemPageBytes && !(p.BeforeItems != nil && used == 0) {
-			split = i + 1
-			break
+	// The newest steps of each run that may be sent, and the rest of it.
+	var fits, hidden []int
+	for _, i := range slices.Backward(ordinary) {
+		run := items[i].RunID
+		if rows[run]++; rows[run] > turnItemPageRows && !(p.BeforeItems != nil && len(fits) == 0) {
+			hidden = append(hidden, i)
+		} else {
+			fits = append(fits, i)
 		}
-		used += n
 	}
+	// Never skip a large row to squeeze an older one in. A single oversized
+	// step can travel alone on explicit request.
+	sent := 0
+fill:
+	for chunk := range slices.Chunk(fits, turnItemPageRows) {
+		if err := readTurnItems(ctx, db, p.ThreadID, items, chunk); err != nil {
+			return err
+		}
+		for _, i := range chunk {
+			n := size(i)
+			if used+n > turnItemPageBytes && !(p.BeforeItems != nil && used == 0) {
+				break fill
+			}
+			used += n
+			sent++
+		}
+	}
+	ordinary, hidden = fits[:sent], append(hidden, fits[sent:]...)
+	slices.Sort(ordinary)
+	slices.Sort(hidden)
 	gaps := map[string]int{}
 	page.Earlier = nil
 	if prefix.Rows > 0 {
@@ -195,32 +200,59 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		}
 		page.Earlier[j].Add(it)
 	}
-	for _, i := range ordinary[:split] {
+	for _, i := range hidden {
 		add(i)
 	}
 	for {
 		for _, j := range gaps {
 			page.Earlier[j].BeforeItemID = ""
 		}
-		for _, i := range ordinary[split:] {
+		for _, i := range ordinary {
 			if j, ok := gaps[items[i].RunID]; ok && page.Earlier[j].BeforeItemID == "" {
 				page.Earlier[j].BeforeItemID = items[i].ID
 			}
 		}
 		b, _ := json.Marshal(page.Earlier)
-		if used+len(b)+32 <= turnItemPageBytes || split == len(ordinary) || p.BeforeItems != nil && split+1 == len(ordinary) {
+		if used+len(b)+32 <= turnItemPageBytes || len(ordinary) == 0 || p.BeforeItems != nil && len(ordinary) == 1 {
 			break
 		}
-		i := ordinary[split]
+		// The oldest step of any run is the next one of its prefix.
+		i := ordinary[0]
 		used -= size(i)
 		add(i)
-		split++
+		ordinary = ordinary[1:]
 	}
-	shown := slices.Concat(required, ordinary[split:])
+	shown := slices.Concat(required, ordinary)
 	slices.Sort(shown)
 	page.TurnItems = make([]protocol.TurnItem, 0, len(shown))
 	for _, i := range shown {
 		page.TurnItems = append(page.TurnItems, items[i])
+	}
+	return nil
+}
+
+// readTurnItems replaces the headers in items at the indexes want by the full
+// rows. db is nil for a full copy, which has them.
+func readTurnItems(ctx context.Context, db *sqlite.DB, threadID string, items []protocol.TurnItem, want []int) error {
+	if db == nil {
+		return nil
+	}
+	for chunk := range slices.Chunk(want, turnItemQueryChunkSize) {
+		args := []any{threadID}
+		index := make(map[string]int, len(chunk))
+		for _, i := range chunk {
+			index[items[i].ID] = i
+			args = append(args, items[i].ID)
+		}
+		rows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+` FROM turn_items WHERE thread_id = ? AND id IN (?`+
+			strings.Repeat(",?", len(chunk)-1)+")", args...)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows.Values {
+			it := scanTurnItem(row)
+			items[index[it.ID]] = it
+		}
 	}
 	return nil
 }
