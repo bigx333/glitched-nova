@@ -158,10 +158,6 @@ func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
 		}, "the subagent did not settle")
 		subagents = append(subagents, th)
 	}
-	draft, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Later", Prompt: "inspect"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	first, last := subagents[0], subagents[1]
 	var stops atomic.Int32 // Of the last.
 	deleting, cancel := context.WithCancel(ctx)
@@ -174,6 +170,10 @@ func TestARefusedDeletionTakesNoSubagent(t *testing.T) {
 				wantRefusal(t, "a message to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
 				_, err = srv.Engine().DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{TargetThreadID: first.ID, Summary: "done"})
 				wantRefusal(t, "a report to a subagent", err, protocol.ErrCodePrecondition, "being deleted")
+				draft, err := srv.Engine().DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Later", Prompt: "inspect"})
+				if err != nil {
+					t.Error(err)
+				}
 				_, err = srv.Engine().StartSubagent(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: draft.Thread.ID, Placement: protocol.SubagentPlacementFresh})
 				wantRefusal(t, "a new subagent", err, protocol.ErrCodePrecondition, "being deleted")
 			case 3: // The first is gone by now.
