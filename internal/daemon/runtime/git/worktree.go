@@ -459,6 +459,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	wtIdent, err := m.runner.CheckoutIdentity(ctx, targetPath)
 	if err == nil {
 		err = markMade(ident.CommonGitDir, targetPath)
+		_ = os.Remove(m.deletionPath(targetPath)) // of an earlier one here
 	}
 	if err != nil {
 		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "remove", "--force", "--", targetPath)
@@ -670,7 +671,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	var branchToDelete string
-	if deleteBranch {
+	if deleteBranch && !halfGone { // Git would look in the folders above for a repository.
 		if wtIdent, idErr := m.runner.CheckoutIdentity(ctx, canonWT); idErr == nil {
 			branchToDelete = wtIdent.Branch
 		}
@@ -684,10 +685,11 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 
 	remove := func() error {
 		return m.runner.folders.alone(ctx, canonWT, func() error {
+			first := m.noteDeletion
 			if halfGone {
-				return os.RemoveAll(canonWT)
+				first = os.RemoveAll // Git may still have its entry, or else isGone is true.
 			}
-			if err := m.noteDeletion(canonWT); err != nil {
+			if err := first(canonWT); err != nil {
 				return err
 			}
 			_, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...)

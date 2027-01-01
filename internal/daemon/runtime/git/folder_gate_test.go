@@ -137,6 +137,36 @@ func TestDeleteAWorktreeInUseByAnotherProgram(t *testing.T) {
 	}
 }
 
+// The folder's .git file can go first. Nova's data can lie in a repository of the user's,
+// which git would then take for the worktree's.
+func TestDeleteAWorktreeWithoutItsGitFile(t *testing.T) {
+	m, wt, admin, _ := busyWorktree(t)
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if _, _, err := m.runner.Run(t.Context(), dir, PriorityInteractive, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(m.dataDir, "init", "-q", "-b", "precious")
+	git(wt.RepoPath, "branch", "precious")
+	if err := m.noteDeletion(wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(wt.Path, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if loss, err := m.WorkLoss(t.Context(), wt.RepoPath, wt.Path); err != nil || loss.Unchecked == "" || loss.ChangedCount+loss.IgnoredCount != 0 {
+		t.Errorf("what would go: %+v %v", loss, err)
+	}
+	if err := m.Delete(t.Context(), wt.RepoPath, wt.Path, DeleteOptions{Force: true, DeleteBranch: true}); err != nil {
+		t.Fatal(err)
+	}
+	if isThere(wt.Path) || isThere(admin) {
+		t.Error("something is left of the worktree")
+	}
+	git(wt.RepoPath, "rev-parse", "--verify", "-q", "refs/heads/precious")
+}
+
 // Git keeps a worktree that the user locked, and so it isn't gone.
 func TestDeleteALockedWorktreeWithoutItsFolder(t *testing.T) {
 	m, wt, _, _ := busyWorktree(t)
