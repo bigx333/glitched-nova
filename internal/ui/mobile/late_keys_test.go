@@ -71,7 +71,7 @@ func TestSendWaitsForLateLetters(t *testing.T) {
 func TestLettersAfterTheLimitStay(t *testing.T) {
 	be, _, sh, tt, mark := androidPhone(t)
 	tapByLabel(t, tt, "Send message")
-	for d := time.Duration(0); d < keysLatest; d += keysQuiet / 2 {
+	for len(be.sent) == 0 {
 		mark("Qwert")
 		tt.Advance(keysQuiet / 2)
 	}
@@ -121,12 +121,14 @@ func TestSendIsInstantWithoutTheKeyboard(t *testing.T) {
 
 // Only a word that goes on is taken for the one that was sent, not the next message.
 func TestTheNextMessageCanRepeatAWord(t *testing.T) {
-	for name, words := range map[string][]string{"typed anew": {"Q", "Qw", "Qwe", "Qwer", "Qwerty"}, "the same": {"Qwer"}} {
+	for name, words := range map[string][]string{"typed anew": {"Q", "Qw", "Qwe", "Qwer", "Qwerty"}, "the same": {"Qwer"}, "the same and more": {"Qwer", "Qwerty"}, "after a late one": {"Qwert", "Qwe", "Qwer", "Qwerty"}, "after deleting a late one": {"Qwert", "", "Qwerty"}} {
 		be, _, _, tt, mark := androidPhone(t)
 		tapByLabel(t, tt, "Send message")
 		tt.Advance(2 * keysQuiet)
 		for _, w := range words {
-			mark(w)
+			if mark(w); w == "" {
+				tt.Advance(2 * keysQuiet)
+			}
 		}
 		tapByLabel(t, tt, "Send message")
 		tt.Advance(2 * keysQuiet)
@@ -164,4 +166,19 @@ func TestLeavingKeepsACommand(t *testing.T) {
 	}
 	sh.openThread(st, "th-1")
 	wantDraft(t, tt, sh, "back", "/compact")
+}
+
+// Text that Send leaves in the box stays whole as the word goes on.
+func TestAWordThatWasNotSentStaysWhole(t *testing.T) {
+	_, _, sh, tt, _ := androidPhone(t)
+	sh.files().Set([]DraftFile{{Chat: sh.DraftChat, uploading: true}})
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	tt.Advance(2 * keysQuiet)
+	wantDraft(t, tt, sh, "not sent", "Qwer")
+	c := tt.TextInputState().Client
+	c.SetMarkedText(&ui.TextInputRange{Start: 0, End: 4}, "Qwert", ui.TextInputRange{Start: 5, End: 5})
+	tt.Frame()
+	sh.commitMarked()
+	wantDraft(t, tt, sh, "after the next letter", "Qwert")
 }

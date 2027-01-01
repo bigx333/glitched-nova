@@ -45,6 +45,7 @@ func (s *Shell) watchKeys(field *ui.TextAreaElement) {
 	if !k.possible {
 		return
 	}
+	c := ui.Current()
 	ui.OnCleanup(func() { k.word, k.sent, k.again = "", "", "" })
 	ui.Watch(s.draftTextSig.Get, func(string, string) { s.dropSentWord() })
 	field.ObserveInput(func(ev ui.InputEvent) {
@@ -54,13 +55,20 @@ func (s *Shell) watchKeys(field *ui.TextAreaElement) {
 		k.letters++
 		// The keyboard hands over the whole word with each letter. Until it hears that
 		// the box is empty, that is still the one that was sent.
-		if k.sent != "" && ev.Kind != ui.InputKeyDown && ev.Text != "" {
-			if more, ok := strings.CutPrefix(ev.Text, k.sent); !ok || more != "" {
-				if ok {
-					k.again = k.sent
-				}
-				k.sent = ""
+		if ev.Kind != ui.InputKeyDown && ev.Text != "" {
+			if k.sent != "" && len(ev.Text) > len(k.sent) {
+				k.again = k.sent
 			}
+			k.sent = ""
+			if !strings.HasPrefix(ev.Text, k.again) {
+				k.again = "" // That word is gone, or never came.
+			}
+		} else if ev.Kind == ui.InputCompose { // It is committed, or was deleted.
+			c.After(keysQuiet, func() {
+				if k.word == "" && s.draftTextSig.Peek() == "" {
+					k.again = ""
+				}
+			})
 		}
 		k.word = ""
 		if ev.Kind == ui.InputCompose {
@@ -94,8 +102,10 @@ func (s *Shell) sendAfterKeys(c *ui.Context, threadID, delivery string, send fun
 		word := k.word
 		s.commitMarked()
 		send(delivery)
-		k.sent = word
-		c.After(keysLatest, func() { k.sent = "" })
+		if s.draftTextSig.Peek() == "" { // It took the text.
+			k.sent = word
+			c.After(keysLatest, func() { k.sent = "" })
+		}
 		s.blurAfterKeys(c)
 	}
 	quiet := c.After(keysQuiet, done)

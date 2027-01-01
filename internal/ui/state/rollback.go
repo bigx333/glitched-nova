@@ -416,8 +416,10 @@ func (s *AppState) checkRollback(a rollbackAsk, p protocol.ThreadRollbackPreview
 // machine is back, and reports whether it does.
 func (s *AppState) checkAgain(err error, threadID string, seq uint64, check func()) bool {
 	host := s.threadHostID(threadID)
-	// The hub has several errors for a machine that it can't reach.
-	away := s.IsRemoteHost(host) && !IsPermanentPullsError(err)
+	away := false // The hub has several errors for a machine that it can't reach.
+	if rpc, ok := errors.AsType[*protocol.RPCError](err); ok && s.IsRemoteHost(host) {
+		away = slices.Contains([]protocol.ErrorCode{protocol.ErrCodeUnavailable, protocol.ErrCodeTimeout, protocol.ErrCodeInternal}, rpc.Code)
+	}
 	if err == nil || !away && !answerLost(err) && !errors.Is(err, ErrBackendUnavailable) {
 		return false
 	}
