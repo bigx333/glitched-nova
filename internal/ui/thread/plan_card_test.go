@@ -372,6 +372,25 @@ func TestThePlanCardSaysWhatTheAgentCannotHave(t *testing.T) {
 		t.Error("full access could be picked")
 	}
 
+	// A turn with less access can't get more of any kind.
+	const less = "The running turn has less access."
+	be, _, tt = planChat(t, func(st *state.AppState) {
+		planTakesAccess(st)
+		st.ActiveRequests["t"][0].FullAccessProblem, st.ActiveRequests["t"][0].AutoEditProblem = why, less
+	})
+	readCard(tt)
+	if err := tt.Click(chat.PlanAccessName + ": " + state.AccessSupervised); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	wantTexts(t, tt, true, why, less)
+	_ = tt.Click(less)
+	tt.Frame()
+	if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessSupervised); !ok || len(answersOf(be)) != 0 {
+		t.Error("auto-accept edits could be picked")
+	}
+
 	_, _, tt = planChat(t, func(st *state.AppState) {
 		it := planItem("t", "allow", "", protocol.TurnPhaseDone)
 		it.Meta, _ = json.Marshal(protocol.PlanCall{Plan: testPlan, Decision: "allow", Problem: "no such sandbox"})

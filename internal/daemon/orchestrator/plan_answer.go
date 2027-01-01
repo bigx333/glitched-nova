@@ -80,7 +80,7 @@ func planAccessProblem(as *activeSession, access protocol.PermissionMode) string
 }
 
 // WithPlanAccess adds to the plans in reqs that wait what only their agents
-// know: why one can't be carried out with full access.
+// know: why one can't be carried out with an access.
 func (e *Engine) WithPlanAccess(reqs ...protocol.RuntimeRequest) []protocol.RuntimeRequest {
 	for i := range reqs {
 		r := &reqs[i]
@@ -89,6 +89,7 @@ func (e *Engine) WithPlanAccess(reqs ...protocol.RuntimeRequest) []protocol.Runt
 		}
 		if as := e.liveSession(r.ThreadID); as != nil {
 			r.FullAccessProblem = planAccessProblem(as, protocol.PermissionFullAccess)
+			r.AutoEditProblem = planAccessProblem(as, protocol.PermissionAutoEdit)
 		}
 	}
 	return reqs

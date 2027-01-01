@@ -147,9 +147,9 @@ func renderHistoryNotice(st *state.AppState, h *chat.History, threadID string, h
 					if n.Detail != "" {
 						theme.Small.Apply(ui.Text("· "+n.Detail)).Style(
 							style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
-							style.SingleLine(true),
-							style.Grow(1),
+							style.Grow(1), // and whole: what to do can be its end
 							style.Shrink(1),
+							style.MinWidth(0),
 						)
 					}
 				})

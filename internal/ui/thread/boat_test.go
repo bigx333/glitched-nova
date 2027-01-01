@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,23 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 	if !sawWakingInFlight || st.IsBoatWaking(h.ID) {
 		t.Fatalf("expected wake to set/clear shared waking flag: sawInFlight=%v stillWaking=%v", sawWakingInFlight, st.IsBoatWaking(h.ID))
 	}
+
+	// All of the reason shows: what to do is often its end.
+	high := func(why string) float32 {
+		h.Status, h.Sandbox.SandboxState, h.LastError = protocol.HostStatusError, "stopped", why
+		st.UpsertHost(h)
+		tt.Frame()
+		tt.Frame()
+		r, ok := tt.Find("· " + why)
+		if !ok {
+			t.Fatalf("the strip doesn't say why: %q", tt.Texts())
+		}
+		return r.H
+	}
+	if line, all := high("No."), high(strings.Repeat("The provider has no room for this machine right now. ", 8)+"Add credits."); all < 2*line {
+		t.Errorf("a long reason is %v high, a line %v", all, line)
+	}
+	h.LastError = ""
 
 	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
 	st.UpsertHost(h)

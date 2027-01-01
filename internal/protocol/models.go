@@ -887,6 +887,8 @@ type RuntimeRequest struct {
 	// FullAccessProblem is why the agent can't carry out this plan, which waits,
 	// with full access. It is blank if it can.
 	FullAccessProblem string `json:"fullAccessProblem,omitempty"`
+	// AutoEditProblem is the same for PermissionAutoEdit.
+	AutoEditProblem string `json:"autoEditProblem,omitempty"`
 	// AccessGiven is the picked access that the agent took with the yes to its plan.
 	// Only the result of that very answer has it: not if the agent refused, nor if
 	// the answer is sent again.
