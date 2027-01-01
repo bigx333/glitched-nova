@@ -156,6 +156,11 @@ func TestLongTurnLosesNoSteps(t *testing.T) {
 				if ids := hub.unmarked(st, hub.all[max(from, 0):]); len(ids) > 0 {
 					t.Fatalf("after %d steps the app lacks %d without knowing it, from %s: %+v", len(hub.all), len(ids), ids[0], st.EarlierSteps[hub.thread])
 				}
+				for _, g := range st.EarlierSteps[hub.thread] {
+					if g.Rows > len(hub.all) || g.Calls > g.Rows {
+						t.Fatalf("a gap of %d steps and %d calls in a turn of %d: %+v", g.Rows, g.Calls, len(hub.all), g)
+					}
+				}
 				kept, ok := hub.saved.LoadThreadHistory(t.Context(), "hub", protocol.MessageListParams{ThreadID: hub.thread, PageTurnItems: true, Limit: 200})
 				if ids := unmarked(kept.TurnItems, kept.Earlier, hub.all[max(from, 0):]); !ok || len(ids) > 0 {
 					t.Fatalf("after %d steps the copy (%v) lacks %d without knowing it: %v, %+v", len(hub.all), ok, len(ids), ids, kept.Earlier)

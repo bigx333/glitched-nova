@@ -3,6 +3,7 @@ package protocol
 import (
 	"cmp"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -273,6 +274,7 @@ func (m *gapMerge) loaded(run string, from, to int) (n int) {
 }
 
 // window returns the places of the messages that g is of: from, and up to before to.
+// from is less than 0 if it has some that aren't loaded.
 func (m *gapMerge) window(g EarlierItems) (from, to int, ok bool) {
 	to, ok = m.messages[g.BeforeID]
 	if !ok {
@@ -280,10 +282,10 @@ func (m *gapMerge) window(g EarlierItems) (from, to int, ok bool) {
 			to++
 		}
 	}
-	if g.Limit > 0 {
-		from = max(to-g.Limit, 0)
+	if g.Limit == 0 {
+		return math.MinInt32, to, ok
 	}
-	return from, to, ok
+	return to - g.Limit, to, ok
 }
 
 // covers reports whether the hub counts a row in g. A step can be older than one
@@ -476,17 +478,24 @@ func (m *gapMerge) join(a, b EarlierItems) EarlierItems {
 		}
 		return max(g.Span-m.counted(g), 1) // or it wouldn't be a gap
 	}
-	n := lacks(a) + lacks(b)
+	n, calls := lacks(b), b.Calls
+	if all := b.At - m.loaded(b.RunID, 0, m.end(b)); m.before(a, b) && b.At > 0 {
+		n, calls = max(min(n+lacks(a), all), 1), calls+a.Calls // Both can lack the same ones.
+	} else if m.before(a, b) {
+		n, calls = max(n, lacks(a)), max(calls, a.Calls) // A sum would grow with each refresh.
+	}
 	x, _, known := m.window(a)
 	y, to, ok := m.window(b)
 	g := b
 	if m.before(a, b) {
 		g.FirstID = a.FirstID
 	}
-	if known && ok {
+	if a.Limit == 0 || b.Limit == 0 {
+		g.Limit = 0
+	} else if known && ok {
 		g.Limit = to - min(x, y)
 	}
-	g.Rows, g.Calls = n, min(a.Calls+b.Calls, n)
+	g.Rows, g.Calls = n, min(calls, n)
 	g.Mixed = a.Mixed || b.Mixed
 	g.Span = n + m.counted(g)
 	return g
