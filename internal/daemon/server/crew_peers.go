@@ -65,6 +65,7 @@ type peerCrewCreate struct {
 	CloneURL     string                      `json:"cloneUrl,omitempty"`
 	ShareWith    string                      `json:"shareWith,omitempty"`
 	Machine      string                      `json:"machine"` // what the hub calls this machine, for messages
+	Notice       string                      `json:"notice,omitempty"` // for the user, in the new thread
 }
 
 type peerCrewMember struct {
@@ -204,7 +205,10 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 	prompt := p.InitialPrompt
 	p.InitialPrompt, p.ParentThreadID = "", "" // The record has the parent.
 	ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: c.ThreadID, captain: c.Captain})
-	th, _, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
+	th, runID, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
+	if th.ID != "" {
+		s.engine.Notice(ctx, th.ID, runID, c.Notice)
+	}
 	if err != nil && th.ID != "" { // No refusal, or the hub would forget the thread.
 		err = protocol.NewRPCError(protocol.ErrCodeInternal, "The thread is there, but its first message failed: "+mapRPCError(err).Message, false)
 	}

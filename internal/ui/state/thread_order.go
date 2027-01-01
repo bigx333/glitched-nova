@@ -220,7 +220,7 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 // thread. A failure is always said; what was chosen stays, and goes with the
 // next save. The hub shown now gets it, or none if another one is shown before
 // it is sent; done isn't told after such a switch. The worktree folder,
-// sidebar order, sandbox sizes and settings text are saved separately.
+// sidebar order, sandbox sizes, crew provider and settings text are saved separately.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
@@ -246,6 +246,12 @@ func (s *AppState) SaveSandboxDefaultSize(provider protocol.SandboxProviderID, s
 	s.SavePreferencesPatch(map[string]any{
 		"sandboxDefaultSizes": map[protocol.SandboxProviderID]string{provider: size},
 	}, done)
+}
+
+// SaveCrewSandboxProvider saves which provider makes VMs for crew. It goes alone: a
+// window that missed a change would otherwise undo it with its next save.
+func (s *AppState) SaveCrewSandboxProvider(provider protocol.SandboxProviderID, done func(error)) {
+	s.SavePreferencesPatch(map[string]any{"crewSandboxProvider": provider}, done)
 }
 
 // SavePreferencesPatch sends only the edited fields and applies them once
@@ -349,6 +355,7 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent, nor is the order
 			save.prefs.SidebarThreadOrder = s.hubPrefs.SidebarThreadOrder
 			save.prefs.SandboxDefaultSizes = s.hubPrefs.SandboxDefaultSizes
+			save.prefs.CrewSandboxProvider = s.hubPrefs.CrewSandboxProvider
 		}
 		s.hubPrefs = &save.prefs
 	case len(save.done) > 0 || !errors.Is(err, ErrBackendUnavailable):

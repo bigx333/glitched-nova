@@ -57,6 +57,23 @@ func TestMachinesFitThePhone(t *testing.T) {
 	}
 }
 
+func TestPhoneNewCrewMachines(t *testing.T) {
+	st, _, tt := machinesPhone(t, "")
+	if tt.HasText("New crew machines") {
+		t.Error("offered by a hub that doesn't know it")
+	}
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{protocol.CapabilityCrewSandboxProvider}}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "New crew machines", "Automatic")
+	wantFits(t, tt, "machines with the crew provider")
+	tapByLabel(t, tt, "InstaBox")
+	tt.Frame()
+	if got := st.Preferences.CrewSandboxProvider; got != protocol.SandboxProviderInstaBox {
+		t.Errorf("chose %q", got)
+	}
+}
+
 func TestPhoneSandboxDefaultSize(t *testing.T) {
 	st, _, tt := machinesPhone(t, "")
 	wantTexts(t, tt, "Default size")

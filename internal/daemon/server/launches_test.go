@@ -55,6 +55,7 @@ type launchFixture struct {
 	hub     *server.Server
 	peer    *server.Server // runs in every sandbox
 	adapter *gatedSandboxAdapter
+	more    []sandbox.Adapter // from the next start on
 	dir     string
 	repo    string // checkout on the hub whose remote is cloneable
 	remote  string // the remote, a bare repository
@@ -67,7 +68,7 @@ func (f *launchFixture) start(t *testing.T) {
 	hub, err := server.New(server.Config{
 		DataDir: f.dir, ListenAddr: "127.0.0.1:0", Version: "hub",
 		Registry:        provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes:       sandbox.NewRegistry(secrets, f.adapter),
+		Sandboxes:       sandbox.NewRegistry(secrets, append(f.more, f.adapter)...),
 		NovadBinaryPath: stubNovadBinary(t),
 	})
 	if err != nil {

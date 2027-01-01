@@ -200,6 +200,8 @@ type APIError struct {
 	Code       string
 	Message    string
 	Body       string
+	// Window is which limit on starts a "rate_limited" is about, in the provider's word.
+	Window string
 	// RetryAt is when the provider takes the same request again, if it says so.
 	RetryAt time.Time
 	// For a size that the plan doesn't include: the one asked for, or that the sandbox has
@@ -321,6 +323,7 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 	var envelope struct {
 		Code    string  `json:"code"`
 		Message string  `json:"message"`
+		Window  string  `json:"window"` // Boat
 		Error   any     `json:"error"`
 		Plan    float64 `json:"requiredPlanDollars"`
 	}
@@ -328,6 +331,7 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 		apiErr.PlanDollars = int(envelope.Plan)
 		apiErr.Code = strings.TrimSpace(envelope.Code)
 		apiErr.Message = strings.TrimSpace(envelope.Message)
+		apiErr.Window = strings.TrimSpace(envelope.Window)
 		switch v := envelope.Error.(type) {
 		case string:
 			if v = strings.TrimSpace(v); apiErr.Message == "" {
@@ -336,6 +340,9 @@ func parseAPIError(provider protocol.SandboxProviderID, status int, raw []byte) 
 				apiErr.Code = v // {"error": "rate_limited", "message": "…"}
 			}
 		case map[string]any:
+			if r, ok := v["reason"].(string); ok && apiErr.Window == "" { // InstaBox
+				apiErr.Window = strings.TrimSpace(r)
+			}
 			if apiErr.Code == "" {
 				if c, ok := v["code"].(string); ok {
 					apiErr.Code = strings.TrimSpace(c)

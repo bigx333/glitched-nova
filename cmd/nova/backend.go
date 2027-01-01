@@ -1257,6 +1257,7 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 		return protocol.AppPreferences{}, fmt.Errorf("the hub's settings are not loaded yet: %w", state.ErrBackendUnavailable)
 	}
 	prefs.SandboxDefaultSizes = nil // Each provider is saved separately by SaveSandboxDefaultSize.
+	prefs.CrewSandboxProvider = ""  // SaveCrewSandboxProvider
 	raw, err := json.Marshal(struct {
 		protocol.AppPreferences
 		// SavePreferencesPatch sends these independently. An older window

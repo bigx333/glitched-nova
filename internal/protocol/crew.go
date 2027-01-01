@@ -89,4 +89,8 @@ type LaunchCrew struct {
 	// have the project.
 	Project *LaunchProject `json:"project,omitempty"`
 	Stopped bool           `json:"stopped,omitempty"` // its start was stopped, so the thread must not run
+	// Automatic says that the hub chose the provider of the VM, so that another may
+	// take its place. Notice then tells the user why one did.
+	Automatic bool   `json:"automatic,omitempty"`
+	Notice    string `json:"notice,omitempty"`
 }

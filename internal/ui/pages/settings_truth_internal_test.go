@@ -236,6 +236,46 @@ func TestCrewVMLimitIsSaved(t *testing.T) {
 	}
 }
 
+func TestNewCrewMachinesAreSaved(t *testing.T) {
+	var patches []string
+	var refusal error
+	st, _, tt := newHookEnv(t, &hookBackend{call: func(method string, params, _ any) error {
+		if p, ok := params.(protocol.SettingsUpdateParams); ok && method == protocol.MethodSettingsUpdate {
+			patches = append(patches, string(p.Patch))
+			return refusal
+		}
+		return nil
+	}})
+	openSettings(st, "devices")
+	frames(tt)
+	if tt.HasText("New crew machines") {
+		t.Fatal("offered by a hub that doesn't know it")
+	}
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{protocol.CapabilityCrewSandboxProvider}}
+	st.Touch(state.DomainData)
+	frames(tt)
+	for _, c := range []struct{ label, want string }{{"InstaBox", "instabox"}, {"Automatic", ""}} {
+		if err := tt.Click(c.label); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		if got := string(st.Preferences.CrewSandboxProvider); got != c.want {
+			t.Errorf("%s chose %q", c.label, got)
+		}
+		if n := len(patches); n == 0 || !strings.Contains(patches[n-1], `{"crewSandboxProvider":"`+c.want+`"}`) {
+			t.Errorf("%s sent %q", c.label, patches)
+		}
+	}
+	refusal = errNo
+	if err := tt.Click("InstaBox"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.Preferences.CrewSandboxProvider != "" || !tt.Checked("Automatic") || tt.Checked("InstaBox") {
+		t.Errorf("a refused save shows as done: %q", st.Preferences.CrewSandboxProvider)
+	}
+}
+
 func TestProfileKeepsTypingDuringSave(t *testing.T) {
 	for _, tc := range []struct{ during, saved, draft string }{
 		{"typed the previous name again", "Sent", "Old"},

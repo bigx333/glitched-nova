@@ -362,6 +362,17 @@ func (r *Registry) Get(ctx context.Context, providerID protocol.SandboxProviderI
 	return inst, r.checkLogin(ctx, a, creds, id, inst, err)
 }
 
+// NeedsAccount reports whether a provider can't be used without signing in. An
+// unknown one can't be used at all.
+func (r *Registry) NeedsAccount(id protocol.SandboxProviderID) bool {
+	a, err := r.Adapter(id)
+	if err != nil {
+		return true
+	}
+	can := a.Info().Capabilities
+	return can.RequiresAPIKey || can.SupportsOAuth
+}
+
 // Create provisions a new sandbox using the selected provider adapter.
 // When bootstrap is enabled and no custom image/snapshot is requested, Create
 // opportunistically prepares or reuses a credential-free pre-baked Docker base
@@ -383,7 +394,8 @@ func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreatePara
 		params.Size = prefs.PreferredSandboxSize(a.Info())
 	}
 	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
-		return a.Create(ctx, creds, params)
+		inst, err := a.Create(ctx, creds, params)
+		return inst, noRoom(err)
 	})
 }
 

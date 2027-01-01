@@ -16,18 +16,23 @@ import (
 // notice tells the user something about the agent of as, once in a thread: its
 // process ends and starts again without the user knowing. See protocol.PartNotice.
 func (e *Engine) notice(ctx context.Context, as *activeSession, text string) {
+	as.mu.Lock()
+	runID := as.activeRunID
+	as.mu.Unlock()
+	e.Notice(ctx, as.threadID, runID, text)
+}
+
+// Notice tells the user something about a thread, once. See protocol.PartNotice.
+func (e *Engine) Notice(ctx context.Context, threadID, runID, text string) {
 	if text == "" {
 		return
 	}
-	sum := sha256.Sum256([]byte(as.threadID + "\n" + text))
+	sum := sha256.Sum256([]byte(threadID + "\n" + text))
 	id := fmt.Sprintf("msg_notice_%x", sum[:12])
 	if _, err := e.store.GetMessage(ctx, id); !errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	as.mu.Lock()
-	runID := as.activeRunID
-	as.mu.Unlock()
-	e.insertNotice(ctx, as.threadID, runID, id, text)
+	e.insertNotice(ctx, threadID, runID, id, text)
 }
 
 func (e *Engine) insertNotice(ctx context.Context, threadID, runID, id, text string) {

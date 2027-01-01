@@ -436,6 +436,137 @@ func TestCrewStartFails(t *testing.T) {
 	}
 }
 
+// A chosen provider that isn't set up never hands crew on to another one.
+func TestCrewStayWithTheChosenProvider(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	choose := func(id string) {
+		t.Helper()
+		if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":"` + id + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choose("instabox")
+	agent := f.agent(t, f.captain.ID)
+	_, err := agent.CaptainCrewStart(t.Context(), crewParams("Painter"))
+	wantRefusal(t, "no InstaBox account", err, protocol.ErrCodePrecondition, "set to InstaBox", "Settings > Machines & sandboxes")
+	if got := f.places(t, f.captain.ID); len(got) != 0 {
+		t.Fatalf("crew after the refusal: %v", got)
+	}
+	close(f.adapter.gate)
+	named := crewParams("Named")
+	named.HostID = "cloud:boat"
+	if th := f.spawn(t, named); !strings.HasPrefix(th.HostID, "sbx_boat_") {
+		t.Errorf("crew for Boat runs on %q", th.HostID)
+	}
+	choose("")
+	if th := f.spawn(t, crewParams("Painter")); !strings.HasPrefix(th.HostID, "sbx_boat_") {
+		t.Errorf("with Automatic, crew runs on %q", th.HostID)
+	}
+}
+
+// When Automatic's first provider clearly has no room for a new machine, the next one
+// makes it. Nothing else moves a crew thread to another provider.
+func TestCrewMoveOnFromAFullProvider(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	full := &gatedSandboxAdapter{
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderInstaBox, f.vms[1]),
+		creating:           make(chan struct{}, 8), gate: f.adapter.gate,
+	}
+	close(f.adapter.gate)
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.more = []sandbox.Adapter{full}
+	f.start(t)
+	f.app = f.client(t)
+	if _, err := f.app.SandboxSetCredentials(t.Context(), protocol.SandboxSetCredentialsParams{ProviderID: protocol.SandboxProviderInstaBox, APIKey: "ibk_example"}); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(provider protocol.SandboxProviderID, status int, code string) error {
+		return &sandbox.APIError{Provider: provider, StatusCode: status, Code: code, Message: "no"}
+	}
+	choose := func(id string) {
+		t.Helper()
+		if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":"` + id + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boat, instaBox := protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox
+
+	full.refusal = refuse(instaBox, 429, "quota_exceeded")
+	th := f.spawn(t, crewParams("Painter"))
+	if !strings.HasPrefix(th.HostID, "sbx_boat_") {
+		t.Errorf("runs on %q", th.HostID)
+	}
+	notices := func() (texts []string) {
+		msgs, err := f.app.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID})
+		if err != nil {
+			return nil
+		}
+		for _, m := range msgs.Messages {
+			if protocol.IsNotice(m) {
+				texts = append(texts, m.Text)
+			}
+		}
+		return texts
+	}
+	want := []string{"InstaBox is at its machine limit, so this runs on boat.dev."}
+	eventually(t, 10*time.Second, func() bool { return slices.Equal(notices(), want) }, "the thread doesn't say why it is on Boat")
+
+	fails := func(title, what string) {
+		t.Helper()
+		p := crewParams(title)
+		if _, err := f.agent(t, f.captain.ID).CaptainCrewStart(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, what) {
+			t.Errorf("%s failed with %q, not %q", title, l.Error, what)
+		}
+	}
+	onBoat := func() int { f.adapter.mu.Lock(); defer f.adapter.mu.Unlock(); return f.adapter.nextSeq }
+	before := onBoat()
+	full.refusal = refuse(instaBox, 500, "internal")
+	fails("Unclear", "no")
+	full.refusal = context.DeadlineExceeded
+	fails("Silent", "deadline")
+	full.refusal = refuse(instaBox, 402, "spend_limit_reached")
+	named := crewParams("Named")
+	named.HostID = "cloud:instabox"
+	if _, err := f.agent(t, f.captain.ID).CaptainCrewStart(t.Context(), named); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, named.ID, protocol.LaunchFailed)
+	choose("instabox")
+	fails("Chosen", "no")
+	if got := onBoat(); got != before {
+		t.Errorf("Boat made %d machines that it shouldn't have", got-before)
+	}
+
+	choose("")
+	f.adapter.refusal = refuse(boat, 429, "limit_reached")
+	fails("Nowhere", "InstaBox has no credit for a new machine. ")
+	// A choice made since counts for the retry.
+	choose("instabox")
+	f.adapter.refusal = nil
+	before = onBoat()
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "crew_Nowhere"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, "crew_Nowhere", protocol.LaunchFailed)
+	if onBoat() != before {
+		t.Error("the retry went to Boat, though InstaBox was chosen")
+	}
+	// With Automatic, a retry asks the first one again.
+	choose("")
+	full.refusal = nil
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "crew_Nowhere"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, "crew_Nowhere", protocol.LaunchDone); l.Thread == nil || !strings.HasPrefix(l.Thread.HostID, "sbx_instabox_") {
+		t.Errorf("after the retry: %+v", l.Thread)
+	}
+}
+
 func TestCrewVMLimit(t *testing.T) {
 	f := newCrewFixture(t, 2)
 	if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewVmLimit":2}`)}); err != nil {

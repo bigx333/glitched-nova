@@ -44,9 +44,10 @@ func refuse(code protocol.ErrorCode, format string, args ...any) error {
 
 // crewTarget is where a crew thread goes.
 type crewTarget struct {
-	hostID   string                     // empty for this machine
-	provider protocol.SandboxProviderID // of a new VM
-	share    protocol.Thread            // the thread it shares a machine with, if it was named
+	hostID    string                     // empty for this machine
+	provider  protocol.SandboxProviderID // of a new VM
+	automatic bool                       // the hub chose the provider
+	share     protocol.Thread            // the thread it shares a machine with, if it was named
 }
 
 func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any, error) {
@@ -154,6 +155,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		Crew: newLaunchCrew(ctx, captain.ID, p.ParentThreadID),
 	}
 	params.Crew.ShareWith, params.Crew.OwnProject, params.Crew.Project = target.share.ID, ownProject, project
+	params.Crew.Automatic = target.automatic
 	noRemote := func(name string) error {
 		return refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", name)
 	}
@@ -259,9 +261,12 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 
 	if hostID == "" {
-		provider, ok := s.crewSandboxProvider()
-		if ok {
-			return crewTarget{provider: provider}, s.checkCheckout(p, "a new VM", true)
+		provider, automatic, err := s.crewSandboxProvider(ctx)
+		if err != nil {
+			return crewTarget{}, err
+		}
+		if provider != "" {
+			return crewTarget{provider: provider, automatic: automatic}, s.checkCheckout(p, "a new VM", true)
 		}
 		if s.isRemoteHost(captain.HostID) {
 			return crewTarget{}, refuse(protocol.ErrCodePrecondition, "The hub has no sandbox account, so it can't make a VM for this thread, and crew can't run on the Captain's own VM. Ask the user to add an account in Settings > Machines & sandboxes.")
@@ -391,18 +396,37 @@ func (s *Server) checkCheckout(p protocol.CrewStartParams, machine string, forCr
 	return nil
 }
 
-// crewSandboxProvider is the provider of the hub's sandbox account. A provider
-// that needs no account, such as Docker, counts once it was set up.
-func (s *Server) crewSandboxProvider() (protocol.SandboxProviderID, bool) {
-	if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
-		return "", false
+// crewSandboxProvider is the provider that makes VMs for crew: the one chosen in
+// Settings and no other, or else the first that Automatic takes, or "" if none is set
+// up. A provider that needs no account, such as Docker, counts once it was set up or
+// chosen. Automatic leaves out those of full.
+func (s *Server) crewSandboxProvider(ctx context.Context, full ...protocol.SandboxProviderID) (id protocol.SandboxProviderID, automatic bool, err error) {
+	prefs, err := s.store.GetPreferences(ctx)
+	if err != nil {
+		return "", false, err
 	}
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker, protocol.SandboxProviderInstaBox} {
-		if _, err := s.sandboxes.Adapter(id); err == nil && s.sandboxes.Secrets().Status(id).Configured {
-			return id, true
+	chosen := prefs.CrewSandboxProvider
+	if chosen == "" {
+		for _, id := range protocol.AutomaticCrewProviders {
+			if !slices.Contains(full, id) && s.sandboxProviderSetUp(id) {
+				return id, true, nil
+			}
 		}
+		return "", true, nil
 	}
-	return "", false
+	if s.sandboxProviderSetUp(chosen) || s.sandboxes != nil && !s.sandboxes.NeedsAccount(chosen) {
+		return chosen, false, nil
+	}
+	name := protocol.SandboxProviderShortName(chosen)
+	return "", false, refuse(protocol.ErrCodePrecondition, "New crew machines are set to %s, which isn't set up on the hub. Ask the user to set up %s, or to choose another provider, in Settings > Machines & sandboxes.", name, name)
+}
+
+func (s *Server) sandboxProviderSetUp(id protocol.SandboxProviderID) bool {
+	if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
+		return false
+	}
+	_, err := s.sandboxes.Adapter(id)
+	return err == nil && s.sandboxes.Secrets().Status(id).Configured
 }
 
 // shareWith returns the crew thread that another one is to share a machine with.
@@ -868,7 +892,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
 	}
-	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID)}
+	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID), Notice: c.Notice}
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
 		// The project of the hub. That machine has its own ID for it.
