@@ -444,6 +444,7 @@ type Server struct {
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
+	sandboxSeenRunning    sync.Map // time by host ID, see askedWakes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	repairsByUse          sync.Map // host ID to whether it is repaired now, see novadNotReached
 	reconnects            sync.Map // host ID to a context.CancelFunc, see reconnectRunningSandbox
@@ -766,6 +767,7 @@ func New(cfg Config) (*Server, error) {
 			SandboxFailure:  whyHostFailed,
 			NotReached:      s.novadNotReached,
 			HostDeleted:     s.errIfMachineDeleted,
+			AskedWakes:      s.askedWakes,
 			OnProxyActivity: s.onRemoteProxyActivity,
 			EnterHost:       s.enterHost,
 			LocalStatus:     s.localHostStatus,
@@ -1438,7 +1440,7 @@ func (s *Server) stopRuntime(ctx context.Context, endTurns func()) chan struct{}
 		save := context.WithoutCancel(ctx)
 		all, _ := s.store.ListHosts(save, false)
 		for _, h := range all {
-			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
+			if h.Sandbox != nil && h.Sandbox.ProviderID.IsCloudVM() && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
 				_, _ = s.store.UpdateHost(save, h)
 			}

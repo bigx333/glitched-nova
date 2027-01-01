@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"cmp"
+	"fmt"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -2268,9 +2269,38 @@ type TailscalePeer struct {
 type SandboxProviderID string
 
 const (
-	SandboxProviderBoat   SandboxProviderID = "boat"
-	SandboxProviderDocker SandboxProviderID = "docker"
+	SandboxProviderBoat     SandboxProviderID = "boat"
+	SandboxProviderInstaBox SandboxProviderID = "instabox"
+	SandboxProviderDocker   SandboxProviderID = "docker"
 )
+
+// IsCloudVM reports whether the provider runs paid machines in the cloud that
+// keep their programs over a stop, can stop by themselves, and are kept awake
+// with KeepAlive. The hub treats all of these alike.
+func (id SandboxProviderID) IsCloudVM() bool {
+	return id == SandboxProviderBoat || id == SandboxProviderInstaBox
+}
+
+// CloudName is the provider's name in front of a noun, as in "the Boat machine".
+func (id SandboxProviderID) CloudName() string {
+	if id == SandboxProviderInstaBox {
+		return "InstaBox"
+	}
+	return "Boat"
+}
+
+// HowToSignIn says how to get back to a login by the name that the hub keeps for it.
+func (id SandboxProviderID) HowToSignIn(name string) string {
+	switch {
+	case id == SandboxProviderInstaBox && name != "":
+		return fmt.Sprintf("save an API key of the workspace %q", name)
+	case id == SandboxProviderInstaBox:
+		return "save an API key of the workspace that made it"
+	case name != "":
+		return "sign in as " + name
+	}
+	return "sign in with the one that made it"
+}
 
 // SandboxSizeSpec describes a selectable compute tier offered by a sandbox provider.
 type SandboxSizeSpec struct {

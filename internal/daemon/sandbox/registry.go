@@ -7,7 +7,6 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,12 +16,12 @@ import (
 // Registry manages registered BYOA/K sandbox provider adapters and coordinates
 // credential resolution from SecretStore with provider lifecycle operations.
 type Registry struct {
-	mu        sync.RWMutex
-	adapters  map[protocol.SandboxProviderID]Adapter
-	order     []protocol.SandboxProviderID
-	secrets   *SecretStore
-	boatOAuth *BoatOAuthManager
-	lastLogin atomic.Pointer[knownLogin]
+	mu         sync.RWMutex
+	adapters   map[protocol.SandboxProviderID]Adapter
+	order      []protocol.SandboxProviderID
+	secrets    *SecretStore
+	boatOAuth  *BoatOAuthManager
+	lastLogins sync.Map // knownLogin by provider
 
 	// Logins keeps which login each sandbox was made with. Nil skips the check.
 	Logins LoginRecords
@@ -50,6 +49,7 @@ func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 		adapters = []Adapter{
 			NewBoatAdapter(),
 			NewDockerAdapter(),
+			NewInstaBoxAdapter(),
 		}
 	}
 	for _, a := range adapters {
@@ -161,6 +161,12 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 		return protocol.SandboxCredentialStatus{}, err
 	}
 	creds := CredsFromSetParams(params)
+	if params.ProviderID == protocol.SandboxProviderInstaBox {
+		if strings.TrimSpace(params.APIKey) == "" {
+			return protocol.SandboxCredentialStatus{}, ErrMissingCredentials
+		}
+		creds = map[string]string{CredAPIKey: strings.TrimSpace(params.APIKey)}
+	}
 	if params.ProviderID == protocol.SandboxProviderBoat {
 		// Boat uses OAuth/claim auth exclusively; never persist static API keys.
 		// Serialize against token rotation and flow registration so origin
@@ -592,7 +598,7 @@ func (r *Registry) StreamURL(ctx context.Context, providerID protocol.SandboxPro
 	if sp, ok := a.(StreamProvider); ok {
 		return sp.StreamURL(ctx, creds, id, surface)
 	}
-	if (surface == "" || surface == "desktop") {
+	if surface == "" || surface == "desktop" {
 		if dp, ok := a.(DesktopProvider); ok {
 			return dp.DesktopURL(ctx, creds, id)
 		}

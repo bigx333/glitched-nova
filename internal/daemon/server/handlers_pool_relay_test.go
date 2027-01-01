@@ -159,7 +159,7 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 		_, _ = w.Write([]byte(r.Header.Get("X-Api-Key")))
 	}))
 	defer upstream.Close()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		for _, works := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, works: %v", id, works), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

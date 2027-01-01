@@ -236,6 +236,8 @@ func SandboxProviderShortName(id SandboxProviderID) string {
 	switch id {
 	case SandboxProviderBoat:
 		return "boat.dev"
+	case SandboxProviderInstaBox:
+		return "InstaBox"
 	case SandboxProviderDocker:
 		return "Docker"
 	case "":

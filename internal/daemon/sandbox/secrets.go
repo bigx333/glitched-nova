@@ -45,6 +45,7 @@ var defaultProviderEnvMappings = map[protocol.SandboxProviderID]providerEnvMappi
 			CredOAuthClientSecret: "BOAT_OAUTH_CLIENT_SECRET",
 		},
 	},
+	protocol.SandboxProviderInstaBox: {APIKeyEnv: "INSTABOX_API_KEY"},
 	protocol.SandboxProviderDocker: {
 		ExtraEnvs: map[string]string{CredSocketPath: "DOCKER_HOST"},
 	},

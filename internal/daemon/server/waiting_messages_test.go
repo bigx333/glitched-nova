@@ -219,7 +219,7 @@ func (h *sleepyHub) checkAsleep() {
 
 func TestMessagesWaitForASleepingMachine(t *testing.T) {
 	t.Parallel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(providerID), func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, providerID)
@@ -333,7 +333,7 @@ func (h *sleepyHub) retry(id string) {
 // woke it, without a retry by the user.
 func TestFailedMessagesGoOutOnceTheMachineIsOnline(t *testing.T) {
 	t.Parallel()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(id), func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, id)
@@ -478,6 +478,8 @@ func TestWhyAMachineIsNotReached(t *testing.T) {
 			"allows no more starts until 2027-01-01T00:34Z.", true},
 		{&sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusTooManyRequests, Code: "limit_reached", Message: "10 sandboxes run already"}, "limit is reached: 10 sandboxes run already", true},
 		{&sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusTooManyRequests, Code: "trial_compute_limit_reached", Message: "End the trial"}, "limit is reached: End the trial", false},
+		{&sandbox.APIError{Provider: protocol.SandboxProviderInstaBox, StatusCode: http.StatusConflict, Code: "machine_cooldown", Message: "It ran for 480 minutes.", RetryAt: time.Date(2027, 1, 1, 5, 10, 0, 0, time.UTC)},
+			"InstaBox lets this machine rest until 2027-01-01T05:10Z: It ran for 480 minutes.", true},
 		{hosts.ErrHostIdentityMismatch, "refused to connect", false},
 		{hosts.ErrTLSDowngrade, "refused to connect", false},
 		{protocol.NewRPCError(protocol.ErrCodeConflict, "bx_123", false), "refused to connect", false},
@@ -559,7 +561,7 @@ func TestCancelAMessageThatWaits(t *testing.T) {
 
 func TestMessageForAMachineOutOfReach(t *testing.T) {
 	t.Parallel()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(id), func(t *testing.T) {
 			t.Parallel()
 			testOutOfReach(t, id)

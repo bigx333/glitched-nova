@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -37,15 +38,15 @@ func (r *Registry) login(ctx context.Context, a Adapter, creds map[string]string
 	if !ok || r.Logins == nil {
 		return "", "", nil
 	}
-	token := creds[CredBaseURL] + " " + BoatBearerToken(creds)
-	if known := r.lastLogin.Load(); known != nil && known.token == token {
-		return known.account, known.name, nil
+	token := strings.Join([]string{creds[CredBaseURL], BoatBearerToken(creds), creds[CredAPIKey]}, " ")
+	if known, ok := r.lastLogins.Load(a.ID()); ok && known.(knownLogin).token == token {
+		return known.(knownLogin).account, known.(knownLogin).name, nil
 	}
 	account, name, err = namer.Login(ctx, creds)
 	if err != nil {
 		return "", "", fmt.Errorf("ask %s who is signed in: %w", a.Info().Name, err)
 	}
-	r.lastLogin.Store(&knownLogin{token, account, name})
+	r.lastLogins.Store(a.ID(), knownLogin{token, account, name})
 	return account, name, nil
 }
 
@@ -74,7 +75,7 @@ func (r *Registry) forSandbox(ctx context.Context, providerID protocol.SandboxPr
 			return nil, nil, err
 		}
 		if inst.ProviderMeta["access"] == "view" {
-			return nil, nil, otherLogin(madeName)
+			return nil, nil, otherLogin(a.ID(), madeName)
 		}
 	}
 	return a, creds, nil
@@ -101,7 +102,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 	case err != nil || made == account:
 		return answer
 	case answer != nil:
-		return otherLogin(madeName)
+		return otherLogin(a.ID(), madeName)
 	case inst.ProviderMeta["access"] == "owner":
 		r.setLogin(ctx, id, account, name)
 	}
@@ -140,11 +141,12 @@ func (r *Registry) recordLogins(ctx context.Context, a Adapter, creds map[string
 	}
 }
 
-func otherLogin(name string) error {
+func otherLogin(provider protocol.SandboxProviderID, name string) error {
+	how := provider.HowToSignIn(name)
 	if name == "" {
-		return fmt.Errorf("%w: the login that is signed in can't use it. Sign in with the one that made it in Settings > Machines & sandboxes", ErrOtherLogin)
+		return fmt.Errorf("%w: the login that is signed in can't use it. %s in Settings > Machines & sandboxes", ErrOtherLogin, strings.ToUpper(how[:1])+how[1:])
 	}
-	return fmt.Errorf("%w: sign in as %s in Settings > Machines & sandboxes to use it", ErrOtherLogin, name)
+	return fmt.Errorf("%w: %s in Settings > Machines & sandboxes to use it", ErrOtherLogin, how)
 }
 
 // Login implements loginNamer.

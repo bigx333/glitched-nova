@@ -195,7 +195,7 @@ func TestSandboxStart_BootstrapExportsGitHubGitEnv(t *testing.T) {
 func TestSandboxStartKeepsTheToken(t *testing.T) {
 	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
 	t.Cleanup(restorePoll)
-	for _, provider := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, provider := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -205,8 +205,10 @@ func TestSandboxStartKeepsTheToken(t *testing.T) {
 			hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t)})
 			cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 			seedMockBoatOAuth(t, secrets, "boat_keeps_token")
-			if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredAPIKey: "made-up"}); err != nil {
-				t.Fatal(err)
+			if provider != protocol.SandboxProviderBoat {
+				if err := secrets.Set(provider, map[string]string{sandbox.CredAPIKey: "made-up"}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: provider, Name: "box"})
 			if err != nil {

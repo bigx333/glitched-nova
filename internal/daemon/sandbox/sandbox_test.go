@@ -1160,7 +1160,7 @@ func TestRegistryEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 	providers := reg.ListProviders(ctx)
-	if len(providers) != 2 {
+	if len(providers) != 3 {
 		t.Fatalf("expected 2 registered providers (boat, docker), got %d", len(providers))
 	}
 

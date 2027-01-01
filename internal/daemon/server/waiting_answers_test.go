@@ -138,7 +138,7 @@ func (h *sleepyHub) resolutions() (out []provider.MockRecordedResolution) {
 
 func TestAnswerWakesItsMachine(t *testing.T) {
 	t.Parallel()
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(id), func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, id, asksToRun("make"))

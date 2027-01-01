@@ -36,8 +36,8 @@ func (s *Server) registerMultiHostTools() {
 		"sandbox_list",
 		"List existing managed sandboxes with provider, status, and linked host ID.",
 		objSchema(map[string]any{
-			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", "boat", "instabox", "docker"),
+			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "instabox", "docker"),
 			"refresh":     boolSchema("Refresh live state from sandbox providers when true."),
 		}),
 		s.handleSandboxList,
@@ -47,8 +47,8 @@ func (s *Server) registerMultiHostTools() {
 		"sandbox_create",
 		"Provision a new managed sandbox host on demand using a configured BYOA/K sandbox provider.",
 		objSchema(map[string]any{
-			"provider_id": enumSchema("string", "Sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Sandbox provider ID.", "boat", "instabox", "docker"),
+			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "instabox", "docker"),
 			"name":        strSchema("Optional human-readable name for the sandbox."),
 			"size":        strSchema("Optional compute size tier ID (e.g. 'small', 'default', 'large', 'xlarge')."),
 			"image":       strSchema("Optional base container/VM image identifier."),
@@ -70,8 +70,8 @@ func (s *Server) registerMultiHostTools() {
 			"id":          strSchema("Alias for sandbox_id."),
 			"host_id":     strSchema("Optional linked host ID for the sandbox."),
 			"hostId":      strSchema("Alias for host_id."),
-			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "instabox", "docker"),
+			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "instabox", "docker"),
 		}),
 		s.handleSandboxStart,
 	)
@@ -85,8 +85,8 @@ func (s *Server) registerMultiHostTools() {
 			"id":          strSchema("Alias for sandbox_id."),
 			"host_id":     strSchema("Optional linked host ID for the sandbox."),
 			"hostId":      strSchema("Alias for host_id."),
-			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "instabox", "docker"),
+			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "instabox", "docker"),
 		}),
 		s.handleSandboxStop,
 	)
@@ -297,10 +297,11 @@ func parseSandboxProviderID(raw string, allowEmpty bool) (protocol.SandboxProvid
 	}
 	switch protocol.SandboxProviderID(p) {
 	case protocol.SandboxProviderBoat,
+		protocol.SandboxProviderInstaBox,
 		protocol.SandboxProviderDocker:
 		return protocol.SandboxProviderID(p), nil
 	default:
-		return "", errInvalidArgs("provider_id %q must be one of boat, docker", p)
+		return "", errInvalidArgs("provider_id %q must be one of boat, instabox, docker", p)
 	}
 }
 

@@ -437,7 +437,7 @@ func whyNotReached(err error) (reason string, temporary bool) {
 		return "The hub is not signed in to the sandbox provider. Sign in in Settings > Machines & sandboxes.", false
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusPaymentRequired:
 		return "The sandbox provider's account is out of credits.", false
-	case errors.As(err, &provider) && (provider.StatusCode == http.StatusTooManyRequests || provider.IsFinal()):
+	case errors.As(err, &provider) && (provider.StatusCode == http.StatusTooManyRequests || !provider.RetryAt.IsZero() || provider.IsFinal()):
 		return provider.Explain()
 	case errors.Is(err, hosts.ErrNotProven):
 		return "Something else than this machine's Nova answers at its address, so the hub sent it no login. Stop the machine and start it again.", true

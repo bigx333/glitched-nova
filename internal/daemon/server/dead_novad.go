@@ -84,7 +84,7 @@ func (s *Server) restartDeadNovads(ctx context.Context, clock func() time.Time) 
 		return
 	}
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
-		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning {
+		if !h.Sandbox.ProviderID.IsCloudVM() || h.Status == protocol.HostStatusProvisioning {
 			return
 		}
 		v, _ := s.novadWatches.LoadOrStore(h.ID, &novadWatch{})
@@ -416,7 +416,7 @@ func (e *notAnsweringError) Error() string {
 // runsOnBoat returns the record of a Boat machine that runs, as far as the hub knows.
 func (s *Server) runsOnBoat(ctx context.Context, hostID string) *protocol.Host {
 	h, err := s.store.GetHost(ctx, hostID)
-	if err != nil || !h.Enabled || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat ||
+	if err != nil || !h.Enabled || h.Sandbox == nil || !h.Sandbox.ProviderID.IsCloudVM() ||
 		h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped || s.cfg.SkipSandboxBootstrap {
 		return nil
 	}

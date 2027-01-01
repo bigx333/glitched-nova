@@ -753,7 +753,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						// A provider listing contains Boat's machine URL, not
 						// the authenticated novad endpoint. Reconcile managed
 						// hosts through the same path as idle expiry and send.
-						if inst.ProviderID == protocol.SandboxProviderBoat && prev.HostID != "" {
+						if inst.ProviderID.IsCloudVM() && prev.HostID != "" {
 							if h, err := s.store.GetHost(ctx, prev.HostID); err == nil && h.Sandbox != nil {
 								s.reconcileBoatState(ctx, h, &inst)
 								continue
@@ -790,7 +790,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						continue
 					}
 					if h, err := s.store.GetHost(ctx, sb.HostID); err == nil && h.Sandbox != nil {
-						if sb.ProviderID == protocol.SandboxProviderBoat {
+						if sb.ProviderID.IsCloudVM() {
 							s.reconcileBoatState(ctx, h, nil)
 						} else {
 							s.checkSandboxGone(ctx, h)
@@ -814,9 +814,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
 		}
-		if p.ProviderID == protocol.SandboxProviderBoat && createParams.TTLSeconds <= 0 {
+		if p.ProviderID.IsCloudVM() && createParams.TTLSeconds <= 0 {
 			createParams.TTLSeconds = s.effectiveBoatTTLSeconds(ctx, &protocol.HostSandboxMeta{
-				ProviderID:           protocol.SandboxProviderBoat,
+				ProviderID:           p.ProviderID,
 				AutoStopIdleMs:       p.AutoStopIdleMs,
 				AutoStopIdleExplicit: p.AutoStopIdleMs != 0,
 			})
@@ -984,7 +984,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if providerID == protocol.SandboxProviderBoat && existing.HostID != "" &&
+		if providerID.IsCloudVM() && existing.HostID != "" &&
 			(existing.State == sandbox.StateStopped || existing.State == sandbox.StateStopping || existing.State == sandbox.StateStarting) {
 			if h, err := s.store.GetHost(ctx, existing.HostID); err == nil && h.HasToken && h.Sandbox != nil {
 				// Manual Wake and a message in flight share the same connection,
@@ -1075,9 +1075,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		renewedBoatTTL := ttlApplied
-		if providerID == protocol.SandboxProviderBoat && !renewedBoatTTL && boatTTL > 0 {
+		if providerID.IsCloudVM() && !renewedBoatTTL && boatTTL > 0 {
 			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
-			if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, inst.ID, boatTTL); kerr == nil {
+			if kerr := s.sandboxes.KeepAlive(kaCtx, providerID, inst.ID, boatTTL); kerr == nil {
 				renewedBoatTTL = true
 			}
 			kaCancel()
@@ -1088,7 +1088,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		alreadyHealthy := false
 		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
-			if providerID == protocol.SandboxProviderBoat && hostMeta != nil {
+			if providerID.IsCloudVM() && hostMeta != nil {
 				needed, err := s.needsNovad(ctx, protocol.Host{ID: inst.HostID, Kind: protocol.HostKindSandbox, Sandbox: hostMeta}, s.execIn(ctx, hostMeta), true)
 				if err != nil {
 					return nil, err
@@ -1174,7 +1174,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if savedSB.HostID != "" {
 			now := time.Now().UTC()
 			s.touchSandboxActivity(savedSB.HostID, now)
-			if providerID == protocol.SandboxProviderBoat && renewedBoatTTL && boatTTL > 0 {
+			if providerID.IsCloudVM() && renewedBoatTTL && boatTTL > 0 {
 				s.markSandboxActivityRenewed(savedSB.HostID, now, boatTTL)
 			}
 		}
@@ -1196,7 +1196,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		hostID := firstString(existing.HostID, sandboxHostID(providerID, sandboxID))
 		s.endReconnect(hostID)
-		if providerID == protocol.SandboxProviderBoat && s.hosts != nil {
+		if providerID.IsCloudVM() && s.hosts != nil {
 			if h, herr := s.store.GetHost(ctx, hostID); herr == nil && h.Sandbox != nil && h.Sandbox.SandboxID == sandboxID && h.Sandbox.ProviderID == providerID {
 				cached, ok := s.snapshotRemoteThreadsForHost(ctx, hostID)
 				if !ok {
@@ -1493,11 +1493,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			if started, boatTTL, ttlApplied, serr := s.startSandbox(ctx, providerID, sandboxID, hostMeta); serr == nil {
 				_, _ = s.waitForSandboxRunning(ctx, providerID, started, 90*time.Second)
-				if providerID == protocol.SandboxProviderBoat && boatTTL > 0 {
+				if providerID.IsCloudVM() && boatTTL > 0 {
 					renewed := ttlApplied
 					if !renewed {
 						kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
-						if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, started.ID, boatTTL); kerr == nil {
+						if kerr := s.sandboxes.KeepAlive(kaCtx, providerID, started.ID, boatTTL); kerr == nil {
 							renewed = true
 						}
 						kaCancel()
@@ -1731,7 +1731,7 @@ func sandboxCreateStepLabel(providerID protocol.SandboxProviderID) string {
 	switch providerID {
 	case protocol.SandboxProviderDocker:
 		return "Starting Docker container"
-	case protocol.SandboxProviderBoat:
+	case protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox:
 		return "Creating cloud VM"
 	default:
 		return "Creating sandbox"
@@ -2083,7 +2083,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if ep != nil || hasToken {
 		meta.StoppedByUser = false
 	}
-	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
+	if sb.ProviderID.IsCloudVM() && sb.State == sandbox.StateRunning {
 		if ep != nil || hasToken {
 			meta.NeedsBootstrap = false
 		} else if meta.SandboxState == sandbox.StateStopped || meta.SandboxState == sandbox.StateStopping || meta.SandboxState == sandbox.StateStarting {
@@ -2177,7 +2177,9 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 			h.ExtraHeaders = make(map[string]string, len(ep.Headers))
 		}
 		for k, v := range ep.Headers {
-			h.ExtraHeaders[k] = v
+			if !strings.EqualFold(k, "Cookie") { // A login, which the hub keeps with its secrets.
+				h.ExtraHeaders[k] = v
+			}
 		}
 	}
 	if ep.Transport == sandbox.EndpointSSHTunnel && ep.SSH != nil {
@@ -2290,7 +2292,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		host.Sandbox = now.Sandbox
 	}
 	// After the user's stop and start the new novad comes, whatever the old one does.
-	mayReplace := s.cfg.SkipSandboxBootstrap || host.Sandbox.ProviderID != protocol.SandboxProviderBoat || s.mayStartFresh(ctx, host.Sandbox)
+	mayReplace := s.cfg.SkipSandboxBootstrap || !host.Sandbox.ProviderID.IsCloudVM() || s.mayStartFresh(ctx, host.Sandbox)
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning && !s.mayStartFresh(ctx, host.Sandbox) {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
@@ -2379,10 +2381,10 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 
 	at := time.Now().UTC()
 	s.touchSandboxActivity(host.ID, at)
-	if inst.ProviderID == protocol.SandboxProviderBoat && boatTTL > 0 {
+	if inst.ProviderID.IsCloudVM() && boatTTL > 0 {
 		if !ttlApplied {
 			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
-			if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, inst.ID, boatTTL); kerr == nil {
+			if kerr := s.sandboxes.KeepAlive(kaCtx, inst.ProviderID, inst.ID, boatTTL); kerr == nil {
 				s.markSandboxActivityRenewed(host.ID, at, boatTTL)
 			}
 			kaCancel()
@@ -2783,7 +2785,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 		if inst.Name == "" {
 			inst.Name = firstString(existing.Name, host.Name)
 		}
-		if providerID == protocol.SandboxProviderBoat {
+		if providerID.IsCloudVM() {
 			// Keep the novad endpoint for a health probe after an external resume.
 			inst.HTTPURL, inst.WSURL = host.HTTPURL, host.WSURL
 		}
@@ -3014,7 +3016,7 @@ func effectiveSandboxAutoStop(meta *protocol.HostSandboxMeta, prefs protocol.App
 	}
 	explicit = meta.AutoStopIdleExplicit ||
 		meta.AutoStopIdleMs < 0 ||
-		(meta.ProviderID == protocol.SandboxProviderBoat && meta.AutoStopIdleMs != 0)
+		(meta.ProviderID.IsCloudVM() && meta.AutoStopIdleMs != 0)
 	if explicit {
 		if meta.AutoStopIdleMs < 0 {
 			return 0, true, true
@@ -3024,7 +3026,7 @@ func effectiveSandboxAutoStop(meta *protocol.HostSandboxMeta, prefs protocol.App
 		}
 		return 0, false, true
 	}
-	if (meta.ProviderID == protocol.SandboxProviderDocker || meta.ProviderID == protocol.SandboxProviderBoat) && prefsOK {
+	if (meta.ProviderID == protocol.SandboxProviderDocker || meta.ProviderID.IsCloudVM()) && prefsOK {
 		ms := prefs.EffectiveSandboxAutoSleepIdleMs()
 		if ms <= 0 {
 			return 0, true, false
@@ -3055,7 +3057,7 @@ func (s *Server) effectiveBoatTTLSeconds(ctx context.Context, meta *protocol.Hos
 
 func (s *Server) startSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID string, meta *protocol.HostSandboxMeta) (protocol.SandboxInstance, int, bool, error) {
 	ttl := 0
-	if providerID == protocol.SandboxProviderBoat {
+	if providerID.IsCloudVM() {
 		ttl = s.effectiveBoatTTLSeconds(ctx, meta)
 	}
 	inst, ttlApplied, err := s.sandboxes.StartWithTTL(ctx, providerID, sandboxID, ttl)
@@ -3207,8 +3209,8 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 	}
 	prefs, prefsErr := s.store.GetPreferences(ctx)
 
-	var boatStates map[string]string
-	var listedBoat bool
+	boatStates := make(map[protocol.SandboxProviderID]map[string]string)
+	listedBoat := make(map[protocol.SandboxProviderID]bool)
 	for _, h := range allHosts {
 		if ctx.Err() != nil || s.shutting.Load() {
 			return
@@ -3221,23 +3223,24 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		boatProbedIdle := false
-		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
-			// Boat archives VMs independently of Nova. Poll the account once per
+		if h.Sandbox.ProviderID.IsCloudVM() {
+			// Such VMs also stop independently of Nova. Poll each account once per
 			// pass and confirm changes under the host lock before applying them.
-			if boatStates == nil {
-				boatStates = make(map[string]string)
+			provider := h.Sandbox.ProviderID
+			if boatStates[provider] == nil {
+				boatStates[provider] = make(map[string]string)
 				checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-				items, err := s.sandboxes.List(checkCtx, protocol.SandboxProviderBoat)
+				items, err := s.sandboxes.List(checkCtx, provider)
 				cancel()
-				listedBoat = err == nil
+				listedBoat[provider] = err == nil
 				for _, item := range items {
-					boatStates[item.ID] = item.State
+					boatStates[provider][item.ID] = item.State
 				}
 			}
-			observed := boatStates[h.Sandbox.SandboxID]
+			observed := boatStates[provider][h.Sandbox.SandboxID]
 			// An omitted machine may have been deleted. Only a direct lookup
 			// can confirm that, and a failed listing tells us nothing.
-			if (listedBoat && observed != sbState) || sbState == sandbox.StateStopping || sbState == sandbox.StateStarting {
+			if (listedBoat[provider] && observed != sbState) || sbState == sandbox.StateStopping || sbState == sandbox.StateStarting {
 				s.reconcileBoatState(ctx, h, nil)
 				continue
 			}
@@ -3353,7 +3356,7 @@ func (s *Server) sleepIfIdle(ctx context.Context, h protocol.Host, prefs protoco
 		}
 	}
 	probeCancel()
-	if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+	if !snapped && h.Sandbox.ProviderID.IsCloudVM() {
 		cachedThreads = s.knownBoatThreads(h.ID)
 	}
 
@@ -3423,7 +3426,7 @@ func (s *Server) sleepIfIdle(ctx context.Context, h protocol.Host, prefs protoco
 			}
 			return revalidateSettings(lockCtx)
 		}
-		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+		if h.Sandbox.ProviderID.IsCloudVM() {
 			return false
 		}
 		return revalidateSettings(lockCtx)
@@ -3509,7 +3512,7 @@ func (s *Server) threadsAsleep(ctx context.Context, all []protocol.Host) []proto
 		isStopped := h.Status == protocol.HostStatusStopped ||
 			strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)
 		cached := h.Sandbox.CachedThreads
-		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Status != protocol.HostStatusOnline && h.Sandbox.SandboxState != sandbox.StateDeleted {
+		if h.Sandbox.ProviderID.IsCloudVM() && h.Status != protocol.HostStatusOnline && h.Sandbox.SandboxState != sandbox.StateDeleted {
 			// A websocket can disappear before the next provider check.
 			if len(cached) == 0 {
 				cached = s.knownBoatThreads(h.ID)

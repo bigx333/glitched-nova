@@ -455,7 +455,7 @@ func TestRemoteVisualsSurviveTheirMachine(t *testing.T) {
 // A visual on a sleeping machine says so, and leaves it asleep.
 func TestRemoteVisualDoesNotWakeSandbox(t *testing.T) {
 	t.Parallel()
-	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox, protocol.SandboxProviderDocker} {
 		t.Run(string(providerID), func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

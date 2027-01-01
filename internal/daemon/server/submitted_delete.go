@@ -134,7 +134,7 @@ func (s *Server) lastMessageSeen(ctx context.Context, id string) (last time.Time
 
 // Only an explicit refusal proves the provider will not finish later.
 func deleteRefused(err error) bool {
-	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrNotSupported) || errors.Is(err, sandbox.ErrOtherLogin) {
+	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrNotSupported) || errors.Is(err, sandbox.ErrOtherLogin) || sandbox.DeleteFailed(err) {
 		return true
 	}
 	if api, ok := errors.AsType[*sandbox.APIError](err); ok {

@@ -397,7 +397,7 @@ func (s *Server) crewSandboxProvider() (protocol.SandboxProviderID, bool) {
 	if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
 		return "", false
 	}
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker, protocol.SandboxProviderInstaBox} {
 		if _, err := s.sandboxes.Adapter(id); err == nil && s.sandboxes.Secrets().Status(id).Configured {
 			return id, true
 		}
