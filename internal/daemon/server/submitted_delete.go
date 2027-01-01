@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -156,6 +157,40 @@ type closingSandbox struct {
 // machine, nothing on it can be at work.
 func errSandboxUnreachable() error {
 	return protocol.NewRPCError(protocol.ErrCodePrecondition, "Nova can't reach this sandbox, so an agent may still be at work in it. Stop the sandbox first, then delete it.", true)
+}
+
+// errUnlessDeletable refuses sandboxes on which an agent may be at work unseen: each
+// has to answer, or to be stopped at its provider. It starts and changes none.
+func (s *Server) errUnlessDeletable(ctx context.Context, boxes []protocol.SandboxDeletePreview) error {
+	for _, b := range boxes {
+		h, err := s.store.GetHost(ctx, b.HostID)
+		if b.OnlyRemove || errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if h.Sandbox == nil || h.Sandbox.SandboxID != b.SandboxID {
+			continue // Another machine's sandbox, which has the same host ID there.
+		}
+		if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil && !s.sandboxIsAsleep(h) {
+			askCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := cli.Call(askCtx, protocol.MethodDaemonHealth, nil, nil)
+			cancel()
+			if _, answered := errors.AsType[*protocol.RPCError](err); err == nil || answered {
+				continue
+			}
+		}
+		state, err := s.sandboxProviderState(ctx, h)
+		if state == sandbox.StateStopped || isSandboxNotFound(err) {
+			continue
+		}
+		if !errors.Is(err, sandbox.ErrOtherLogin) {
+			err = errSandboxUnreachable()
+		}
+		return fmt.Errorf("the sandbox %q could not be deleted: %w", b.Name, err)
+	}
+	return nil
 }
 
 func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingSandbox, error) {

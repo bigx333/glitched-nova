@@ -248,6 +248,10 @@ func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParam
 	if err := check(); err != nil || len(below) == 0 {
 		return err
 	}
+	// destroySandbox refuses this too, but by then other subagents may be gone.
+	if err := s.errUnlessDeletable(ctx, goes.Sandboxes); err != nil {
+		return err
+	}
 	here := []string{p.ID}
 	for _, t := range below {
 		if !s.isRemoteHost(t.HostID) {
@@ -266,7 +270,10 @@ func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParam
 			return err
 		}
 	}
-	return check()
+	if err := check(); err != nil {
+		return err
+	}
+	return s.errUnlessDeletable(ctx, goes.Sandboxes)
 }
 
 // Walk only managed subagent edges. Running the normal handlers preserves
