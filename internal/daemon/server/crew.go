@@ -399,32 +399,26 @@ func (s *Server) checkCheckout(p protocol.CrewStartParams, machine string, forCr
 // crewSandboxProvider is the provider that makes VMs for crew: the one chosen in
 // Settings and no other, or else the first that Automatic takes, or "" if none is set
 // up. A provider that needs no account, such as Docker, counts once it was set up or
-// chosen.
-func (s *Server) crewSandboxProvider(ctx context.Context) (id protocol.SandboxProviderID, automatic bool, err error) {
+// chosen. Automatic leaves out those of full.
+func (s *Server) crewSandboxProvider(ctx context.Context, full ...protocol.SandboxProviderID) (id protocol.SandboxProviderID, automatic bool, err error) {
 	prefs, err := s.store.GetPreferences(ctx)
 	if err != nil {
 		return "", false, err
 	}
 	chosen := prefs.CrewSandboxProvider
 	if chosen == "" {
-		return s.automaticCrewProvider(nil), true, nil
+		for _, id := range protocol.AutomaticCrewProviders {
+			if !slices.Contains(full, id) && s.sandboxProviderSetUp(id) {
+				return id, true, nil
+			}
+		}
+		return "", true, nil
 	}
 	if s.sandboxProviderSetUp(chosen) || s.sandboxes != nil && !s.sandboxes.NeedsAccount(chosen) {
 		return chosen, false, nil
 	}
 	name := protocol.SandboxProviderShortName(chosen)
 	return "", false, refuse(protocol.ErrCodePrecondition, "New crew machines are set to %s, which isn't set up on the hub. Ask the user to set up %s, or to choose another provider, in Settings > Machines & sandboxes.", name, name)
-}
-
-// automaticCrewProvider is the first of protocol.AutomaticCrewProviders that is set up
-// and not one of full, or "".
-func (s *Server) automaticCrewProvider(full []protocol.SandboxProviderID) protocol.SandboxProviderID {
-	for _, id := range protocol.AutomaticCrewProviders {
-		if !slices.Contains(full, id) && s.sandboxProviderSetUp(id) {
-			return id
-		}
-	}
-	return ""
 }
 
 func (s *Server) sandboxProviderSetUp(id protocol.SandboxProviderID) bool {

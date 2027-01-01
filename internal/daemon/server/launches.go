@@ -465,19 +465,17 @@ func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bo
 	return true
 }
 
-// movedTo notes that another provider makes the sandbox of the launch id, as from has
-// no room. A retry begins with the first one again.
-func (m *launchManager) movedTo(id string, from, to protocol.SandboxProviderID, why string) {
+// movedTo notes that another provider than planned makes the sandbox of the launch id.
+// Its params stay, so a retry begins with the first one again.
+func (m *launchManager) movedTo(id string, to protocol.SandboxProviderID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it, ok := m.items[id]
 	if !ok || it.Launch.Status != protocol.LaunchRunning {
 		return
 	}
-	now := time.Now().UTC()
 	it.Launch.HostID = protocol.CloudProviderHostPrefix + string(to)
-	it.Launch.SetStep("create_sandbox", sandboxCreateStepLabel(from), why, protocol.LaunchStepDone, "", now)
-	it.Launch.SetStep(protocol.LaunchStepSandbox, "Setting up "+protocol.SandboxProviderShortName(to)+" sandbox", "", protocol.LaunchStepRunning, "", now)
+	it.Launch.SetStep(protocol.LaunchStepSandbox, "Setting up "+protocol.SandboxProviderShortName(to)+" sandbox", "", protocol.LaunchStepRunning, "", time.Now().UTC())
 	m.saveLocked(it)
 }
 
@@ -645,10 +643,21 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 	return th, err
 }
 
-// launchSandbox makes the sandbox of a launch. If the hub chose the provider, and that
+// launchSandbox makes the sandbox of a launch. If the hub chooses the provider, and that
 // one has no room for a new machine, the next one that is set up makes it, and the new
 // thread says so. After any other failure a machine may exist, so that ends the launch.
 func (s *Server) launchSandbox(ctx context.Context, p *protocol.LaunchStartParams, provider protocol.SandboxProviderID, cloneURL string) (sb protocol.SandboxCreateResult, _ protocol.SandboxProviderID, err error) {
+	automatic := p.Crew != nil && p.Crew.Automatic
+	if automatic { // The user may have chosen one since, as before a retry.
+		var now protocol.SandboxProviderID
+		if now, automatic, err = s.crewSandboxProvider(ctx); err != nil {
+			return sb, provider, err
+		}
+		if now != "" && now != provider {
+			s.launches.movedTo(p.ID, now)
+			provider = now
+		}
+	}
 	var full []protocol.SandboxProviderID
 	var why []string
 	for {
@@ -660,19 +669,20 @@ func (s *Server) launchSandbox(ctx context.Context, p *protocol.LaunchStartParam
 			LaunchID:   p.ID,
 		}, &sb)
 		noRoom, ok := errors.AsType[*sandbox.NoRoomError](err)
-		if !ok || p.Crew == nil || !p.Crew.Automatic {
+		if !ok || !automatic {
 			break
 		}
 		full = append(full, provider)
-		next := s.automaticCrewProvider(full)
-		if next == "" {
+		next, still, perr := s.crewSandboxProvider(ctx, full...)
+		if perr != nil || !still || next == "" {
 			break
 		}
 		why = append(why, protocol.SandboxProviderShortName(provider)+" "+noRoom.Why)
 		crew := *p.Crew
 		crew.Notice = strings.Join(why, " and ") + ", so this runs on " + protocol.SandboxProviderShortName(next) + "."
 		p.Crew = &crew
-		s.launches.movedTo(p.ID, provider, next, crew.Notice)
+		s.launches.setStep(p.ID, "create_sandbox", sandboxCreateStepLabel(provider), crew.Notice, "done", "")
+		s.launches.movedTo(p.ID, next)
 		provider = next
 	}
 	if err != nil && len(why) > 0 {

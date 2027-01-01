@@ -28,7 +28,7 @@ func TestNoRoomForANewMachine(t *testing.T) {
 		{instaBox, 503, `{"error":{"code":"no_capacity","message":"limit"}}`, ""},
 		{instaBox, 429, `{"error":{"message":"the limit is reached"}}`, ""},
 		{boat, 402, `{"message":"add a card"}`, ""},
-		{instaBox, 500, `quota_exceeded in <html>`, ""},
+		{instaBox, 500, `{"error":{"code":"quota_exceeded","message":"m"}}`, ""},
 	} {
 		err := noRoom(parseAPIError(c.provider, c.status, []byte(c.body)))
 		e, ok := errors.AsType[*NoRoomError](err)

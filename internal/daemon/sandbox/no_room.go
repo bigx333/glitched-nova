@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"errors"
+	"net/http"
 
 	"glitched-nova/internal/protocol"
 )
@@ -48,7 +49,7 @@ var startWindows = map[string]bool{
 // one. It returns any other err as it is.
 func noRoom(err error) error {
 	e, ok := errors.AsType[*APIError](err)
-	if !ok {
+	if !ok || e.StatusCode != http.StatusPaymentRequired && e.StatusCode != http.StatusTooManyRequests {
 		return err
 	}
 	code := cmp.Or(e.Code, e.Message) // {"error": "billing_required"}

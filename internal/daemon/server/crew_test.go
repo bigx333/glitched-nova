@@ -485,6 +485,12 @@ func TestCrewMoveOnFromAFullProvider(t *testing.T) {
 	refuse := func(provider protocol.SandboxProviderID, status int, code string) error {
 		return &sandbox.APIError{Provider: provider, StatusCode: status, Code: code, Message: "no"}
 	}
+	choose := func(id string) {
+		t.Helper()
+		if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":"` + id + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	boat, instaBox := protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox
 
 	full.refusal = refuse(instaBox, 429, "quota_exceeded")
@@ -530,20 +536,28 @@ func TestCrewMoveOnFromAFullProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitLaunch(t, f.app, named.ID, protocol.LaunchFailed)
-	if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":"instabox"}`)}); err != nil {
-		t.Fatal(err)
-	}
+	choose("instabox")
 	fails("Chosen", "no")
 	if got := onBoat(); got != before {
 		t.Errorf("Boat made %d machines that it shouldn't have", got-before)
 	}
 
-	if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewSandboxProvider":""}`)}); err != nil {
-		t.Fatal(err)
-	}
+	choose("")
 	f.adapter.refusal = refuse(boat, 429, "limit_reached")
 	fails("Nowhere", "InstaBox has no credit for a new machine. ")
-	// A retry asks the first one again.
+	// A choice made since counts for the retry.
+	choose("instabox")
+	f.adapter.refusal = nil
+	before = onBoat()
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "crew_Nowhere"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, "crew_Nowhere", protocol.LaunchFailed)
+	if onBoat() != before {
+		t.Error("the retry went to Boat, though InstaBox was chosen")
+	}
+	// With Automatic, a retry asks the first one again.
+	choose("")
 	full.refusal = nil
 	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "crew_Nowhere"}, nil); err != nil {
 		t.Fatal(err)
