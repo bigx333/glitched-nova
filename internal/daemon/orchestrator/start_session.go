@@ -33,10 +33,10 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 		}
 		startCtx, cancel := context.WithTimeout(ctx, startTimeout)
 		defer cancel()
-		go func() {
+		e.workersWG.Go(func() {
 			e.waitToStart(startCtx, req.ThreadID, runID, nil)
 			cancel()
-		}()
+		})
 		ctrl := provider.NewTurnControl(parent)
 		ctrl.Redact = func(s string) string { return secrets.RedactTail(s, e.redactValues(req.ThreadID)) }
 		defer context.AfterFunc(startCtx, ctrl.Cancel)() // Also ends a blocked write.

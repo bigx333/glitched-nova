@@ -102,6 +102,7 @@ type Runner struct {
 	backgroundSem  chan struct{}
 	person         atomic.Pointer[func() Person] // SetPerson
 	dataDir        atomic.Pointer[string]        // SetDataDir
+	folders        folderGate
 }
 
 // NewRunner constructs a Runner with 8 interactive and 2 background slots.
@@ -175,6 +176,11 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	leave, err := r.folders.enter(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer leave()
 	release, err := r.acquire(ctx, priority)
 	if err != nil {
 		return nil, nil, err

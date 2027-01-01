@@ -370,7 +370,7 @@ func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread proto
 		prevCancel()
 	}
 
-	go func() {
+	e.workersWG.Go(func() {
 		defer cancel()
 		defer func() {
 			e.promptSugMu.Lock()
@@ -381,7 +381,7 @@ func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread proto
 		}()
 
 		e.runPromptSuggestionFallback(fbCtx, adapter, thread, runID, as.modelID, as.cwd)
-	}()
+	})
 	return true
 }
 

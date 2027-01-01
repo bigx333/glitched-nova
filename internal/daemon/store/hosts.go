@@ -482,6 +482,16 @@ func (s *Store) CreateRemoteToken(ctx context.Context, label, rawToken string, s
 // ValidateRemoteToken checks rawToken against stored non-revoked token hashes in
 // constant time. On match it updates last_used_at and returns (record, true, nil).
 func (s *Store) ValidateRemoteToken(ctx context.Context, rawToken string) (RemoteTokenRecord, bool, error) {
+	return s.validateRemoteToken(ctx, rawToken, true)
+}
+
+// CheckRemoteToken authenticates a connection to a closed sandbox without
+// writing to its database.
+func (s *Store) CheckRemoteToken(ctx context.Context, rawToken string) (RemoteTokenRecord, bool, error) {
+	return s.validateRemoteToken(ctx, rawToken, false)
+}
+
+func (s *Store) validateRemoteToken(ctx context.Context, rawToken string, recordUse bool) (RemoteTokenRecord, bool, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" {
 		return RemoteTokenRecord{}, false, nil
@@ -493,7 +503,11 @@ func (s *Store) ValidateRemoteToken(ctx context.Context, rawToken string) (Remot
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
-	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+	access := s.WithWriteLock
+	if !recordUse {
+		access = s.withReader
+	}
+	err := access(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT id, label, token_hash, scope, created_at, last_used_at, revoked_at
 			FROM remote_tokens WHERE token_hash = ? AND revoked_at IS NULL`, candidateHash)
 		if err != nil {
@@ -514,6 +528,11 @@ func (s *Store) ValidateRemoteToken(ctx context.Context, rawToken string) (Remot
 			CreatedAt:  asTime(r[4]),
 			LastUsedAt: &now,
 			RevokedAt:  asTimePtr(r[6]),
+		}
+		if !recordUse {
+			rec.LastUsedAt = asTimePtr(r[5])
+			matched, ok = rec, true
+			return nil
 		}
 		if _, err := writer.Transaction(ctx, []sqlite.Statement{
 			{
