@@ -39,6 +39,23 @@ func (r *lossRig) put(name, text string) {
 	}
 }
 
+func (r *lossRig) mkdir(name string) {
+	r.Helper()
+	if err := os.MkdirAll(filepath.Join(r.wt, name), 0o755); err != nil {
+		r.Fatal(err)
+	}
+}
+
+// ignore has Git ignore rules that are in no file of the worktree.
+func (r *lossRig) ignore(rules string) {
+	r.Helper()
+	at := filepath.Join(r.TempDir(), "excludes")
+	if err := os.WriteFile(at, []byte(rules), 0o644); err != nil {
+		r.Fatal(err)
+	}
+	gitIn(r.T, r.wt, "config", "core.excludesFile", at)
+}
+
 func (r *lossRig) look() protocol.WorkLoss {
 	r.Helper()
 	l, err := r.m.WorkLoss(r.Context(), r.repo, r.wt)
@@ -87,6 +104,53 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			r.put(".nova/artifacts/.gitignore", "*\n")
 			r.put(".nova/artifacts/thr_1/shot.png", "x")
 		}, want: ".nova/artifacts/thr_1/"},
+		"no screenshot": {do: func(r *lossRig) {
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"no screenshot in an ignored folder": {do: func(r *lossRig) {
+			r.ignore(".nova/artifacts/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"a screenshot in an ignored folder": {do: func(r *lossRig) {
+			r.ignore(".nova/artifacts/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.put(".nova/artifacts/thr_1/shot.png", "x")
+		}, want: "1 entry (.nova/artifacts/ (1 file))"},
+		"no screenshot under an ignored .nova": {do: func(r *lossRig) {
+			r.ignore(".nova/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"an ignored folder without files": {do: func(r *lossRig) {
+			r.ignore("cache/\n")
+			r.mkdir("cache/deep")
+		}},
+		"an ignored folder that can't be read": {do: func(r *lossRig) {
+			if os.Geteuid() == 0 {
+				r.Skip("root reads every folder")
+			}
+			r.ignore("cache/\n")
+			r.mkdir("cache")
+			at := filepath.Join(r.wt, "cache")
+			if err := os.Chmod(at, 0); err != nil {
+				r.Fatal(err)
+			}
+			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+		}, want: "cache/"},
+		"a Drive folder that can't be read": {do: func(r *lossRig) {
+			if os.Geteuid() == 0 {
+				r.Skip("root reads every folder")
+			}
+			r.ignore(".nova/\n")
+			r.mkdir(".nova/drive")
+			at := filepath.Join(r.wt, ".nova", "drive")
+			if err := os.Chmod(at, 0); err != nil {
+				r.Fatal(err)
+			}
+			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+		}, want: ".nova/drive/"},
 		"an edit that Git was told not to look for": {do: func(r *lossRig) {
 			gitIn(r.T, r.wt, "update-index", "--assume-unchanged", "README.md")
 			r.put("README.md", "mine\n")
