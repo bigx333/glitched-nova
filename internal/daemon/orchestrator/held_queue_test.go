@@ -121,7 +121,7 @@ func TestDeletionWaitsForLateWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	var over atomic.Bool
-	r.eng.goWorker(func() { time.Sleep(100 * time.Millisecond); over.Store(true) })
+	r.eng.workersWG.Go(func() { time.Sleep(100 * time.Millisecond); over.Store(true) })
 	if err := r.eng.FinishDeletion(t.Context()); err != nil || !over.Load() {
 		t.Fatalf("the close was over before the work: %v", err)
 	}

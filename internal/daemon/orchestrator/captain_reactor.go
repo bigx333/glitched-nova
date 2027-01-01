@@ -483,7 +483,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 	thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
 	if readOnly && thread.AtWork() {
 		as, thread := e.session(thread.ID), thread
-		e.goWorker(func() { e.lowerSessionAccess(context.WithoutCancel(ctx), as, thread) })
+		e.workersWG.Go(func() { e.lowerSessionAccess(context.WithoutCancel(ctx), as, thread) })
 	}
 	return providerID, modelID, effort, speed, permMode, thread
 }

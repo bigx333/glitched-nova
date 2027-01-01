@@ -270,8 +270,7 @@ type Engine struct {
 	lanes      map[string]chan struct{}
 	workersCtx context.Context
 	workersCan context.CancelFunc
-	workersWG  sync.WaitGroup
-	lateWG     sync.WaitGroup // What goWorker starts after Shutdown has begun.
+	workersWG  workers
 	started    atomic.Bool
 	closed     atomic.Bool
 	closing    chan struct{} // Closed with closed.
@@ -1064,24 +1063,9 @@ func (e *Engine) afterFunc(wait time.Duration, fn func()) *time.Timer {
 	})
 }
 
-// goWorker runs fn beside its caller. Shutdown waits for it, or Wait if Shutdown
-// has begun before.
-func (e *Engine) goWorker(fn func()) {
-	e.sessionsMu.Lock()
-	defer e.sessionsMu.Unlock()
-	if e.closed.Load() {
-		e.lateWG.Go(fn)
-		return
-	}
-	e.workersWG.Go(fn)
-}
-
 // Wait returns once the engine writes nothing more. It is for after Shutdown, when
 // nobody calls the engine any more.
-func (e *Engine) Wait() {
-	e.workersWG.Wait()
-	e.lateWG.Wait()
-}
+func (e *Engine) Wait() { e.workersWG.Wait() }
 
 // Shutdown gracefully terminates all active sessions, writes shutdown markers
 // to RunJournal, stops EffectWorkers, and closes the realtime hubs.

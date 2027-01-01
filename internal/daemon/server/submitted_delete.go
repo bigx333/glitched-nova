@@ -103,10 +103,11 @@ func (s *Server) resolveSubmittedDelete(p submittedDelete) bool {
 			return false
 		}
 		// The provider can answer so late that the user went on in a chat
-		// meanwhile. They didn't agree to lose that: it stays as a copy.
-		leaving := slices.DeleteFunc(slices.Clone(p.Leaving), func(id string) bool {
-			return s.lastMessageSeen(ctx, id).After(p.LastMessages[id])
-		})
+		// meanwhile. What they agreed to lose was before that: all stay as copies.
+		leaving := p.Leaving
+		if slices.ContainsFunc(leaving, func(id string) bool { return s.lastMessageSeen(ctx, id).After(p.LastMessages[id]) }) {
+			leaving = nil
+		}
 		return s.finishSandboxDeletion(ctx, h, leaving) == nil
 	}
 	// A lost acknowledgment before submission is safe to undo. Don't
