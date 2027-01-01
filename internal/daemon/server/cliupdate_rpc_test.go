@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,7 @@ type fakeCLIAdapter struct {
 
 	holdTurnCh chan struct{} // when non-nil, SendTurn waits for close before settling
 	started    func()        // when non-nil, called once a session has started, before its turn
+	messages   atomic.Int32  // turns with the text sentText
 }
 
 func (a *fakeCLIAdapter) DriverID() string { return a.id }
@@ -90,6 +92,7 @@ func (a *fakeCLIAdapter) StartSession(ctx context.Context, req provider.SessionR
 		events:     make(chan provider.AgentEvent, 16),
 		done:       make(chan struct{}),
 		holdCh:     hold,
+		messages:   &a.messages,
 		started: sync.OnceFunc(func() {
 			if a.started != nil {
 				a.started()
@@ -108,6 +111,8 @@ func (a *fakeCLIAdapter) StartSession(ctx context.Context, req provider.SessionR
 	return sess, nil
 }
 
+const sentText = "Go on with it"
+
 type fakeCLISession struct {
 	id         string
 	providerID string
@@ -115,6 +120,7 @@ type fakeCLISession struct {
 	done       chan struct{}
 	holdCh     chan struct{}
 	started    func()
+	messages   *atomic.Int32
 	closeOnce  sync.Once
 
 	// emitMu orders sends on events before Close closes it: the engine may
@@ -160,6 +166,9 @@ func (s *fakeCLISession) Close() error {
 	return nil
 }
 func (s *fakeCLISession) SendTurn(ctx context.Context, in provider.TurnInput) error {
+	if in.Text == sentText { // Not a suggestion for the next one.
+		s.messages.Add(1)
+	}
 	s.emit(provider.AgentEvent{
 		Kind:      provider.EventTurnStarted,
 		Timestamp: time.Now().UTC(),
@@ -366,6 +375,83 @@ func TestServer_CLIUpdatesLocalCheckManualAndMockUpdate(t *testing.T) {
 	}
 	if noopRes.Error != "" || !strings.Contains(noopRes.Output, "already at 2.1.330") || runnerCalls.Load() != 1 {
 		t.Fatalf("expected already-current no-op, got %+v (runnerCalls=%d)", noopRes, runnerCalls.Load())
+	}
+}
+
+// A message sent during an update waits for its end, also in a chat whose session
+// is open. It goes out even if the update fails.
+func TestMessageWaitsForTheUpdateOfItsAgent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	home := resolvedTempDir(t)
+	claude := &fakeCLIAdapter{id: "claude", version: "2.1.323", available: true}
+	claude.binaryPath = makeFakeSymlink(t, makeFakeExec(t, filepath.Join(home, ".local/share/claude/versions/2.1.323")), filepath.Join(home, ".local/bin/claude"))
+	updating, endUpdate := make(chan struct{}), make(chan struct{})
+	srv, err := server.New(server.Config{
+		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true, CLIHomeDir: home, DisableCLIUpdateChecker: true,
+		Registry:  provider.NewRegistry(claude),
+		CLILookup: &fakeCLILookup{answers: map[string]string{"claude-code": "2.1.330"}},
+		CLIRunUpdate: func(context.Context, []string, []string) (string, error) {
+			close(updating)
+			<-endUpdate
+			return "", errors.New("no space left")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	project, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Update", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: project.ID, ProviderID: "claude", ModelID: "claude-default", WorktreeMode: "checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() {
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: sentText}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := func() protocol.Thread {
+		got, err := cli.ThreadGet(ctx, th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got
+	}
+	send()
+	waitFor(t, func() bool {
+		return claude.messages.Load() == 1 && now().Status == protocol.ThreadStatusIdle && srv.Engine().ActiveRunCountForProvider("claude") == 0
+	}, "the first turn didn't end")
+
+	updated := make(chan *protocol.ProviderUpdateCLIResult, 1)
+	go func() {
+		res, _ := cli.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{Provider: "claude"})
+		updated <- res
+	}()
+	select {
+	case <-updating:
+	case res := <-updated:
+		t.Fatalf("no update ran: %+v", res)
+	}
+	send()
+	waitFor(t, func() bool { return now().WaitsForUpdate || claude.messages.Load() > 1 }, "the chat doesn't say that it waits")
+	if n := claude.messages.Load(); n != 1 {
+		t.Errorf("%d turns were sent during the update, want only the one before", n-1)
+	}
+	close(endUpdate)
+	if res := <-updated; res == nil || res.Error == "" {
+		t.Errorf("the update ended with %+v, want its error", res)
+	}
+	waitFor(t, func() bool { return claude.messages.Load() > 1 && now().Status == protocol.ThreadStatusIdle }, "the message didn't go out after the update")
+	if n, th := claude.messages.Load(), now(); n != 2 || th.WaitsForUpdate || th.LastError != "" {
+		t.Errorf("%d turns, and the thread is %+v", n, th)
 	}
 }
 

@@ -842,3 +842,20 @@ func TestInterruptHasALimitWhileAnEndIsRetried(t *testing.T) {
 		return err == nil && run.Status == protocol.RunStatusInterrupted
 	}, "the end was given up")
 }
+
+func TestClosingForDeletionStoresFinalCheckpoint(t *testing.T) {
+	r, _ := checkpointTurn(t)
+	r.say("Last reply.")
+	ctx := t.Context()
+	interrupted, err := closeForDeletion(r.eng)
+	if err != nil || len(interrupted) != 1 || interrupted[0].ID != r.th.ID {
+		t.Fatalf("interrupted: %+v, %v", interrupted, err)
+	}
+	checkpoints, err := r.st.ListCheckpoints(ctx, r.th.ID)
+	if err != nil || len(checkpoints) != 2 || checkpoints[1].RunID == "" {
+		t.Fatalf("checkpoints after shutdown: %+v, %v", checkpoints, err)
+	}
+	if text, status := r.chat(); text != "Last reply.|" || status != protocol.RunStatusAborted {
+		t.Fatalf("closed with %q, %s", text, status)
+	}
+}

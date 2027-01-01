@@ -103,3 +103,17 @@ func TestPhoneDismissedSetupGivesItsFilesBackAfterARestart(t *testing.T) {
 	tapByLabel(t, tt, "Dismiss")
 	wantDraft(t, tt, sh, "a new chat", "Ship the login", "notes.txt")
 }
+
+// The hub's text has the time in UTC.
+func TestPhoneFailedSetupSaysTheLocalTime(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	at := time.Now().Add(2 * time.Hour)
+	st.ApplyLaunches([]protocol.Launch{{ID: "pending-1", Rev: 3, Status: protocol.LaunchFailed, Kind: protocol.ThreadKindThread, Title: "Ship it", ProjectID: "proj-1",
+		Prompt: "Ship the login", Error: "No more starts until " + protocol.UTCMinute(at) + "."}}, time.Now())
+	sh.openThread(st, "pending-1")
+	tt.Frame()
+	tt.Frame()
+	if want := "No more starts until " + state.LocalTimes(protocol.UTCMinute(at)) + "."; !tt.HasExactText(want) {
+		t.Errorf("no %q in %q", want, tt.Texts())
+	}
+}

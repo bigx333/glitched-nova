@@ -216,9 +216,11 @@ func CommandPalette(st *state.AppState) {
 				st.CommandPalette.InputHandle = inp.Element
 
 				ui.Show(func() bool { return querySig.Get() != "" }, func() {
-					theme.Button("cmdk-clear", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "xmark.circle", Tooltip: "Clear search"}).OnClick(func() {
-						input.ReplaceText(0, utf8.RuneCountInString(querySig.Peek()), "")
-						input.Focus()
+					theme.SurfaceRow(theme.Roles.Popover).Children(func() {
+						theme.Button("cmdk-clear", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "xmark.circle", Tooltip: "Clear search"}).OnClick(func() {
+							input.ReplaceText(0, utf8.RuneCountInString(querySig.Peek()), "")
+							input.Focus()
+						})
 					})
 				})
 				theme.Keycap("ESC")

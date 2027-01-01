@@ -1217,7 +1217,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 				Style(style.Grow(1))
 		})
 
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8), style.Margin(theme.Space6, 0, 0, 0)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8), style.Margin(theme.Space6, 0, 0, 0)).Children(func() {
 			ghostActionButton("new-iss-cancel", "", "Cancel", func() {
 				is.NewModalOpen.Set(false)
 			})

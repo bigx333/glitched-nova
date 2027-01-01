@@ -6369,6 +6369,24 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 	})
 }
 
+// The hub's text has the time in UTC.
+func TestFailedSetupSaysTheLocalTime(t *testing.T) {
+	st := state.NewAppState(&mockBackend{})
+	at := time.Now().Add(2 * time.Hour)
+	st.ApplyLaunches([]protocol.Launch{{ID: "pending-1", Rev: 3, Status: protocol.LaunchFailed, Kind: protocol.ThreadKindThread, Title: "Ship it",
+		Prompt: "Ship the login", Error: "No more starts until " + protocol.UTCMinute(at) + "."}}, time.Now())
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, "pending-1")
+	}, 720, 700)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+	if want := "No more starts until " + state.LocalTimes(protocol.UTCMinute(at)) + "."; !tt.HasText(want) {
+		t.Errorf("no %q in %q", want, tt.Texts())
+	}
+}
+
 func TestMessageWaitsForTheMachine(t *testing.T) {
 	st := state.NewAppState(&mockBackend{})
 	const tid = "th-asleep"
@@ -6386,6 +6404,13 @@ func TestMessageWaitsForTheMachine(t *testing.T) {
 	set("")
 	if !tt.HasText("Waiting for the machine to wake (1)") || tt.HasText("Queued follow-ups (1)") || tt.HasText("Send now") || tt.HasText("Retry") {
 		t.Errorf("texts %q", tt.Texts())
+	}
+	at := time.Now().Add(2 * time.Hour)
+	st.QueuedMessages[tid][0].Reason = "boat.dev allows no more starts until " + protocol.UTCMinute(at) + ". Nova tries again then."
+	st.Touch(state.DomainMessages, state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Waiting for the machine to wake (1)") || !tt.HasText("no more starts until "+state.LocalTimes(protocol.UTCMinute(at))+". Nova tries again then.") || tt.HasText("Retry") {
+		t.Errorf("held: %q", tt.Texts())
 	}
 	const reason = "Boat could not resume the machine, because the account has no credits left for this month"
 	set(reason)

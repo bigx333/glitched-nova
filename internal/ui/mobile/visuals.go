@@ -152,11 +152,10 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			// Sheet top navigation header
-			ui.Row().Key("mobile-visual-sheet-bar").Style(
+			theme.SurfaceRow(theme.Roles.Panel).Key("mobile-visual-sheet-bar").Style(
 				mygostyle.Width(mygostyle.Fill),
 				mygostyle.Height(NavBarHeight),
 				mygostyle.Padding(0, ScreenMargin),
-				mygostyle.Align(mygostyle.Center),
 				mygostyle.Justify(mygostyle.SpaceBetween),
 				mygostyle.Gap(8),
 				mygostyle.NoShrink(true),

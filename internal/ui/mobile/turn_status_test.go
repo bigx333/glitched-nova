@@ -72,6 +72,13 @@ func TestWorkingSignTellsTheTime(t *testing.T) {
 		withThread(func(th *protocol.Thread) { th.Retry = nil })(st, time.Time{})
 		advanceFrames(tt, 100*time.Millisecond)
 		saysNow(t, tt, "once it answers", true, state.WorkingTitle)
+		withThread(func(th *protocol.Thread) { th.WaitsForUpdate = true })(st, time.Time{})
+		advanceFrames(tt, 100*time.Millisecond)
+		th, _ := st.FindThread(kindsThread)
+		saysNow(t, tt, "while its CLI is updated", true, "Waiting for the update of "+st.ProviderName(th.ProviderID))
+		withThread(func(th *protocol.Thread) { th.WaitsForUpdate = false })(st, time.Time{})
+		advanceFrames(tt, 100*time.Millisecond)
+		saysNow(t, tt, "after the update", true, state.WorkingTitle)
 	})
 }
 
