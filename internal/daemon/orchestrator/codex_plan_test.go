@@ -281,7 +281,7 @@ func TestCodexPlanWithThePickedAccess(t *testing.T) {
 		if _, err := eng.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &other}); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, tc.pick)); err != nil || !ok {
+		if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, tc.pick)); err != nil || ok != (tc.failed == "") {
 			t.Fatalf("answered %v, %v", ok, err)
 		}
 		raw, _ := os.ReadFile(filepath.Join(dir, "turns"))

@@ -125,7 +125,7 @@ func TestClaudeRightsGoAlong(t *testing.T) {
 	}
 	tellResting(t, s, "edit")
 	rest := s.(Rester).Rest()
-	if want := (Resting{Rights: SessionRights{Allowed: []string{"Bash", "Edit"}, Mode: "acceptEdits"}}); !reflect.DeepEqual(rest, want) {
+	if want := (Resting{Rights: SessionRights{Allowed: []string{"Bash", "Edit"}}}); !reflect.DeepEqual(rest, want) {
 		t.Fatalf("%+v, want %+v", rest, want)
 	}
 	next, _ := startResting(t, bin, SessionRequest{ProviderSessionID: "s1", Rights: rest.Rights})
@@ -136,11 +136,11 @@ func TestClaudeRightsGoAlong(t *testing.T) {
 		t.Errorf("the user was asked %d times where a rule asks", n)
 	}
 	args, _ := os.ReadFile(filepath.Join(filepath.Dir(bin), "args"))
-	if last := string(args); !strings.Contains(last, "--resume s1") || !strings.Contains(last, "--permission-mode acceptEdits") {
+	if last := string(args); !strings.Contains(last, "--resume s1") || !strings.Contains(last, "--permission-mode default") {
 		t.Errorf("it was started with %s", last)
 	}
-	if tellResting(t, next, "folder"); next.(Rester).Rest().Why != whyGranted {
-		t.Error("a folder that only Claude Code knows of would be lost")
+	if tellResting(t, next, "folder"); next.(Rester).Rest().Why != "" {
+		t.Error("a tool approval granted access to a whole folder")
 	}
 }
 

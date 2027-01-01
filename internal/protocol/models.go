@@ -507,7 +507,8 @@ type Thread struct {
 	// AccessAfterPlan is what a thread in plan mode goes back to after it. An
 	// older machine leaves it blank.
 	AccessAfterPlan PermissionMode `json:"accessAfterPlan,omitempty"`
-	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
+	// LivePermissionMode is the most the running turn may use. It stays at
+	// the old mode until the agent confirms a reduction. Older machines may omit it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
 	WorktreeMode    string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"

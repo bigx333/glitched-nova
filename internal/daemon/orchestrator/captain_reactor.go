@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -480,6 +481,10 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 	}
 	thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
+	if readOnly && thread.AtWork() {
+		as, thread := e.session(thread.ID), thread
+		e.workersWG.Go(func() { e.lowerSessionAccess(context.WithoutCancel(ctx), as, thread) })
+	}
 	return providerID, modelID, effort, speed, permMode, thread
 }
 
@@ -509,7 +514,7 @@ func (e *Engine) storeForTurnLocked(
 			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 	}
-	if reopen {
+	if reopen || upd.PermissionMode != nil {
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
 			ProjectID: thread.ProjectID,
 			ThreadID:  thread.ID,
@@ -662,7 +667,7 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		StartedBy:  starterOf(ctx, notification),
 	}
 
-	e.turnModes.Store(run.ID, permMode)
+	e.turnModes.Store(run.ID, provider.NewSessionAccess(permMode, nil))
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,
@@ -691,10 +696,11 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 		RunID:     run.ID,
 		Timestamp: now,
 		RunStart: &protocol.RunStartDelta{
-			RunID:      run.ID,
-			Ordinal:    run.Ordinal,
-			ProviderID: run.ProviderID,
-			ModelID:    run.ModelID,
+			RunID:              run.ID,
+			Ordinal:            run.Ordinal,
+			ProviderID:         run.ProviderID,
+			ModelID:            run.ModelID,
+			LivePermissionMode: permMode,
 		},
 	}
 
@@ -915,7 +921,8 @@ func (r *CaptainReactor) SetCoalesceWindow(d time.Duration) {
 
 func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
-		go r.engine.passUpNewsOfEnded(threadID)
+		ended := threadID
+		r.engine.workersWG.Go(func() { r.engine.passUpNewsOfEnded(ended) })
 	}
 	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return

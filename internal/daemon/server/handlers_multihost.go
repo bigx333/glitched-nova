@@ -1205,11 +1205,19 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				cachedPtr = &snapped
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// A stop that has begun finishes, whether or not the caller still waits.
+		// Otherwise the sandbox could run on without its novad.
+		ctx = context.WithoutCancel(ctx)
+		stopCtx, cancel := context.WithTimeout(ctx, sandboxStopTimeout(providerID))
+		defer cancel()
 		wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 		if hostID != "" && s.hosts != nil {
-			_, _ = s.hosts.Disconnect(ctx, hostID)
+			_, _ = s.hosts.Disconnect(stopCtx, hostID)
 		}
-		inst, err := s.sandboxes.Stop(ctx, providerID, sandboxID)
+		inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 		if err != nil {
 			if wasConnected {
 				s.reconnectRunningSandbox(hostID)
@@ -2639,6 +2647,53 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	return s.sleepSandboxHostIfIdle(ctx, host, cachedThreads, nil, nil)
 }
 
+// checkSandboxEnded reports whether the sandbox of h is gone, or has stopped
+// without this hub, which it then notes: the hub may have ended during its stop.
+func (s *Server) checkSandboxEnded(ctx context.Context, h protocol.Host) bool {
+	state, err := s.checkSandboxState(ctx, h)
+	if isSandboxNotFound(err) {
+		return true
+	}
+	if state != sandbox.StateStopped || runsNothing(h) {
+		return false
+	}
+	stillStopped := func(ctx context.Context) bool {
+		state, err := s.sandboxProviderState(ctx, h)
+		return err == nil && state == sandbox.StateStopped
+	}
+	_, err = s.hosts.DisconnectIfIdleAndRun(ctx, h.ID, stillStopped, nil, func() error {
+		defer s.sandboxLifecycleLocks.Lock(h.Sandbox.SandboxID)()
+		if !stillStopped(ctx) {
+			return nil // The user has started it meanwhile.
+		}
+		sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
+		if err != nil {
+			return err
+		}
+		sb.State = sandbox.StateStopped
+		if sb, err = s.store.UpdateSandbox(ctx, sb); err != nil {
+			return err
+		}
+		s.syncSandboxHostRecord(ctx, sb, nil, false, 0, false)
+		s.forgetSandboxActivity(h.ID)
+		scope := protocol.HintScopes{HostID: h.ID}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, sb.ID, scope)
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
+		return nil
+	})
+	if err != nil {
+		slog.Warn("note that a sandbox has stopped", "host", h.ID, "err", err)
+	}
+	return true
+}
+
+func sandboxStopTimeout(providerID protocol.SandboxProviderID) time.Duration {
+	if providerID == protocol.SandboxProviderDocker {
+		return protocol.DockerSandboxStopTimeout
+	}
+	return 30 * time.Second
+}
+
 func (s *Server) sleepSandboxHostIfIdle(
 	ctx context.Context,
 	host protocol.Host,
@@ -2697,7 +2752,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 		close(inFlight.done)
 	}()
 
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sandboxStopTimeout(providerID))
 	defer cancel()
 
 	var cachePtr *[]protocol.Thread
@@ -3165,7 +3220,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				continue
 			}
 			boatProbedIdle = true
-		} else if h.Status != protocol.HostStatusOnline && h.Status != protocol.HostStatusProvisioning && s.checkSandboxGone(ctx, h) {
+		} else if h.Status != protocol.HostStatusOnline && h.Status != protocol.HostStatusProvisioning && s.checkSandboxEnded(ctx, h) {
 			continue
 		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
 			continue

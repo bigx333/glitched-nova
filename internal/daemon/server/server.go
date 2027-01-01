@@ -201,7 +201,7 @@ func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Conte
 	if who.tokenID == "" {
 		return ctx, cancel, true
 	}
-	c := &s.signInConns
+	c := s.signInConns
 	c.mu.Lock()
 	if c.end == nil {
 		c.end = make(map[string]map[*context.CancelFunc]struct{})
@@ -230,7 +230,7 @@ func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Conte
 // endSignIn ends the connections of a remote token that was revoked, a moment
 // later as the client may have asked for that itself and gets an answer.
 func (s *Server) endSignIn(tokenID string) {
-	c := &s.signInConns
+	c := s.signInConns
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for cancel := range c.end[tokenID] {
@@ -251,6 +251,16 @@ type sandboxSleepInFlight struct {
 
 // Server is the standalone-and-embeddable Nova local daemon server.
 type Server struct {
+	// The listener, client connections, lock and database survive a sandbox
+	// close. Each reopen gets a fresh runtime, just as at daemon startup.
+	closeMu     sync.RWMutex
+	active      *Server
+	draining    chan struct{} // old runtime still owns the store
+	closed      sandboxClosure
+	reopenTimer *time.Timer
+	routes      *http.ServeMux
+	calls       sync.WaitGroup
+
 	github       *githubAccess // Lends the hub's GitHub login to sandboxes.
 	githubTokens issuedTokens  // Logins this sandbox got from its hub.
 
@@ -269,7 +279,7 @@ type Server struct {
 	issueSync     *githubissues.Syncer
 	push          *push.Service
 	pushFollows   sync.Once
-	signInConns   signInConns
+	signInConns   *signInConns
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -631,6 +641,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
+		signInConns: &signInConns{},
 		cfg:                      cfg,
 		ownsStore:                ownsStore,
 		store:                    st,
@@ -722,7 +733,6 @@ func New(cfg Config) (*Server, error) {
 	}
 	engine.SetOnHint(s.sendIssuesSoon)
 	engine.SetOnTurnFiles(s.uncommitted.recount)
-
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.collectRunArtifacts)
@@ -921,30 +931,24 @@ func (s *Server) Start(ctx context.Context) error {
 		s.lock = lk
 	}
 
-	// Run crash recovery before serving requests.
-	if _, err := s.engine.RecoverOnBoot(ctx); err != nil {
+	if err := s.readClosure(); err != nil {
 		if s.lock != nil {
 			_ = s.lock.Unlock()
 			s.lock = nil
 		}
 		s.mu.Unlock()
-		return fmt.Errorf("crash recovery: %w", err)
+		return err
 	}
-	if !s.onManagedSandbox() { // Nobody restarts Nova there, or sees it do so.
-		if err := s.engine.HoldQueues(ctx); err != nil {
-			slog.Warn("hold the queued messages", "error", err)
+	if s.closed.Token == "" {
+		if err := s.recoverRuntime(ctx); err != nil {
+			if s.lock != nil {
+				_ = s.lock.Unlock()
+				s.lock = nil
+			}
+			s.mu.Unlock()
+			return err
 		}
-	}
-	if err := s.store.RestoreSandboxManagement(ctx, sandbox.LabelManaged); err != nil {
-		slog.Warn("restore sandbox management", "error", err)
-	}
-	if err := s.store.SettleCrewLinks(ctx); err != nil {
-		if s.lock != nil {
-			_ = s.lock.Unlock()
-			s.lock = nil
-		}
-		s.mu.Unlock()
-		return fmt.Errorf("settle the starts of crew from before: %w", err)
+		s.active = s
 	}
 
 	// Rotate or install dual IPC tokens.
@@ -1021,6 +1025,42 @@ func (s *Server) Start(ctx context.Context) error {
 		port = tcpAddr.Port
 	}
 
+	s.routes = s.httpRoutes()
+	s.httpServer = &http.Server{
+		Handler:           http.HandlerFunc(s.serveHTTP),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	if !s.cfg.SkipWriteFiles {
+		info := lifecycle.DaemonInfo{
+			DaemonInfo: s.daemonInfoLocked(),
+			Port:       port,
+		}
+		if err := lifecycle.WriteDaemonInfo(s.cfg.DataDir, info); err != nil {
+			_ = ln.Close()
+			if s.lock != nil {
+				_ = s.lock.Unlock()
+				s.lock = nil
+			}
+			s.mu.Unlock()
+			return fmt.Errorf("write daemon.json: %w", err)
+		}
+	}
+
+	s.started = true
+	s.ready.Store(true)
+	s.mu.Unlock()
+
+	if s.active != nil {
+		s.startRuntime(ctx, port)
+	} else {
+		s.timeReopen()
+	}
+	go s.httpServer.Serve(ln)
+	return nil
+}
+
+func (s *Server) httpRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /api/pair/redeem", s.handlePairRedeem)
@@ -1042,44 +1082,37 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/ports/{port}", s.handlePortCarry)
 	mux.HandleFunc("GET /api/ports/{port}/{host...}", s.handlePortCarry)
 
-	s.httpServer = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	return mux
+}
 
-	if !s.cfg.SkipWriteFiles {
-		info := lifecycle.DaemonInfo{
-			DaemonInfo: s.daemonInfoLocked(),
-			Port:       port,
-		}
-		if err := lifecycle.WriteDaemonInfo(s.cfg.DataDir, info); err != nil {
-			_ = ln.Close()
-			if s.lock != nil {
-				_ = s.lock.Unlock()
-				s.lock = nil
-			}
-			s.mu.Unlock()
-			return fmt.Errorf("write daemon.json: %w", err)
+func (s *Server) recoverRuntime(ctx context.Context) error {
+	// Run crash recovery before serving requests.
+	if _, err := s.engine.RecoverOnBoot(ctx); err != nil {
+		return fmt.Errorf("crash recovery: %w", err)
+	}
+	if !s.onManagedSandbox() { // Nobody restarts Nova there, or sees it do so.
+		if err := s.engine.HoldQueues(ctx); err != nil {
+			slog.Warn("hold the queued messages", "error", err)
 		}
 	}
+	if err := s.store.RestoreSandboxManagement(ctx, sandbox.LabelManaged); err != nil {
+		slog.Warn("restore sandbox management", "error", err)
+	}
+	if err := s.store.SettleCrewLinks(ctx); err != nil {
+		return fmt.Errorf("settle the starts of crew from before: %w", err)
+	}
 
+	return nil
+}
+
+func (s *Server) startRuntime(ctx context.Context, port int) {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s.bgCtx, s.bgCancel = bgCtx, bgCancel
 	s.launches.load()
-	s.started = true
 	s.refreshPairingStatus(ctx)
-	s.ready.Store(true)
-	s.mu.Unlock()
-
 	if err := s.pool.Start(bgCtx); err != nil {
 		fmt.Fprintf(os.Stderr, "novad: account pool start failed: %v\n", err)
 	}
-
-	s.serveWG.Add(1)
-	go func() {
-		defer s.serveWG.Done()
-		_ = s.httpServer.Serve(ln)
-	}()
 
 	// Warm or refresh provider & live CLI model discovery asynchronously on boot.
 	// When providers were loaded from disk cache, serve them immediately and refresh
@@ -1149,6 +1182,7 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.Error("load deleted sandboxes", "err", err)
 	}
 
+	s.resumeSubmittedDeletes()
 	if err := s.dropLostAnswers(ctx); err != nil {
 		slog.Error("answers waiting for a machine", "err", err)
 	}
@@ -1192,7 +1226,6 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
-	return nil
 }
 
 func providerSnapshotsEqual(a, b []protocol.ProviderInfo) bool {
@@ -1269,25 +1302,18 @@ func (s *Server) goCleanup(fn func()) {
 
 // Shutdown gracefully drains HTTP/WS connections, stops PTYs, MCP servers,
 // FsWatchHub, scheduler, orchestrator, and store, and releases daemon.lock.
+// It returns by the end of ctx, once the hub's own turns have their ends. The
+// store and the lock stay open for a writer that takes longer.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.shutting.CompareAndSwap(false, true) {
 		return nil
 	}
-	s.cleanupMu.Lock()
-	s.cleanupClosed = true
-	s.cleanupMu.Unlock()
 	s.ready.Store(false)
 
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
-	}
-
-	s.autopilot.Stop()
-	_ = s.scheduler.Stop(ctx)
-	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
-		s.sandboxes.BoatOAuth().CancelFlow()
 	}
 
 	// Close all active WebSocket connections first so HTTP Shutdown returns promptly.
@@ -1303,9 +1329,69 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	s.mu.RLock()
 	srv := s.httpServer
+	lk := s.lock
+	s.mu.RUnlock()
+
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.reopenTimer != nil {
+		s.reopenTimer.Stop()
+	}
+	var served sync.WaitGroup
+	if srv != nil {
+		served.Go(func() { _ = srv.Shutdown(ctx) })
+	}
+	left := s.draining // The close of a sandbox already ends the runtime.
+	if s.active != nil {
+		left = s.active.stopRuntime(ctx, func() { _ = s.active.engine.Shutdown(ctx) })
+	}
+	served.Wait()
+	if !s.cfg.SkipWriteFiles {
+		_ = lifecycle.RemoveDaemonInfo(s.cfg.DataDir)
+	}
+	release := func() {
+		if s.ownsStore && s.store != nil {
+			_ = s.store.Close()
+		}
+		if lk != nil {
+			_ = lk.Unlock()
+		}
+	}
+	if left != nil {
+		select {
+		case <-left:
+		case <-ctx.Done():
+			slog.Warn("the hub ends before all of its work has")
+			go func() {
+				<-left
+				release()
+			}()
+			return nil
+		}
+	}
+	release()
+	return nil
+}
+
+// stopRuntime ends all that works on the store. The order matters: take no new
+// work, end and store this hub's own turns with endTurns, and only then wait for
+// the rest, with what is left of ctx. The stop of a sandbox can take longer than
+// all of it. The channel closes once nothing writes to the store any more.
+func (s *Server) stopRuntime(ctx context.Context, endTurns func()) chan struct{} {
+	s.cleanupMu.Lock()
+	s.cleanupClosed = true
+	s.cleanupMu.Unlock()
+
+	var rest sync.WaitGroup
+	rest.Go(s.autopilot.Stop)
+	rest.Go(func() { _ = s.scheduler.Stop(ctx) })
+	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
+		s.sandboxes.BoatOAuth().CancelFlow()
+	}
+
+	s.mu.RLock()
 	tsSrv := s.tsHTTPServer
 	tsLn := s.tsListener
-	lk := s.lock
 	bgCancel := s.bgCancel
 	s.mu.RUnlock()
 
@@ -1317,12 +1403,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	} else if tsLn != nil {
 		_ = tsLn.Close()
 	}
-	s.pool.Stop(ctx)
-	if srv != nil {
-		_ = srv.Shutdown(ctx)
+
+	endTurns()
+
+	rest.Go(func() { s.pool.Stop(ctx) })
+	rest.Go(s.calls.Wait)
+	rest.Go(s.serveWG.Wait)
+	rest.Go(s.cleanupWG.Wait)
+	rested := make(chan struct{})
+	go func() {
+		rest.Wait()
+		s.engine.Wait()
+		close(rested)
+	}()
+	select {
+	case <-rested:
+	case <-ctx.Done():
 	}
-	s.serveWG.Wait()
-	s.cleanupWG.Wait()
 
 	// Drain terminal lanes.
 	s.closeTerminalLanes()
@@ -1332,11 +1429,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = s.hosts.Close()
 		// Boat can archive a running machine while this hub is down. Save
 		// the last known chats locally without making a final remote call.
-		all, _ := s.store.ListHosts(ctx, false)
+		save := context.WithoutCancel(ctx)
+		all, _ := s.store.ListHosts(save, false)
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpdateHost(ctx, h)
+				_, _ = s.store.UpdateHost(save, h)
 			}
 		}
 	}
@@ -1349,19 +1447,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.watchHub != nil {
 		s.watchHub.Close()
 	}
-
-	_ = s.engine.Shutdown(ctx)
-
-	if s.ownsStore && s.store != nil {
-		_ = s.store.Close()
-	}
-	if !s.cfg.SkipWriteFiles {
-		_ = lifecycle.RemoveDaemonInfo(s.cfg.DataDir)
-	}
-	if lk != nil {
-		_ = lk.Unlock()
-	}
-	return nil
+	return rested
 }
 
 // Addr returns the bound TCP address (host:port).
@@ -1960,7 +2046,16 @@ func (s *Server) validateToken(ctx context.Context, headerOrToken string) (signI
 	if s.store != nil {
 		raw := extractRawAuthToken(headerOrToken)
 		if raw != "" {
-			if rec, ok, err := s.store.ValidateRemoteToken(ctx, raw); err == nil && ok {
+			validate := s.store.ValidateRemoteToken
+			if s.closeMu.TryRLock() {
+				defer s.closeMu.RUnlock()
+				if s.closed.Token != "" {
+					validate = s.store.CheckRemoteToken
+				}
+			} else {
+				validate = s.store.CheckRemoteToken
+			}
+			if rec, ok, err := validate(ctx, raw); err == nil && ok {
 				scope := rec.Scope
 				if scope == "" {
 					scope = protocol.ScopeFull
@@ -2096,7 +2191,7 @@ func (s *Server) triggerAsyncShutdown() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
 		_ = s.Shutdown(ctx)
 	}()
@@ -2365,12 +2460,35 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 		return
 	}
 
+	if req.Method == methodSandboxClose {
+		c.wg.Go(c.unary(nil, req))
+		return
+	}
+	root := c.server
+	if !root.closeMu.TryRLock() {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, errSandboxClosed()))
+		return
+	}
+	defer root.closeMu.RUnlock()
+	if root.shutting.Load() {
+		return
+	}
+	if root.draining != nil {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, errSandboxClosed()))
+		return
+	}
+	s := root.active
+	if s == nil {
+		c.readClosed(req)
+		return
+	}
+	s.calls.Add(1)
 	// Route terminal.write and terminal.resize through per-terminal ordered FIFO lanes.
 	if req.Method == protocol.MethodTerminalWrite || req.Method == protocol.MethodTerminalResize {
 		termID := extractTerminalID(req.Params)
 		c.wg.Add(1)
-		run := c.unary(req)
-		c.server.enqueueTerminalOp(termID, func() {
+		run := c.unary(s, req)
+		s.enqueueTerminalOp(termID, func() {
 			defer c.wg.Done()
 			run()
 		})
@@ -2379,18 +2497,18 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 
 	// Streaming endpoints.
 	if isStreamingMethod(req.Method) {
-		c.startStream(req)
+		c.startStream(s, req)
 		return
 	}
 
-	run := c.unary(req)
+	run := c.unary(s, req)
 	if c.scope != protocol.ScopeAgent && (req.Method == protocol.MethodMessageSend || req.Method == protocol.MethodMessageSteer) {
-		run = c.server.inSendOrder(req, run)
+		run = s.inSendOrder(req, run)
 	}
 
 	// Work a client asked for is finished even if the client disconnects.
 	if outlivesConnection(req.Method) {
-		c.server.goCleanup(run)
+		go run()
 		return
 	}
 
@@ -2426,11 +2544,11 @@ func rpcScopeFromContext(ctx context.Context) protocol.Scope {
 
 // unary registers req, so that a cancel frame right behind it finds it, and
 // returns the function that runs it.
-func (c *wsConn) unary(req protocol.Request) func() {
+func (c *wsConn) unary(s *Server, req protocol.Request) func() {
 	detached := outlivesConnection(req.Method)
 	base := c.ctx
 	if detached {
-		base = c.server.bgCtx
+		base = s.bgCtx
 	}
 	reqCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(base, c.scope), c.agentThread))
 	c.streamsMu.Lock()
@@ -2444,7 +2562,14 @@ func (c *wsConn) unary(req protocol.Request) func() {
 			c.streamsMu.Unlock()
 			cancel()
 		}()
-		c.runUnary(reqCtx, req)
+		if s == nil {
+			res, err := c.server.changeClosure(reqCtx, req)
+			c.reply(reqCtx, req, res, err)
+			return
+		}
+		defer s.calls.Done()
+		defer context.AfterFunc(s.bgCtx, cancel)()
+		c.runUnary(s, reqCtx, req)
 	}
 }
 
@@ -2471,25 +2596,33 @@ func isGitWrite(req protocol.Request) bool {
 	return false
 }
 
-func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
-	reqCtx, looked := c.server.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
+func (c *wsConn) runUnary(s *Server, reqCtx context.Context, req protocol.Request) {
+	reqCtx, looked := s.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
 	var res any
 	var err error
 	done := false
 	if c.scope != protocol.ScopeFull {
 		var mayAct func() error
-		reqCtx, mayAct = c.server.resolveTargets(reqCtx, req)
-		req, err = c.server.holdAgentRPC(reqCtx, req, mayAct)
+		reqCtx, mayAct = s.resolveTargets(reqCtx, req)
+		req, err = s.holdAgentRPC(reqCtx, req, mayAct)
 		if errors.As(err, new(heldElsewhere)) {
-			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
+			if r, ok, herr := s.viaHub(reqCtx, req); ok {
 				res, err, done = r, herr, true
 			}
 		}
 	}
 	if err == nil && !done {
-		res, err = c.server.dispatchRPC(reqCtx, req)
+		res, err = s.dispatchRPC(reqCtx, req)
 	}
 	looked()
+	if s.bgCtx.Err() != nil && c.ctx.Err() == nil {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, errSandboxClosed()))
+		return
+	}
+	c.reply(reqCtx, req, res, err)
+}
+
+func (c *wsConn) reply(reqCtx context.Context, req protocol.Request, res any, err error) {
 	if err != nil {
 		if reqCtx.Err() != nil || c.ctx.Err() != nil {
 			return
@@ -2520,8 +2653,9 @@ func noteSubscribed(ctx context.Context) {
 	}
 }
 
-func (c *wsConn) startStream(req protocol.Request) {
+func (c *wsConn) startStream(s *Server, req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
+	stop := context.AfterFunc(s.bgCtx, cancel)
 	var win *outputWindow
 	if hasOutputWindow(req.Method) {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
@@ -2533,7 +2667,7 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
-	streamCtx, _ = c.server.withRequestVia(streamCtx, req)
+	streamCtx, _ = s.withRequestVia(streamCtx, req)
 	switch req.Method {
 	case protocol.MethodSubscribeEvents, protocol.MethodSubscribeThread, protocol.MethodSubscribeFS:
 		// Whatever the client asks next must not miss events after it.
@@ -2543,6 +2677,8 @@ func (c *wsConn) startStream(req protocol.Request) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
+		defer s.calls.Done()
+		defer stop()
 		defer onSubscribed()
 		defer func() {
 			c.streamsMu.Lock()
@@ -2551,7 +2687,7 @@ func (c *wsConn) startStream(req protocol.Request) {
 			cancel()
 		}()
 
-		err := c.server.dispatchStream(streamCtx, req, func(item any) error {
+		err := s.dispatchStream(streamCtx, req, func(item any) error {
 			late, _ := item.(lateItem)
 			if late.sending != nil {
 				item = late.item
@@ -2581,6 +2717,8 @@ func (c *wsConn) startStream(req protocol.Request) {
 		}
 		if streamCtx.Err() == nil {
 			_ = c.sendResponseContext(streamCtx, protocol.NewStreamDone(req.ID))
+		} else if s.bgCtx.Err() != nil && c.ctx.Err() == nil {
+			_ = c.sendResponse(protocol.NewStreamDone(req.ID))
 		}
 	}()
 }

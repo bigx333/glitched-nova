@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,5 +102,59 @@ func TestRestartHoldsTheUsersQueue(t *testing.T) {
 				t.Errorf("then turns = %q, want %q", turns, want)
 			}
 		})
+	}
+}
+
+// closeForDeletion ends an engine as the close of a sandbox does.
+func closeForDeletion(e *Engine) ([]protocol.Thread, error) {
+	interrupted, err := e.ShutdownForDeletion(context.Background())
+	if err == nil {
+		err = e.FinishDeletion(context.Background())
+	}
+	return interrupted, err
+}
+
+// A call that came in just before the close can still ask for work.
+func TestDeletionWaitsForLateWork(t *testing.T) {
+	r := newCardRig(t, false)
+	if _, err := r.eng.ShutdownForDeletion(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var over atomic.Bool
+	r.eng.workersWG.Go(func() { time.Sleep(100 * time.Millisecond); over.Store(true) })
+	if err := r.eng.FinishDeletion(t.Context()); err != nil || !over.Load() {
+		t.Fatalf("the close was over before the work: %v", err)
+	}
+}
+
+// Pause after the drain has selected the message, just before it sends it.
+func TestDeletionWaitsForQueuedSend(t *testing.T) {
+	r := newCardRig(t, false)
+	if _, err := r.st.EnqueueMessage(t.Context(), protocol.QueuedMessage{ID: "queued", ThreadID: r.th.ID, Text: "next", StartedBy: protocol.RunByUser}); err != nil {
+		t.Fatal(err)
+	}
+	ready, send := make(chan bool, 1), make(chan struct{})
+	r.eng.drainNextQueued(r.th.ID, "", "", 0, false, func(found bool) { ready <- found; <-send })
+	if !<-ready {
+		close(send)
+		t.Fatal("did not select the queued message")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := closeForDeletion(r.eng); done <- err }()
+	<-r.eng.closing
+	select {
+	case err := <-done:
+		close(send)
+		r.eng.threadLocks.Lock(r.th.ID)()
+		t.Fatalf("close returned with a queued send still in progress: %v", err)
+	case <-time.After(150 * time.Millisecond):
+		close(send)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	queue, err := r.st.ListQueuedMessages(t.Context(), r.th.ID)
+	if err != nil || len(queue) != 1 || queue[0].ID != "queued" {
+		t.Fatalf("queue after close: %+v, %v", queue, err)
 	}
 }

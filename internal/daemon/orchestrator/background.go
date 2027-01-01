@@ -114,7 +114,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 	if wait <= 0 {
 		wait = time.Until(as.wakeBy)
 	}
-	w.timer = time.AfterFunc(wait, func() {
+	w.timer = e.afterFunc(wait, func() {
 		as.mu.Lock()
 		if as.waiting != w || w.timed != timed {
 			as.mu.Unlock()
@@ -284,7 +284,7 @@ func (e *Engine) stopWait(as *activeSession) func(context.Context) {
 	e.unstoredEnds.Store(as.threadID, nil)
 	return func(ctx context.Context) {
 		done := make(chan struct{})
-		go func() {
+		e.workersWG.Go(func() {
 			defer close(done)
 			defer e.unstoredEnds.Delete(as.threadID)
 			if w != nil {
@@ -294,7 +294,7 @@ func (e *Engine) stopWait(as *activeSession) func(context.Context) {
 			} else {
 				fu.finish("settled", "", false)
 			}
-		}()
+		})
 		select {
 		case <-done:
 		case <-ctx.Done():
