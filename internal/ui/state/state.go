@@ -1704,7 +1704,7 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 		ID:          s.nextID("toast"),
 		Kind:        kind,
 		Title:       title,
-		Body:        body,
+		Body:        LocalTimes(body),
 		ActionLabel: actionLabel,
 		OnAction:    onAction,
 		CreatedAt:   now,
@@ -2231,7 +2231,7 @@ func cleanThreadErrorText(raw string) string {
 	for strings.HasPrefix(s, "⚠") {
 		s = strings.TrimSpace(strings.TrimPrefix(s, "⚠"))
 	}
-	return s
+	return LocalTimes(s)
 }
 
 // ThreadErrorMessage returns the best available human-readable error message
@@ -3979,7 +3979,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			started := deltaTime(d)
 			th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", false, nil, &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
-			th.Retry = nil
+			th.Retry, th.WaitsForUpdate = nil, false
 			if d.RunStart != nil {
 				if th.ActiveRunID != d.RunStart.RunID || th.LivePermissionMode == "" {
 					th.LivePermissionMode = d.RunStart.LivePermissionMode
@@ -4040,7 +4040,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 				th.Subagent = &summary
 			}
-			th.ActiveRunID, th.Retry, th.LivePermissionMode = "", nil, ""
+			th.ActiveRunID, th.Retry, th.WaitsForUpdate, th.LivePermissionMode = "", nil, false, ""
 			th.Status = nextStatus
 			if d.RunEnd != nil {
 				ended := deltaTime(d)

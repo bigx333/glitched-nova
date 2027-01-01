@@ -33,10 +33,10 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 		}
 		startCtx, cancel := context.WithTimeout(ctx, startTimeout)
 		defer cancel()
-		go func() {
+		e.workersWG.Go(func() {
 			e.waitToStart(startCtx, req.ThreadID, runID, nil)
 			cancel()
-		}()
+		})
 		ctrl := provider.NewTurnControl(parent)
 		ctrl.Redact = func(s string) string { return secrets.RedactTail(s, e.redactValues(req.ThreadID)) }
 		defer context.AfterFunc(startCtx, ctrl.Cancel)() // Also ends a blocked write.
@@ -105,7 +105,7 @@ func (e *Engine) countStartLocked(providerID string) (started func()) {
 	}
 }
 
-// beginStart counts a session of providerID as starting until started is
+// beginStart counts a session or turn of providerID as starting until started is
 // called. While Nova replaces the provider's program, it waits.
 func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID string) (started func(), err error) {
 	key := strings.ToLower(strings.TrimSpace(providerID))
@@ -116,14 +116,23 @@ func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID str
 			defer e.sessionsMu.Unlock()
 			return e.countStartLocked(providerID), nil
 		}
+		e.waitUpdate[threadID]++
 		e.sessionsMu.Unlock()
-		if !e.waitToStart(ctx, threadID, runID, updated) {
+		e.liveFactsChanged(ctx, threadID)
+		may := e.waitToStart(ctx, threadID, runID, updated)
+		e.sessionsMu.Lock()
+		if e.waitUpdate[threadID]--; e.waitUpdate[threadID] == 0 {
+			delete(e.waitUpdate, threadID)
+		}
+		e.sessionsMu.Unlock()
+		e.liveFactsChanged(ctx, threadID)
+		if !may {
 			return nil, errRunRefused
 		}
 	}
 }
 
-// HoldStarts keeps new sessions of providerID waiting until release is called.
+// HoldStarts keeps new sessions and turns of providerID waiting until release is called.
 // It refuses while the provider is at work. Only one caller may hold a provider.
 func (e *Engine) HoldStarts(providerID string) (release func(), ok bool) {
 	key := strings.ToLower(strings.TrimSpace(providerID))

@@ -151,6 +151,7 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 		s.waiting.wakes[m.HostID] = 0
 		err = s.store.AddWaitingMessage(ctx, m)
 	}
+	held := s.waiting.held[m.HostID].why
 	s.waiting.mu.Unlock()
 	unlock()
 	if err != nil {
@@ -159,7 +160,7 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
 	s.deliverWaiting(m.HostID)
 	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
-		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. Don't send it again: you are told if it can't be delivered."}
+		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. " + strings.TrimLeft(held+" ", " ") + "Don't send it again: you are told if it can't be delivered."}
 	res.Result.Queued = &m.Shown
 	if m.Agent.Message {
 		return res.Result, nil

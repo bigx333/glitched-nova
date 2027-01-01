@@ -160,6 +160,11 @@ func (s *Store) WaitingMessageHosts(ctx context.Context) ([]string, error) {
 	return s.waitingIDs(ctx, `SELECT DISTINCT host_id FROM waiting_messages WHERE error = '' OR NOT `+stays+``)
 }
 
+// ThreadsWaitingFor returns the threads with messages that wait for a machine.
+func (s *Store) ThreadsWaitingFor(ctx context.Context, hostID string) ([]string, error) {
+	return s.waitingIDs(ctx, `SELECT DISTINCT thread_id FROM waiting_messages WHERE host_id = ?`, hostID)
+}
+
 func (s *Store) waitingIDs(ctx context.Context, query string, args ...any) ([]string, error) {
 	rows, err := s.readQuery(ctx, query, args...)
 	if err != nil {

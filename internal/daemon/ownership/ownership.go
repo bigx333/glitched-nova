@@ -152,6 +152,8 @@ var Tables = []Entry{
 // Files outside the data directory, such as a provider's own sessions in
 // ~/.claude, are not covered.
 var Files = []Entry{
+	note(Machine, "closed.json", "when a sandbox closed for deletion may run again"),
+	note(Machine, "pending-deletes", "provider deletions this hub still needs to check"),
 	e(HubOwned, "drive", "drive"),
 	e(HubOwned, "memory", "memories"),
 	e(HubOwned, "skills", "skills"),

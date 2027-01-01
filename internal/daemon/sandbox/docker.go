@@ -1295,13 +1295,13 @@ func demuxDockerStream(raw []byte) (stdout, stderr string) {
 
 func normalizeDockerState(state string) string {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "created", "restarting":
+	case "restarting":
 		return StateStarting
-	case "running":
+	case "running", "paused": // Its processes are still there, and "docker stop" ends them.
 		return StateRunning
 	case "removing":
 		return StateStopping
-	case "paused", "exited", "dead":
+	case "created", "exited", "dead":
 		return StateStopped
 	default:
 		if state == "" {

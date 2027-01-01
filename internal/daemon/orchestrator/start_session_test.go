@@ -230,6 +230,38 @@ func TestStartWaitsForAnUpdateOfItsProgram(t *testing.T) {
 	}
 }
 
+// An open session gets no turn that was stopped while it waited for an update.
+func TestStopEndsTheWaitForAnUpdate(t *testing.T) {
+	for name, end := range map[string]func(f *fakeCodex) error{
+		"stop": func(f *fakeCodex) error {
+			return f.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: f.thread.ID})
+		},
+		"shutdown": func(f *fakeCodex) error { return f.eng.Shutdown(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCodex(t, "0", ":")
+			f.send()
+			f.ended()
+			var release func()
+			waitUntil(t, 5*time.Second, func() (ok bool) { release, ok = f.eng.HoldStarts("codex"); return ok }, "Codex stays at work")
+			defer release()
+			if _, err := f.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: f.thread.ID, Text: "Go on"}); err != nil {
+				t.Fatal(err)
+			}
+			waits := func() bool { return liveFacts(f.eng, f.thread.ID).WaitsForUpdate }
+			waitUntil(t, 5*time.Second, waits, "the turn doesn't wait")
+			if err := end(f); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return !waits() }, "the turn still waits")
+			waitUntil(t, 5*time.Second, func() bool {
+				runs, err := f.st.ListRuns(context.Background(), f.thread.ID)
+				return err == nil && len(runs) == 2 && runs[1].CompletedAt != nil && runs[1].Status == protocol.RunStatusInterrupted && runs[1].Error == ""
+			}, "the waiting run didn't end as interrupted")
+		})
+	}
+}
+
 func TestUpdateWaitsForASessionThatStarts(t *testing.T) {
 	f := newFakeCodex(t, "1", `sleep 1; exit 1`)
 	f.send()

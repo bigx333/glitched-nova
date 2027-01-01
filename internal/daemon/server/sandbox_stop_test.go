@@ -1,10 +1,15 @@
 package server_test
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -122,6 +127,17 @@ func TestShutdownStoresTurnsBeforeItWaitsForASandbox(t *testing.T) {
 				t.Fatal("the stop didn't begin")
 			}
 
+			// Nor do they wait for a client that stopped sending.
+			stalled, err := net.DialTimeout("tcp", hub.Addr(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stalled.Close()
+			fmt.Fprintf(stalled, "POST /api/attachments HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=test\r\nContent-Length: 1000\r\nExpect: 100-continue\r\n\r\n", hub.Addr(), hub.Tokens().Full)
+			if line, err := bufio.NewReader(stalled).ReadString('\n'); err != nil || !strings.Contains(line, "100 Continue") {
+				t.Fatalf("upload: %s %v", line, err)
+			}
+
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
@@ -134,8 +150,22 @@ func TestShutdownStoresTurnsBeforeItWaitsForASandbox(t *testing.T) {
 			case <-time.After(20 * time.Second):
 				t.Error("the hub waits for the sandbox past its own limit")
 			}
+			// The process ends here, so what isn't stored by now is lost. Until it
+			// does, the stop still writes: nobody else may have the store.
+			if held, _, err := lifecycle.IsLockHeld(dir); err != nil || !held {
+				t.Errorf("the lock is free before the last writer is done: %v", err)
+			}
+			early, err := store.Open(context.Background(), store.Options{DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer early.Close()
+			if runs, err := early.ListRuns(context.Background(), th.ID); err != nil || len(runs) != 1 || runs[0].CompletedAt == nil {
+				t.Errorf("the turn has no end when the process ends: %+v, %v", runs, err)
+			}
 			goOn()
 			<-ended
+			waitFor(t, func() bool { held, _, err := lifecycle.IsLockHeld(dir); return err == nil && !held }, "the lock stays held")
 
 			st, err := store.Open(context.Background(), store.Options{DataDir: dir})
 			if err != nil {

@@ -168,7 +168,7 @@ func AddProjectDialog(st *state.AppState) {
 			closeLabel = "Close Change Folder"
 		}
 		// Header: Title + Host pill + close button
-		ui.Row().Key("add-proj-header").
+		theme.SurfaceRow(theme.Roles.Popover).Key("add-proj-header").
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {

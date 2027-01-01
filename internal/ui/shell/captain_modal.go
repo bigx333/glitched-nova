@@ -73,7 +73,7 @@ func NewCaptainDialog(st *state.AppState) {
 		})
 
 		// Header: New Captain + quiet 1-line subtitle + close button
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Column().Style(s.Gap(theme.Space4)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {

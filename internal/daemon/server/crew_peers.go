@@ -81,6 +81,7 @@ type crewCollectRequest struct {
 }
 
 type crewCollectResponse struct {
+	Closed  bool               `json:"closed,omitempty"`
 	Threads []store.CrewLink   `json:"threads"`
 	Reports []store.CrewReport `json:"reports"`
 	Waiting []string           `json:"waiting"` // Threads with reports that didn't fit. An older Nova doesn't say.
@@ -592,6 +593,12 @@ func (s *Server) collectCrewBatch(ctx context.Context, hostID string) (found, se
 	}
 	if err := s.store.ReceiveCrewReports(ctx, allowed); err != nil {
 		return len(res.Reports), 0, err
+	}
+	if res.Closed {
+		if len(res.Waiting) != 0 || len(ids) != len(res.Reports) {
+			return 0, 0, errors.New("not all final crew reports could be collected")
+		}
+		return 0, 0, nil
 	}
 	return len(res.Reports), len(ids), call(crewCollectRequest{Confirm: ids}, nil)
 }
