@@ -26,9 +26,6 @@ type WaitingMessage struct {
 type WaitingAnswer struct {
 	protocol.RequestResolveParams
 	InMemory bool `json:"inMemory,omitempty"`
-	// CaptainHad is what the hub had on record for the Captain whose plan this
-	// approves, when the user did. Blank if it isn't one, or had no choice yet.
-	CaptainHad protocol.PermissionMode `json:"captainHad,omitempty"`
 }
 
 // AgentMessage is what an agent tells a thread. If it can't be delivered, the

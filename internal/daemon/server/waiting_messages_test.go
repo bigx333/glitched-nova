@@ -617,6 +617,7 @@ type silentLink struct {
 	files     atomic.Int32
 	noPlans   atomic.Bool // the machine doesn't say that it knows of CapabilityPlanAccess
 	loseReply atomic.Bool // breaks when the machine says that it gave the access, and is down then
+	silent    atomic.Bool // with loseReply: nothing more comes through instead
 	conns     sync.Map
 }
 
@@ -666,7 +667,12 @@ func (l *silentLink) serve(addr string) {
 				}
 				if bytes.Contains(buf[:n], []byte(`"accessGiven":"`)) && l.loseReply.CompareAndSwap(true, false) {
 					l.down.Store(true)
-					l.breakAll()
+					if !l.silent.Load() {
+						l.breakAll()
+					}
+				}
+				if l.silent.Load() && l.down.Load() && err == nil {
+					continue
 				}
 				l.hold.RLock()
 				_, werr := in.Write(buf[:n])
