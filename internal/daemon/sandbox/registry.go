@@ -23,6 +23,11 @@ type Registry struct {
 	boatOAuth  *BoatOAuthManager
 	lastLogins sync.Map // knownLogin by provider
 
+	// credsChanges counts the saves and removals of each provider's login, so
+	// that a slow check can't undo a later one. credsMu guards it and the write.
+	credsMu      sync.Mutex
+	credsChanges map[protocol.SandboxProviderID]int
+
 	// Logins keeps which login each sandbox was made with. Nil skips the check.
 	Logins LoginRecords
 
@@ -44,6 +49,8 @@ func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 		adapters:  make(map[protocol.SandboxProviderID]Adapter),
 		secrets:   secrets,
 		boatOAuth: NewBoatOAuthManager(secrets),
+
+		credsChanges: map[protocol.SandboxProviderID]int{},
 	}
 	if len(adapters) == 0 {
 		adapters = []Adapter{
@@ -155,9 +162,11 @@ func (r *Registry) ListProviders(ctx context.Context) []protocol.SandboxProvider
 }
 
 // SetCredentials stores credentials or provider settings for params.ProviderID
-// and returns the updated redacted credential status.
-func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetCredentialsParams) (protocol.SandboxCredentialStatus, error) {
-	if _, err := r.Adapter(params.ProviderID); err != nil {
+// and returns the updated redacted credential status. It asks the provider first, and
+// stores none that it refuses. If it can't be asked, the status says so in Error.
+func (r *Registry) SetCredentials(ctx context.Context, params protocol.SandboxSetCredentialsParams) (protocol.SandboxCredentialStatus, error) {
+	a, err := r.Adapter(params.ProviderID)
+	if err != nil {
 		return protocol.SandboxCredentialStatus{}, err
 	}
 	creds := CredsFromSetParams(params)
@@ -229,11 +238,42 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 		}
 		return r.secrets.Status(params.ProviderID), nil
 	}
+	r.credsMu.Lock()
+	r.credsChanges[params.ProviderID]++
+	change := r.credsChanges[params.ProviderID]
+	r.credsMu.Unlock()
+	var checked protocol.SandboxCredentialStatus
+	var unchecked error
+	if len(creds) > 0 { // Without any, the provider's defaults apply.
+		checkCtx, cancel := context.WithTimeout(ctx, credentialCheckTime)
+		defer cancel()
+		checked, unchecked = a.ValidateCredentials(checkCtx, creds)
+		if err := ctx.Err(); err != nil { // Nobody would see that it wasn't checked.
+			return protocol.SandboxCredentialStatus{}, err
+		}
+		if errors.Is(unchecked, ErrUnauthorized) {
+			return protocol.SandboxCredentialStatus{}, fmt.Errorf("%s refused it, so it was not saved: %w", a.Info().Name, unchecked)
+		}
+	}
+	r.credsMu.Lock()
+	defer r.credsMu.Unlock()
+	if r.credsChanges[params.ProviderID] != change {
+		return protocol.SandboxCredentialStatus{}, errors.New("it was changed again during the check, so this one was not saved")
+	}
 	if err := r.secrets.Set(params.ProviderID, creds); err != nil {
 		return protocol.SandboxCredentialStatus{}, err
 	}
-	return r.secrets.Status(params.ProviderID), nil
+	status := r.secrets.Status(params.ProviderID)
+	if unchecked != nil {
+		status.Error = fmt.Sprintf("Not checked, as %s gave no clear answer: %v", a.Info().Name, unchecked)
+	} else if len(creds) > 0 {
+		status.Valid, status.CheckedAt = checked.Valid, checked.CheckedAt
+	}
+	return status, nil
 }
+
+// credentialCheckTime is how long a provider may take to check what the user saves.
+const credentialCheckTime = 10 * time.Second
 
 // DeleteCredentials removes stored credentials for providerID.
 func (r *Registry) DeleteCredentials(providerID protocol.SandboxProviderID) error {
@@ -247,6 +287,9 @@ func (r *Registry) DeleteCredentials(providerID protocol.SandboxProviderID) erro
 			return r.secrets.Delete(providerID)
 		})
 	}
+	r.credsMu.Lock()
+	defer r.credsMu.Unlock()
+	r.credsChanges[providerID]++
 	return r.secrets.Delete(providerID)
 }
 

@@ -705,10 +705,11 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 									setPrimaryButton("sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
 										var status protocol.SandboxCredentialStatus
+										typed := draft.APIKey.Peek()
 										hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 											return hub.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
 												ProviderID: pid,
-												APIKey:     strings.TrimSpace(draft.APIKey.Peek()),
+												APIKey:     strings.TrimSpace(typed),
 												BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
 												Extra:      buildExtra(),
 											}, &status)
@@ -724,9 +725,15 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 												status.Source = "file"
 											}
 											updateSandboxProviderCredStatus(st, pid, status)
-											draft.APIKey.Set("")
+											if draft.APIKey.Peek() == typed { // not one typed during the check
+												draft.APIKey.Set("")
+											}
 											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 											st.Touch(state.DomainData)
+											if status.Error != "" {
+												st.PushToast(state.ToastWarning, dispName+" saved, but not checked", status.Error)
+												return
+											}
 											st.PushToast(state.ToastSuccess, "Credentials saved", dispName)
 										})
 									}).Label("Save Key " + dispName)
