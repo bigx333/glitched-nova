@@ -291,6 +291,7 @@ func TestInstaBoxDeleteAnswers(t *testing.T) {
 
 // After its longest run a machine rests, and InstaBox says until when.
 func TestInstaBoxCooldown(t *testing.T) {
+	until := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
 	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			fmt.Fprintf(w, `{"id":%q,"state":"suspended"}`, ibTestID)
@@ -298,15 +299,23 @@ func TestInstaBoxCooldown(t *testing.T) {
 		}
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(409)
-		fmt.Fprint(w, `{"error":{"code":"machine_cooldown","message":"m","retryAt":"2027-01-01T05:10:00Z"}}`)
+		fmt.Fprintf(w, `{"error":{"code":"machine_cooldown","message":"It ran for 480 minutes.","retryAt":%q}}`, until.Format(time.RFC3339))
 	})
-	_, err := a.Start(t.Context(), c, ibTestID)
-	e, ok := errors.AsType[*APIError](err)
-	if !ok || !e.RetryAt.Equal(time.Date(2027, 1, 1, 5, 10, 0, 0, time.UTC)) {
-		t.Fatalf("%v", err)
+	refusal := func() *APIError {
+		_, err := a.Start(t.Context(), c, ibTestID)
+		e, ok := errors.AsType[*APIError](err)
+		if !ok {
+			t.Fatal(err)
+		}
+		return e
 	}
-	if text, retry := e.Explain(); !retry || !strings.Contains(text, "rest until 2027-01-01T05:10Z") {
-		t.Fatalf("%q, retry %v", text, retry)
+	e := refusal()
+	if text, retry := e.Explain(); !e.RetryAt.Equal(until) || !retry || !strings.Contains(text, "rest until "+protocol.UTCMinute(until)+": It ran for 480 minutes.") {
+		t.Fatalf("%v: %q, retry %v", e.RetryAt, text, retry)
+	}
+	until = time.Now().Add(-time.Minute) // By the hub's clock, which is ahead.
+	if wait := time.Until(refusal().RetryAt); wait < 2*time.Second {
+		t.Fatalf("asks again after %v", wait)
 	}
 }
 

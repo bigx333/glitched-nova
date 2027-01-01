@@ -494,7 +494,7 @@ func (e *APIError) Explain() (text string, retry bool) {
 	case code == tooManyStarts && !e.RetryAt.IsZero():
 		return fmt.Sprintf("%s allows no more starts until %s.", name, protocol.UTCMinute(e.RetryAt)), true
 	case code == "machine_cooldown" && !e.RetryAt.IsZero(): // InstaBox, after the longest run
-		return fmt.Sprintf("%s lets this machine rest until %s.", name, protocol.UTCMinute(e.RetryAt)), true
+		return fmt.Sprintf("%s lets this machine rest until %s: %s.", name, protocol.UTCMinute(e.RetryAt), strings.TrimSuffix(why, ".")), true
 	case strings.Contains(code, "limit") || strings.Contains(code, "quota") || e.StatusCode == http.StatusTooManyRequests:
 		return fmt.Sprintf("%s refused because a limit is reached: %s", name, why), e.StatusCode == http.StatusTooManyRequests && code != trialIsUsedUp
 	case e.StatusCode >= 500:
