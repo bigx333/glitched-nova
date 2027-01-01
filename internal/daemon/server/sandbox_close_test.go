@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,8 +294,11 @@ func TestSandboxCloseEndsStalledDownload(t *testing.T) {
 // The time limit is the sandbox's. The hub keeps what it is to remove until the
 // provider answers, however long that takes.
 func TestSubmittedDeleteOutlastsItsLimit(t *testing.T) {
-	for _, gone := range []bool{true, false} {
-		t.Run(fmt.Sprintf("gone=%t", gone), func(t *testing.T) {
+	// Once the sandbox is open again, the user may go on in the chat. They didn't
+	// agree to lose that.
+	for _, then := range []string{"gone", "still there", "used again, then gone"} {
+		t.Run(then, func(t *testing.T) {
+			gone, used := then != "still there", strings.HasPrefix(then, "used")
 			t.Parallel()
 			h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
 			last := h.thread("Remove", 1)
@@ -334,13 +338,37 @@ func TestSubmittedDeleteOutlastsItsLimit(t *testing.T) {
 			if len(records()) != 1 {
 				t.Fatal("the hub forgot a deletion that it had sent")
 			}
+			if used {
+				reopened := time.Now()
+				peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+				if err := peer.Call(h.ctx, closeMethod, map[string]any{"action": "open", "token": record["Token"]}, nil); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, 10*time.Second, func() bool {
+					_, err := h.cli.MessageSend(h.ctx, protocol.MessageSendParams{ThreadID: last.ID, Text: "One more thing"})
+					return err == nil
+				}, "the chat can't be used again")
+				eventually(t, 10*time.Second, func() bool {
+					list, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: last.ID})
+					return err == nil && len(list.Messages) >= 3
+				}, "no reply")
+				eventually(t, 10*time.Second, func() bool {
+					th, err := h.cli.ThreadGet(h.ctx, last.ID)
+					return err == nil && th.LastMessageAt != nil && th.LastMessageAt.After(reopened)
+				}, "the hub doesn't learn of the new message")
+			}
 			if gone {
 				h.adapter.vanish(h.sbID)
 			}
 			h.adapter.failGet.Store(false)
 			h.restart()
 			eventually(t, 12*time.Second, func() bool { return len(records()) == 0 }, "the record stays after the provider's answer")
-			if gone {
+			if used {
+				list, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: last.ID})
+				if err != nil || !slices.ContainsFunc(list.Messages, func(m protocol.Message) bool { return m.Text == "One more thing" }) {
+					t.Errorf("the new work is lost: %+v, %v", list, err)
+				}
+			} else if gone {
 				h.wantGone(last.ID)
 			} else if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
 				t.Errorf("forgot a machine that is still there: %v", err)

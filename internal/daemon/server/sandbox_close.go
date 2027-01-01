@@ -1,15 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"glitched-nova/internal/atomicfile"
@@ -244,6 +248,44 @@ func (c *wsConn) readClosed(req protocol.Request) {
 	c.reply(ctx, req, res, err)
 }
 
+// serveLocked answers under closeMu, which the caller has locked for reading, and
+// releases it before anything goes out: a client may stop reading.
+func (s *Server) serveLocked(w http.ResponseWriter, r *http.Request) {
+	res := bufferedResponse{header: make(http.Header), status: http.StatusOK}
+	func() {
+		defer s.closeMu.RUnlock()
+		s.routes.ServeHTTP(&res, r)
+	}()
+	maps.Copy(w.Header(), res.header)
+	w.WriteHeader(res.status)
+	_, _ = w.Write(res.body.Bytes())
+}
+
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header         { return b.header }
+func (b *bufferedResponse) WriteHeader(status int)      { b.status = status }
+func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+// requestBody knows when it has been read to its end. The server then listens on
+// the connection for the next request, which an expired deadline would break.
+type requestBody struct {
+	io.ReadCloser
+	over atomic.Bool
+}
+
+func (b *requestBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.over.Store(true)
+	}
+	return n, err
+}
+
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Keep the connection and its credentials across restarts. Each RPC
 	// separately enters the current runtime.
@@ -256,14 +298,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.closeMu.TryRLock() {
 		current := s.active
 		if current == nil && (route == "GET /healthz" || route == "GET /api/visuals/{id}") {
-			defer s.closeMu.RUnlock()
-			s.routes.ServeHTTP(w, r)
+			s.serveLocked(w, r)
 			return
 		}
 		if current != nil && !s.shutting.Load() {
 			if route == "POST /api/ws-ticket" {
-				defer s.closeMu.RUnlock()
-				s.routes.ServeHTTP(w, r)
+				s.serveLocked(w, r)
 				return
 			}
 			current.calls.Add(1)
@@ -272,11 +312,16 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			// The close waits for what the handler does to the store, not for a
 			// client that stopped sending or reading.
 			conn := http.NewResponseController(w)
+			var body *requestBody
+			if r.Body != nil && r.Body != http.NoBody {
+				body = &requestBody{ReadCloser: r.Body}
+				r.Body = body
+			}
 			done := make(chan struct{})
 			stop := context.AfterFunc(current.bgCtx, func() {
 				defer close(done)
 				_ = conn.SetWriteDeadline(time.Now().Add(sendLimit))
-				if body := r.Body; body != nil && body != http.NoBody {
+				if body != nil && !body.over.Load() {
 					// Close alone can block behind Read or try to drain the body.
 					// Interrupt the socket first and finish before returning w.
 					_ = conn.SetReadDeadline(time.Now())
@@ -284,13 +329,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			})
 			defer func() {
-				if stop() {
-					return
-				}
-				<-done
-				// The next request on this connection has its own time.
-				if conn.Flush() == nil {
-					_ = conn.SetWriteDeadline(time.Time{})
+				if !stop() {
+					<-done
 				}
 			}()
 			current.routes.ServeHTTP(w, r)

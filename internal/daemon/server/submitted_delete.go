@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,7 @@ type submittedDelete struct {
 	Until                    time.Time
 	Submitted                bool
 	Leaving                  []string
+	LastMessages             map[string]time.Time // Of those in Leaving, when DELETE was sent.
 }
 
 const providerDeleteLimit = time.Minute
@@ -93,15 +95,39 @@ func (s *Server) resolveSubmittedDelete(p submittedDelete) bool {
 		// once the sandbox is open again, a machine that is still there wasn't
 		// deleted, and the user may go on with the chats that were to go.
 		state, err := s.sandboxProviderState(ctx, h)
-		if err == nil && state != "" && state != sandbox.StateStopping && time.Now().After(p.Until) {
+		gone := isSandboxNotFound(err) || err == nil && state == sandbox.StateDeleted
+		if err == nil && !gone && state != "" && state != sandbox.StateStopping && time.Now().After(p.Until) {
 			return true
 		}
-		return isSandboxNotFound(err) && s.finishSandboxDeletion(ctx, h, p.Leaving) == nil
+		if !gone {
+			return false
+		}
+		// The provider can answer so late that the user went on in a chat
+		// meanwhile. They didn't agree to lose that: it stays as a copy.
+		leaving := slices.DeleteFunc(slices.Clone(p.Leaving), func(id string) bool {
+			return s.lastMessageSeen(ctx, id).After(p.LastMessages[id])
+		})
+		return s.finishSandboxDeletion(ctx, h, leaving) == nil
 	}
 	// A lost acknowledgment before submission is safe to undo. Don't
 	// start a stopped machine just to reopen it.
 	cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 	return err == nil && cli.Call(ctx, methodSandboxClose, closureRequest{Action: "open", Token: p.Token}, nil) == nil
+}
+
+// lastMessageSeen is the time of the newest message that the hub knows of in a
+// chat on another machine.
+func (s *Server) lastMessageSeen(ctx context.Context, id string) (last time.Time) {
+	s.remoteIndexMu.RLock()
+	seen := s.remoteThreadMeta[id]
+	s.remoteIndexMu.RUnlock()
+	stored, _, _ := s.store.GetRemoteThreadReplica(ctx, id)
+	for _, th := range []protocol.Thread{seen, stored} {
+		if th.LastMessageAt != nil && th.LastMessageAt.After(last) {
+			last = *th.LastMessageAt
+		}
+	}
+	return last
 }
 
 // Only an explicit refusal proves the provider will not finish later.
@@ -159,12 +185,26 @@ func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingS
 
 func (c *closingSandbox) submit(ctx context.Context, s *Server) error {
 	c.Until = time.Now().Add(submittedLimit)
+	c.LastMessages = make(map[string]time.Time, len(c.Leaving))
+	for _, id := range c.Leaving {
+		c.LastMessages[id] = s.lastMessageSeen(ctx, id)
+	}
 	if c.cli != nil {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		// The hub may not have heard of the very last messages yet.
+		list, err := listSandboxThreads(ctx, c.cli)
+		if err != nil {
+			return err
+		}
+		for _, th := range list.Threads {
+			if last, leaves := c.LastMessages[th.ID]; leaves && th.LastMessageAt != nil && th.LastMessageAt.After(last) {
+				c.LastMessages[th.ID] = *th.LastMessageAt
+			}
+		}
 		if err := c.save(s); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
 		if err := c.cli.Call(ctx, methodSandboxClose, closureRequest{Action: "submit", Token: c.Token}, nil); err != nil {
 			return err
 		}
