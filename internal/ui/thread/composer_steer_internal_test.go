@@ -48,3 +48,17 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 		t.Fatalf("managed subagent busyDeliveryFor = %q, want queue", got)
 	}
 }
+
+func TestComposerCanSteerAtRunStart(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+	st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: protocol.PermissionSupervised})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaRunStart, ThreadID: "t", RunID: "r",
+		RunStart: &protocol.RunStartDelta{RunID: "r", ProviderID: "p", LivePermissionMode: protocol.PermissionSupervised},
+	}})
+	th, _ := st.FindThread("t")
+	if th.LivePermissionMode != protocol.PermissionSupervised || st.AccessNotice("t") != "" || !composerCanSteer(st, newComposerState(), "t") {
+		t.Fatalf("at run start: live %q, notice %q", th.LivePermissionMode, st.AccessNotice("t"))
+	}
+}

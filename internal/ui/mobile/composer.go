@@ -227,6 +227,17 @@ func renderTouchComposer(
 	ui.Column().Key("mobile-composer-dock").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
 		Children(func() {
+			notice := func() string {
+				st.Track(state.DomainThreads, state.DomainData)
+				return st.AccessNotice(threadID)
+			}
+			ui.Show(func() bool { return notice() != "" }, func() {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+					LabelBind(Meta, notice, theme.Roles.TextSecondary).Style(mygostyle.Grow(1), mygostyle.MinWidth(0))
+					Button("mobile-access-stop", ButtonSpec{Label: "Stop", Compact: true}).
+						OnClick(func() { st.StopThread(phoneRunCall(st), threadID) })
+				})
+			})
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
 			// send button at its corner.

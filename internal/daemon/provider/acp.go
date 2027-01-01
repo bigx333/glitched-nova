@@ -1012,6 +1012,9 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 	if ctrl == nil {
 		ctrl = NewTurnControl(ctx)
 	}
+	if req.Access == nil && req.PermissionMode != "" {
+		req.Access = NewSessionAccess(req.PermissionMode, ctrl)
+	}
 	ctrl.SetKillGrace(a.killGrace())
 
 	args := make([]string, 0, len(a.cfg.BaseArgs)+len(a.cfg.FullAccessArgs)+len(a.cfg.ExtraArgs)+len(req.ExtraArgs))
@@ -1066,7 +1069,7 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 		events:         make(chan AgentEvent, 256),
 		stderrBuf:      newTailBuffer(8192),
 		done:           make(chan struct{}),
-		pendingRPC:     make(map[int64]chan acpRPCResponse),
+		pendingRPC:     make(map[int64]func(acpRPCResponse)),
 		serverRequests: make(map[string]*acpPendingRequest),
 		openItems:      make(map[string]*acpOpenItem),
 		commandsCh:     make(chan struct{}),
@@ -1110,6 +1113,7 @@ type acpRPCResponse struct {
 }
 
 type acpPendingRequest struct {
+	opened  uint64
 	ReqID   string
 	RawID   json.RawMessage
 	Options []acpPermissionOption
@@ -1139,9 +1143,10 @@ type acpSession struct {
 
 	nextID  atomic.Int64
 	writeMu sync.Mutex
+	cards   permissionCards
 
 	rpcMu      sync.Mutex
-	pendingRPC map[int64]chan acpRPCResponse
+	pendingRPC map[int64]func(acpRPCResponse)
 
 	stateMu           sync.Mutex
 	providerSessionID string
@@ -1151,6 +1156,10 @@ type acpSession struct {
 	modesState        *acpModesState
 	currentModel      string
 	currentModeID     string
+	modeChecked       bool
+	switchingMode     bool
+	modeDuringSwitch  string
+	autoApprovalOff   bool
 	currentEffort     protocol.ReasoningEffort
 	cost     costMeter
 	turnCost float64 // of the turn in progress
@@ -1228,7 +1237,7 @@ func (s *acpSession) writeFrame(v any) error {
 	defer s.writeMu.Unlock()
 
 	s.stateMu.Lock()
-	closed := s.closed
+	closed := s.closed || s.req.Access.State().Stopping
 	s.stateMu.Unlock()
 	if closed {
 		return ErrSessionClosed
@@ -1244,11 +1253,30 @@ func (s *acpSession) writeFrame(v any) error {
 }
 
 func (s *acpSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return s.callChecked(ctx, method, params, nil)
+}
+
+// Apply a mode reply on the reader before it can process a subsequent
+// notification or tool request. The waiter may not have resumed yet.
+func (s *acpSession) callChecked(ctx context.Context, method string, params any, check func(json.RawMessage) error) (json.RawMessage, error) {
 	id := s.nextID.Add(1)
 	ch := make(chan acpRPCResponse, 1)
 
 	s.rpcMu.Lock()
-	s.pendingRPC[id] = ch
+	s.pendingRPC[id] = func(reply acpRPCResponse) {
+		if check != nil {
+			if reply.Err == nil {
+				reply.Err = ctx.Err()
+			}
+			if reply.Err == nil {
+				reply.Err = check(reply.Result)
+			}
+			if reply.Err != nil {
+				s.req.Access.stop()
+			}
+		}
+		ch <- reply
+	}
 	s.rpcMu.Unlock()
 
 	frame := map[string]any{
@@ -1259,7 +1287,7 @@ func (s *acpSession) call(ctx context.Context, method string, params any) (json.
 	if params != nil {
 		frame["params"] = params
 	}
-	if err := s.writeFrame(frame); err != nil {
+	if err := s.req.Access.write(ctx, s.stdin, func() error { return s.writeFrame(frame) }); err != nil {
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
@@ -1430,11 +1458,14 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	if reqModel := normalizeWireModel(s.req.Model); reqModel != "" {
 		_ = s.applyModel(ctx, reqModel)
 	}
-	if s.req.PermissionMode != "" {
-		_ = s.applyPermissionMode(ctx, s.req.PermissionMode)
-	}
 	if s.req.Effort != "" {
 		_ = s.applyEffort(ctx, s.req.Effort)
+	}
+	// Check last: changing another option may also change the mode.
+	if mode := s.req.PermissionMode; mode != "" {
+		if err := s.applyPermissionMode(ctx, mode, false); err != nil {
+			return fmt.Errorf("ACP did not confirm %s access: %w", mode, err)
+		}
 	}
 
 	s.stateMu.Lock()
@@ -1541,59 +1572,185 @@ func (s *acpSession) applyModel(ctx context.Context, requested string) error {
 	return nil
 }
 
-func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.PermissionMode) error {
+func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
+	return s.setMode(ctx, mode)
+}
+
+// setMode runs with cards.wire held, including when approving a plan.
+func (s *acpSession) setMode(ctx context.Context, mode protocol.PermissionMode) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	// Stop granting requests here before writing. A tool request can follow
+	// the reply on the reader goroutine before the caller even wakes up.
 	s.stateMu.Lock()
+	s.autoApprovalOff = true
+	s.stateMu.Unlock()
+	err := s.applyPermissionMode(ctx, mode, true)
+	if err != nil {
+		s.req.Access.stop()
+	}
+	return err
+}
+
+func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.PermissionMode, live bool) (err error) {
+	s.stateMu.Lock()
+	s.switchingMode, s.modeDuringSwitch = true, ""
 	sid := s.providerSessionID
 	cur := s.currentModeID
 	opts := append([]acpConfigOption(nil), s.configOptions...)
 	modesState := s.modesState
 	s.stateMu.Unlock()
 
-	candidates := acpModeCandidateTokens(mode)
-	if len(candidates) == 0 {
-		return nil
-	}
-
-	if opt, ok := findACPConfigOption(opts, isACPModeConfigOption); ok {
-		val := matchACPModeValue(flattenACPConfigOptionValues(opt), candidates)
-		if val == "" || strings.EqualFold(val, cur) {
-			return nil
-		}
-		res, err := s.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sid,
-			"configId":  opt.ID,
-			"value":     val,
-		})
-		if err != nil {
-			return err
-		}
-		s.applyConfigOptionResponse(res)
-		s.stateMu.Lock()
-		s.currentModeID = val
-		s.stateMu.Unlock()
-		return nil
-	}
-
-	if modesState != nil && len(modesState.AvailableModes) > 0 {
-		vals := make([]acpConfigSelectValue, 0, len(modesState.AvailableModes))
+	opt, config := findACPConfigOption(opts, isACPModeConfigOption)
+	var vals []acpConfigSelectValue
+	if config {
+		vals = flattenACPConfigOptionValues(opt)
+	} else if modesState != nil {
 		for _, m := range modesState.AvailableModes {
 			vals = append(vals, acpConfigSelectValue{Value: m.ID, Name: m.Name, Description: m.Description})
 		}
-		modeID := matchACPModeValue(vals, candidates)
-		if modeID == "" || strings.EqualFold(modeID, cur) {
-			return nil
-		}
-		if _, err := s.call(ctx, "session/set_mode", map[string]any{
-			"sessionId": sid,
-			"modeId":    modeID,
-		}); err != nil {
-			return err
-		}
-		s.stateMu.Lock()
-		s.currentModeID = modeID
-		s.stateMu.Unlock()
 	}
-	return nil
+	// Never use a partial match for a permission ("dont_ask" contains "ask").
+	want := exactACPModeValue(vals, acpModeCandidateTokens(mode))
+	defer func() {
+		s.stateMu.Lock()
+		if s.switchingMode && live {
+			s.cards.revision++ // The switch wasn't confirmed.
+		}
+		s.switchingMode = false
+		s.stateMu.Unlock()
+	}()
+	// A reply that names the mode overrules what was reported before it.
+	confirm := func(named bool) error {
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
+		if !s.switchingMode || !named && s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
+			return ErrUnsupported
+		}
+		s.modeChecked = true
+		s.switchingMode, s.currentModeID = false, want
+		if live {
+			s.cards.revision++
+		}
+		if s.req.Access == nil {
+			s.req.Access = NewSessionAccess(mode, s.ctrl)
+		} else if s.req.Access.Confirm(mode).Stopping {
+			return ErrUnsupported
+		}
+		return nil
+	}
+	if want == "" {
+		// Modes are optional in ACP. At startup Nova can still ask for
+		// each action unless the agent advertises a wider default. This
+		// cannot establish read-only access or confirm a live reduction.
+		if !live && !mode.AllowsLess(cmp.Or(acpAccess(cur, vals), protocol.PermissionSupervised)) {
+			want = cur
+			return confirm(false)
+		}
+		return ErrUnsupported
+	}
+	if !live && strings.EqualFold(want, cur) {
+		return confirm(false)
+	}
+	if config {
+		_, err = s.callChecked(ctx, "session/set_config_option", map[string]any{
+			"sessionId": sid, "configId": opt.ID, "value": want,
+		}, func(res json.RawMessage) error {
+			if got := s.applyConfigOptionResponse(res); got.ID != opt.ID || got.CurrentValue != want {
+				return ErrUnsupported
+			}
+			return confirm(true)
+		})
+		return err
+	}
+
+	// ACP v1 allows set_mode during generation. Its successful result is
+	// an object (normally {}), with no required mode echo.
+	_, err = s.callChecked(ctx, "session/set_mode", map[string]any{
+		"sessionId": sid, "modeId": want,
+	}, func(res json.RawMessage) error {
+		var reply *struct {
+			ModeID, CurrentModeID *string
+			Success               *bool
+		}
+		if json.Unmarshal(res, &reply) != nil || reply == nil || reply.Success != nil && !*reply.Success ||
+			reply.ModeID != nil && *reply.ModeID != want || reply.CurrentModeID != nil && *reply.CurrentModeID != want {
+			return ErrUnsupported
+		}
+		return confirm(reply.ModeID != nil || reply.CurrentModeID != nil)
+	})
+	return err
+}
+
+// acpAccess leaves an unrecognized mode unclassified.
+func acpAccess(id string, values []acpConfigSelectValue) protocol.PermissionMode {
+	v := acpConfigSelectValue{Value: id}
+	for _, opt := range values {
+		if opt.Value == id {
+			v.Name = opt.Name
+			break
+		}
+	}
+	for _, mode := range []protocol.PermissionMode{protocol.PermissionFullAccess, protocol.PermissionAutoEdit, protocol.PermissionSupervised, protocol.PermissionPlan} {
+		if exactACPModeValue([]acpConfigSelectValue{v}, acpModeCandidateTokens(mode)) != "" {
+			return mode
+		}
+	}
+	return ""
+}
+
+// An ACP agent can leave a mode on its own. Revoke the process at the
+// reader, before another tool can run, and notify the engine of the change.
+func (s *acpSession) observeMode(id string) {
+	s.stateMu.Lock()
+	previous := s.currentModeID
+	s.currentModeID = id
+	if s.switchingMode {
+		// An empty success must agree with the last report made during
+		// this request, including the one before the first prompt.
+		s.modeDuringSwitch = id
+	}
+	if !s.modeChecked {
+		// The agent can announce its default during session/new. Its
+		// limit starts at the startup check, before the first prompt.
+		s.stateMu.Unlock()
+		return
+	}
+	access := s.req.Access.State()
+	if access.Limit == "" || access.Stopping {
+		s.stateMu.Unlock()
+		return
+	}
+	var values []acpConfigSelectValue
+	if opt, ok := findACPConfigOption(s.configOptions, isACPModeConfigOption); ok {
+		values = flattenACPConfigOptionValues(opt)
+	} else if s.modesState != nil {
+		for _, m := range s.modesState.AvailableModes {
+			values = append(values, acpConfigSelectValue{Value: m.ID, Name: m.Name})
+		}
+	}
+	mode := acpAccess(id, values)
+	if mode == "" && previous == id {
+		s.stateMu.Unlock()
+		return // The same unnamed startup policy, reported again.
+	}
+	mode = cmp.Or(mode, protocol.PermissionFullAccess) // A new unknown mode may be wider.
+	if mode == access.current || s.switchingMode && !access.Upper.AllowsLess(mode) {
+		s.stateMu.Unlock()
+		return
+	}
+	s.cards.revision++
+	s.autoApprovalOff = true
+	if s.granted && mode.AllowsLess(access.current) {
+		// A notification says nothing about earlier exemptions.
+		s.stateMu.Unlock()
+		return
+	}
+	s.stateMu.Unlock()
+	s.req.Access.Report(mode)
+	s.emit(AgentEvent{Kind: EventPermissionMode, PermissionMode: mode})
 }
 
 func (s *acpSession) applyEffort(ctx context.Context, effort protocol.ReasoningEffort) error {
@@ -1636,7 +1793,7 @@ func (s *acpSession) applyEffort(ctx context.Context, effort protocol.ReasoningE
 	return nil
 }
 
-func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) {
+func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) (mode acpConfigOption) {
 	if len(raw) == 0 {
 		return
 	}
@@ -1650,10 +1807,11 @@ func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) {
 			s.currentModel = opt.CurrentValue
 		}
 		if opt, ok := findACPConfigOption(resp.ConfigOptions, isACPModeConfigOption); ok && opt.CurrentValue != "" {
-			s.currentModeID = opt.CurrentValue
+			s.currentModeID, mode = opt.CurrentValue, opt
 		}
 		s.stateMu.Unlock()
 	}
+	return mode
 }
 
 func matchACPOptionValue(values []acpConfigSelectValue, target string) string {
@@ -1677,7 +1835,7 @@ func matchACPOptionValue(values []acpConfigSelectValue, target string) string {
 func acpModeCandidateTokens(mode protocol.PermissionMode) []string {
 	switch mode {
 	case protocol.PermissionPlan:
-		return []string{"plan", "plan_mode", "readonly", "read_only"}
+		return []string{"plan", "plan_mode", "readonly", "read_only", "read_only_mode", "readonly_mode"}
 	case protocol.PermissionAutoEdit:
 		return []string{"accept_edits", "accept-edits", "acceptedits", "auto_edit", "auto-edit", "autoedit", "edit", "code"}
 	case protocol.PermissionFullAccess:
@@ -1696,7 +1854,7 @@ func normalizeToken(s string) string {
 	return s
 }
 
-func matchACPModeValue(values []acpConfigSelectValue, candidates []string) string {
+func exactACPModeValue(values []acpConfigSelectValue, candidates []string) string {
 	for _, cand := range candidates {
 		nc := normalizeToken(cand)
 		for _, v := range values {
@@ -1704,6 +1862,13 @@ func matchACPModeValue(values []acpConfigSelectValue, candidates []string) strin
 				return v.Value
 			}
 		}
+	}
+	return ""
+}
+
+func matchACPModeValue(values []acpConfigSelectValue, candidates []string) string {
+	if exact := exactACPModeValue(values, candidates); exact != "" {
+		return exact
 	}
 	for _, cand := range candidates {
 		nc := normalizeToken(cand)
@@ -1761,7 +1926,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 
 	s.stateMu.Lock()
-	if s.closed {
+	if s.closed || s.req.Access.State().Stopping {
 		s.stateMu.Unlock()
 		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
@@ -1801,7 +1966,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	rpcID := s.nextID.Add(1)
 
 	s.stateMu.Lock()
-	if s.closed {
+	if s.closed || s.req.Access.State().Stopping {
 		s.stateMu.Unlock()
 		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
@@ -1961,31 +2126,40 @@ func (s *acpSession) StopTurn(ctx context.Context) error {
 }
 
 func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error {
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	s.stateMu.Lock()
 	pending, ok := s.serverRequests[reqID]
-	if ok {
-		delete(s.serverRequests, reqID)
-	}
-	s.stateMu.Unlock()
-
 	if !ok {
+		s.stateMu.Unlock()
 		return fmt.Errorf("%w: %s", ErrRequestNotFound, reqID)
 	}
-
-	outcome := selectACPPermissionOutcome(pending.Options, resolution)
-	for _, opt := range pending.Options {
-		if opt.OptionID == outcome["optionId"] && strings.HasSuffix(strings.ToLower(opt.Kind), "_always") {
-			s.stateMu.Lock()
-			s.granted = true
-			s.stateMu.Unlock()
+	delete(s.serverRequests, reqID)
+	// Only the engine's approval of a plan carries afterPlan. The pending
+	// request keeps no tool name or input, since cancellations are journaled.
+	if after := protocol.PermissionMode(asString(resolution["afterPlan"])); after != "" {
+		s.stateMu.Unlock()
+		if !after.Valid() || after.OrPlan() == protocol.PermissionPlan {
+			return ErrPlanAccess
 		}
+		if after != s.req.Access.State().current && s.setMode(ctx, after) != nil {
+			return ErrPlanAccess
+		}
+		s.stateMu.Lock()
 	}
+	canGrant := s.cards.canGrant(s.req.Access, pending.opened, pending.Request)
+	outcome := s.permissionOutcomeLocked(pending.Options, resolution, canGrant)
+	s.stateMu.Unlock()
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
+	}
+	if outcome["outcome"] == "cancelled" && (protocol.Allows(asString(resolution["decision"])) || acpAllowOnce(resolution)) {
+		// The cancellation reached ACP, but the user's approval didn't.
+		return ErrUnsupported
 	}
 	return nil
 }
@@ -2005,6 +2179,43 @@ func (s *acpSession) writePermissionResponse(rawID json.RawMessage, outcome map[
 	return s.writeFrame(respFrame)
 }
 
+// Check the final option, including explicit IDs and fallbacks. Even an
+// automatic approval can leave a grant if the agent only offers "always".
+func (s *acpSession) permissionOutcomeLocked(options []acpPermissionOption, resolution map[string]any, canGrant bool) map[string]any {
+	outcome := selectACPPermissionOutcome(options, resolution)
+	for _, selected := range options {
+		if selected.OptionID != outcome["optionId"] {
+			continue
+		}
+		if canGrant {
+			if strings.HasSuffix(strings.ToLower(selected.Kind), "_always") {
+				s.granted = true
+			}
+			return outcome
+		}
+		switch strings.ToLower(selected.Kind) {
+		case "allow_once", "reject_once":
+			return outcome
+		case "allow_always", "reject_always":
+			once := strings.TrimSuffix(strings.ToLower(selected.Kind), "_always") + "_once"
+			for _, opt := range options {
+				if strings.EqualFold(opt.Kind, once) && opt.OptionID != "" {
+					return map[string]any{"outcome": "selected", "optionId": opt.OptionID}
+				}
+			}
+		}
+	}
+	return map[string]any{"outcome": "cancelled"}
+}
+
+func acpAllowOnce(resolution map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(asString(resolution["decision"]))) {
+	case "allow", "allow_once", "approve", "approved", "accept", "once":
+		return true
+	}
+	return false
+}
+
 func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[string]any) map[string]any {
 	findByKind := func(kinds ...string) string {
 		for _, k := range kinds {
@@ -2016,24 +2227,18 @@ func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[st
 		}
 		return ""
 	}
-	findByID := func(id string) string {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return ""
+
+	// A one-off approval never authorizes a persistent option, including
+	// an explicit ID paired with that decision.
+	if acpAllowOnce(resolution) {
+		if id := findByKind("allow_once"); id != "" {
+			return map[string]any{"outcome": "selected", "optionId": id}
 		}
-		for _, opt := range options {
-			if opt.OptionID == id {
-				return opt.OptionID
-			}
-		}
-		return ""
+		return map[string]any{"outcome": "cancelled"}
 	}
 
-	// Explicit optionId wins.
+	// Explicit optionId wins. permissionOutcomeLocked verifies it.
 	if rawOptID := strings.TrimSpace(asString(resolution["optionId"])); rawOptID != "" {
-		if matched := findByID(rawOptID); matched != "" {
-			return map[string]any{"outcome": "selected", "optionId": matched}
-		}
 		return map[string]any{"outcome": "selected", "optionId": rawOptID}
 	}
 
@@ -2045,18 +2250,6 @@ func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[st
 	case "always", "allow_always", "acceptforsession", "accept_for_session", "approved_for_session":
 		if id := findByKind("allow_always", "allow_once"); id != "" {
 			return map[string]any{"outcome": "selected", "optionId": id}
-		}
-		if len(options) > 0 && options[0].OptionID != "" {
-			return map[string]any{"outcome": "selected", "optionId": options[0].OptionID}
-		}
-		return map[string]any{"outcome": "cancelled"}
-
-	case "allow", "allow_once", "approve", "approved", "accept", "once":
-		if id := findByKind("allow_once", "allow_always"); id != "" {
-			return map[string]any{"outcome": "selected", "optionId": id}
-		}
-		if len(options) > 0 && options[0].OptionID != "" {
-			return map[string]any{"outcome": "selected", "optionId": options[0].OptionID}
 		}
 		return map[string]any{"outcome": "cancelled"}
 
@@ -2140,14 +2333,11 @@ func (s *acpSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 func (s *acpSession) failPendingRPCs(err error) {
 	s.rpcMu.Lock()
 	pending := s.pendingRPC
-	s.pendingRPC = make(map[int64]chan acpRPCResponse)
+	s.pendingRPC = make(map[int64]func(acpRPCResponse))
 	s.rpcMu.Unlock()
 
-	for _, ch := range pending {
-		select {
-		case ch <- acpRPCResponse{Err: err}:
-		default:
-		}
+	for _, respond := range pending {
+		respond(acpRPCResponse{Err: err})
 	}
 }
 
@@ -2276,7 +2466,7 @@ func (s *acpSession) handleMessage(line []byte) {
 			return
 		}
 		s.rpcMu.Lock()
-		ch, ok := s.pendingRPC[id]
+		respond, ok := s.pendingRPC[id]
 		if ok {
 			delete(s.pendingRPC, id)
 		}
@@ -2286,7 +2476,7 @@ func (s *acpSession) handleMessage(line []byte) {
 			if msg.Error != nil {
 				resp.Err = msg.Error
 			}
-			ch <- resp
+			respond(resp)
 			return
 		}
 
@@ -2466,11 +2656,17 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	_ = json.Unmarshal(params, &p)
 
 	// Auto-approve when running in PermissionFullAccess mode.
-	if s.req.PermissionMode == protocol.PermissionFullAccess {
-		outcome := selectACPPermissionOutcome(p.Options, map[string]any{"decision": "allow_once"})
+	s.stateMu.Lock()
+	if !s.autoApprovalOff && s.req.PermissionMode == protocol.PermissionFullAccess {
+		outcome := s.permissionOutcomeLocked(p.Options, map[string]any{"decision": "allow_once"}, true)
+		if outcome["outcome"] == "cancelled" {
+			outcome = s.permissionOutcomeLocked(p.Options, map[string]any{"decision": "always"}, true)
+		}
+		s.stateMu.Unlock()
 		_ = s.writePermissionResponse(append(json.RawMessage(nil), rawID...), outcome)
 		return
 	}
+	s.stateMu.Unlock()
 
 	rawIDTrimmed := strings.Trim(string(bytes.TrimSpace(rawID)), `"`)
 	reqID := "acp_req_" + rawIDTrimmed
@@ -2529,6 +2725,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		input, _ = json.Marshal([]json.RawMessage{params, content})
 	}
 	s.serverRequests[reqID] = &acpPendingRequest{
+		opened:  s.cards.revision,
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
 		Options: append([]acpPermissionOption(nil), p.Options...),
@@ -2731,10 +2928,10 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 			if opt, ok := findACPConfigOption(p.ConfigOptions, isACPModelConfigOption); ok && opt.CurrentValue != "" {
 				s.currentModel = opt.CurrentValue
 			}
-			if opt, ok := findACPConfigOption(p.ConfigOptions, isACPModeConfigOption); ok && opt.CurrentValue != "" {
-				s.currentModeID = opt.CurrentValue
-			}
 			s.stateMu.Unlock()
+			if opt, ok := findACPConfigOption(p.ConfigOptions, isACPModeConfigOption); ok && opt.CurrentValue != "" {
+				s.observeMode(opt.CurrentValue)
+			}
 		}
 
 	case "current_mode_update":
@@ -2742,9 +2939,7 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 			CurrentModeID string `json:"currentModeId"`
 		}
 		if json.Unmarshal(env.Update, &p) == nil && p.CurrentModeID != "" {
-			s.stateMu.Lock()
-			s.currentModeID = p.CurrentModeID
-			s.stateMu.Unlock()
+			s.observeMode(p.CurrentModeID)
 		}
 	}
 }

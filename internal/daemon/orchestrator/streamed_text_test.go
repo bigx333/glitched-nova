@@ -123,7 +123,7 @@ func TestForkHasTheWholeReply(t *testing.T) {
 			as.mu.Unlock()
 			adapter, err := eng.registry.Get(as.providerID)
 			if err == nil {
-				_, err = eng.ensureSession(t.Context(), protocol.Thread{ID: as.threadID}, adapter, as.modelID, as.cwd, "", "", as.permissionMode)
+				_, err = eng.ensureSession(t.Context(), protocol.Thread{ID: as.threadID}, adapter, as.modelID, as.cwd, "", "", as.access.State().Limit)
 			}
 			if err != nil {
 				t.Error(err)

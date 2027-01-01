@@ -337,3 +337,46 @@ func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
 	}
 }
+
+func TestPhoneLowerAccessWithDraft(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "check"
+	sh.Sync()
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
+		th.PermissionMode, th.LivePermissionMode = protocol.PermissionSupervised, protocol.PermissionFullAccess
+	})
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Lower access starts next turn.") {
+		t.Fatalf("no warning: %q", tt.Texts())
+	}
+	if r := findRect(t, tt, "Stop"); r.X < 0 || r.X+r.W > 320 || r.Y+r.H > 640 {
+		t.Fatalf("Stop clipped at %+v", r)
+	}
+	tapByLabel(t, tt, "Stop")
+	if !slices.Equal(be.stopped, []string{"th-1"}) {
+		t.Fatalf("stopped %v", be.stopped)
+	}
+}
+
+func TestPhoneCanSteerAtRunStart(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	changeChat(st, tt, func() {
+		th := &st.Threads[0]
+		th.PermissionMode = protocol.PermissionSupervised
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRunStart, ThreadID: "th-1", RunID: "run-2",
+			RunStart: &protocol.RunStartDelta{RunID: "run-2", ProviderID: th.ProviderID, LivePermissionMode: protocol.PermissionSupervised},
+		}})
+	})
+	sh.DraftText = "one more thing"
+	sh.Sync()
+	tt.Frame()
+	if th := st.Threads[0]; th.LivePermissionMode != protocol.PermissionSupervised || st.AccessNotice(th.ID) != "" || !st.CanSteer(th.ID, th.ProviderID, th.HostID) {
+		t.Fatalf("at run start: live %q, notice %q", th.LivePermissionMode, st.AccessNotice(th.ID))
+	}
+	tapByLabel(t, tt, "Send message")
+	if len(be.sent) != 1 || be.sent[0].Delivery != "auto" {
+		t.Fatalf("sent %+v", be.sent)
+	}
+}

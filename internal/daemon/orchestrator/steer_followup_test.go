@@ -231,6 +231,9 @@ func TestReopenedRunEndsOnceWithSummedUsage(t *testing.T) {
 			switch ev.Delta.Kind {
 			case protocol.DeltaRunStart:
 				runStarts++
+				if start := ev.Delta.RunStart; start == nil || start.LivePermissionMode == "" {
+					t.Fatalf("reopened without live access: %+v", start)
+				}
 			case protocol.DeltaRunEnd:
 				runEnds++
 				if ev.Delta.RunEnd == nil || ev.Delta.RunEnd.Usage == nil || ev.Delta.RunEnd.Usage.TotalTokens != 42 {
