@@ -724,7 +724,7 @@ func TestSidebarUsageAddsUpAccounts(t *testing.T) {
 			[]protocol.ProviderRateLimits{pooled(1, 20, 60)}, []string{"dev1@example.com", "20%", "60%"}},
 		{"two", claudeIcon, "Claude Code · 2 accounts · 5h 70% left · 7d 65% left",
 			[]protocol.ProviderRateLimits{pooled(1, 20, 60), pooled(2, 40, 10)}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev2@example.com", "40%", "10%"}},
-		{"one unknown", claudeIcon, "Claude Code · 2 accounts · 5h 80% left · 7d 40% left",
+		{"one unknown", claudeIcon, "Claude Code · 2 accounts, 1 not known · 5h 80% left · 7d 40% left",
 			[]protocol.ProviderRateLimits{pooled(1, 20, 60), unknown}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev3@example.com", unknown.Unavailable}},
 		{"one at its limit", claudeIcon, "Claude Code · 2 accounts · 5h 40% left · 7d 60% left",
 			[]protocol.ProviderRateLimits{pooled(1, 20, 60), full}, []string{"Account 1 · dev1@example.com", "20%", "60%", "Account 2 · dev4@example.com", "Limit reached"}},

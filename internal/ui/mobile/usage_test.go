@@ -300,7 +300,7 @@ func TestPhoneShowsPooledAccounts(t *testing.T) {
 	tt.Frame()
 	// One ring icon for both Claude Code accounts, and the unknown one doesn't count.
 	a, _ := tt.AccessByRole(ui.RoleButton, "Usage limits")
-	if want := "Claude Code · 2 accounts · 5h 58% left · 7d 46% left\nCodex · Prod VPS · 5h 88% left · 7d 70% left"; a.Description != want {
+	if want := "Claude Code · 2 accounts, 1 not known · 5h 58% left · 7d 46% left\nCodex · Prod VPS · 5h 88% left · 7d 70% left"; a.Description != want {
 		t.Errorf("the button says %q, want %q", a.Description, want)
 	}
 	if r, _ := tt.Find("Usage limits"); r.W != 2*usageRingSize+usageRingGap+2*usageBtnPad {
@@ -308,6 +308,23 @@ func TestPhoneShowsPooledAccounts(t *testing.T) {
 	}
 	tapUsage(t, tt)
 	wantUsage(t, tt, "open", "Account 1 · work@example.com", "42%", "Account 2 · home@example.com", list[1].Unavailable)
+}
+
+// The accounts of a provider are together, wherever they are signed in.
+func TestPhoneUsageListsAccountsByProvider(t *testing.T) {
+	_, st, _, tt, _ := usagePhone(t, usageOf("claude", "local", 1, 1), usageOf("codex", "local", 1, 1), usageOf("claude", "vm-2", 1, 1))
+	st.ReloadRateLimits(usageNow())
+	tt.Frame()
+	tapUsage(t, tt)
+	var titles []string
+	for _, text := range tt.Texts() {
+		if name, _, ok := strings.Cut(text, " usage · "); ok {
+			titles = append(titles, name)
+		}
+	}
+	if !slices.Equal(titles, []string{"Claude Code", "Claude Code", "Codex"}) {
+		t.Errorf("the list has %q", titles)
+	}
 }
 
 func TestPhoneUsageAfterFailedRefresh(t *testing.T) {

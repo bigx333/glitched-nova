@@ -220,6 +220,8 @@ func TestSharedRings(t *testing.T) {
 			[]ringWant{{"5h", usage.RingNormal, .3}}},
 		{"one model's", []protocol.ProviderRateLimits{account(weekly(20), opus(90), fable(50)), account(weekly(40), fable(70)), account(opus(100))},
 			[]ringWant{{"7d", usage.RingNormal, .7}, {"Fable", usage.RingNormal, .4}}},
+		{"one model by two names", []protocol.ProviderRateLimits{account(fable(20)), account(window("weekly_scoped", protocol.RateLimitWeekly, 10080, pct(80), scoped("Fable 5")))},
+			[]ringWant{{"Fable", usage.RingNormal, .5}}},
 		{"others", []protocol.ProviderRateLimits{account(daily), account(session(20))},
 			[]ringWant{{"5h", usage.RingNormal, .8}, {"1d", usage.RingWarning, .2}}},
 	} {

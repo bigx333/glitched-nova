@@ -134,7 +134,7 @@ func renderUsageSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], accou
 					default:
 						EmptyState(theme.EmptyStateSpec{Icon: "clock", Title: "No usage limits yet", Body: "Limits of Claude Code and Codex accounts appear here after their next turn."})
 					}
-					for _, rl := range all {
+					for _, rl := range slices.Concat(usage.ByProvider(all)...) {
 						key := "mobile-usage-" + state.UsageKey(rl)
 						Group(func() {
 							ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(14, ScreenMargin), style.Gap(10)).Children(func() {

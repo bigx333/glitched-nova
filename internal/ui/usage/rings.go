@@ -115,7 +115,7 @@ func SharedRings(accounts []protocol.ProviderRateLimits, now time.Time) []RingSp
 }
 
 // sameLimit is what windows of different accounts share if they can be added
-// up: the kind, the length and the model.
+// up: the kind, the length and the model. Fable's go by many names.
 type sameLimit struct {
 	slot         ringSlot
 	label, scope string
@@ -130,6 +130,9 @@ func sharedLimits(accounts []protocol.ProviderRateLimits, now time.Time) []RingS
 		for _, w := range rl.Windows {
 			ring := windowRing(rl, w, now)
 			limit := sameLimit{slot: ring.slot(), label: ring.Label, scope: strings.ToLower(ring.Scope)}
+			if limit.slot.fable {
+				limit.scope = ""
+			}
 			if best, seen := own[limit]; !seen || ring.tighter(best) {
 				own[limit] = ring
 			}
@@ -420,11 +423,21 @@ func ProviderTooltip(st *state.AppState, rl protocol.ProviderRateLimits, now tim
 }
 
 // SharedTooltip summarises the rings of a provider's accounts: "Claude Code ·
-// 2 accounts · 5h 58% left · 7d 46% left".
+// 2 accounts · 5h 58% left · 7d 46% left", or "2 accounts, 1 not known" if the
+// rings leave one out.
 func SharedTooltip(st *state.AppState, accounts []protocol.ProviderRateLimits, now time.Time) string {
 	parts := []string{AccountName(st, accounts[0])}
 	if len(accounts) > 1 {
-		parts = []string{ProviderName(accounts[0].ProviderID), fmt.Sprintf("%d accounts", len(accounts))}
+		count, unknown := fmt.Sprintf("%d accounts", len(accounts)), 0
+		for _, rl := range accounts {
+			if !slices.ContainsFunc(ProviderRings(rl, now), func(r RingSpec) bool { return r.State != RingUnknown }) {
+				unknown++
+			}
+		}
+		if unknown > 0 && unknown < len(accounts) {
+			count += fmt.Sprintf(", %d not known", unknown)
+		}
+		parts = []string{ProviderName(accounts[0].ProviderID), count}
 	}
 	rings := SharedRings(accounts, now)
 	for _, ring := range rings {
