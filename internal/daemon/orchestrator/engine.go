@@ -244,6 +244,7 @@ type Engine struct {
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
 	updating   map[string]chan time.Time // Closed when the provider's program is replaced.
+	waitUpdate map[string]int            // Starts that wait for that, by thread.
 
 	// Messages that the user is asked about, see ask_to_send.go.
 	asksMu       sync.Mutex
@@ -563,6 +564,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		sessions:           make(map[string]*activeSession),
 		starting:           make(map[string]int),
 		updating:           make(map[string]chan time.Time),
+		waitUpdate:         make(map[string]int),
 		closing:            make(chan struct{}),
 		rested:             make(map[string]restedSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -3410,7 +3412,14 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
-	defer e.countStart(adapter.DriverID())() // Until the turn itself counts.
+	// An open session gets no turn either while its program is replaced. From here
+	// on the start counts, until the turn itself does.
+	started, err := e.beginStart(ctx, adapter.DriverID(), thread.ID, p.RunID)
+	if err != nil {
+		e.startFailed(ctx, thread, p, "", err)
+		return nil
+	}
+	defer started()
 	step("checked")
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
 	as, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{startsRun: p.RunID})
@@ -4975,7 +4984,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
-		e.liveFactsChanged(ctx, as)
+		e.liveFactsChanged(ctx, as.threadID)
 
 	case provider.EventProviderRetry:
 		e.noteRetry(ctx, as, ev.ProviderRetry)

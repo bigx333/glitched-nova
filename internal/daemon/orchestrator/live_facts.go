@@ -13,6 +13,9 @@ import (
 // AddLiveFacts says of a thread of this machine what its agent waits for.
 func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 	th.Retry, th.Background = nil, nil
+	e.sessionsMu.Lock()
+	th.WaitsForUpdate = e.waitUpdate[th.ID] > 0
+	e.sessionsMu.Unlock()
 	as := e.session(th.ID)
 	if as == nil {
 		return
@@ -36,8 +39,8 @@ func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 }
 
 // liveFactsChanged has the apps read the thread again.
-func (e *Engine) liveFactsChanged(ctx context.Context, as *activeSession) {
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ThreadID: as.threadID})
+func (e *Engine) liveFactsChanged(ctx context.Context, threadID string) {
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, threadID, protocol.HintScopes{ThreadID: threadID})
 }
 
 // noteRetry notes that the provider is asked again or, with nil, that it has
@@ -50,6 +53,6 @@ func (e *Engine) noteRetry(ctx context.Context, as *activeSession, r *protocol.P
 	}
 	as.mu.Unlock()
 	if changed {
-		e.liveFactsChanged(ctx, as)
+		e.liveFactsChanged(ctx, as.threadID)
 	}
 }

@@ -215,7 +215,7 @@ func takeRunState(th *protocol.Thread, c protocol.Thread) {
 	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.ContinuesSoon, c.LastRunLimit, c.LastRunStartedAt, c.LastError
 	th.NeedsAttention, th.AttentionReason, th.AnsweredAt = c.NeedsAttention, c.AttentionReason, c.AnsweredAt
 	th.WaitingMessage, th.Todos = c.WaitingMessage, c.Todos
-	th.Retry, th.Background = c.Retry, c.Background
+	th.Retry, th.WaitsForUpdate, th.Background = c.Retry, c.WaitsForUpdate, c.Background
 	th.LastTurnEndedAt, th.LastMessageAt, th.UpdatedAt = c.LastTurnEndedAt, c.LastMessageAt, c.UpdatedAt
 	if c.Subagent != nil && th.Subagent != nil {
 		sub := *th.Subagent
@@ -231,7 +231,7 @@ func stopRunState(th *protocol.Thread) {
 		th.Status = protocol.ThreadStatusIdle
 	}
 	th.ActiveRunID, th.LivePermissionMode, th.ContinuesSoon = "", "", false
-	th.Retry, th.Background = nil, nil
+	th.Retry, th.WaitsForUpdate, th.Background = nil, false, nil
 	if th.WaitingMessage == protocol.MessageComing {
 		th.WaitingMessage = protocol.MessageHeld
 	}

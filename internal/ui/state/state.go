@@ -3979,7 +3979,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			started := deltaTime(d)
 			th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", false, nil, &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
-			th.Retry = nil
+			th.Retry, th.WaitsForUpdate = nil, false
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -4035,7 +4035,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 				th.Subagent = &summary
 			}
-			th.ActiveRunID, th.Retry = "", nil
+			th.ActiveRunID, th.Retry, th.WaitsForUpdate = "", nil, false
 			th.Status = nextStatus
 			if d.RunEnd != nil {
 				ended := deltaTime(d)

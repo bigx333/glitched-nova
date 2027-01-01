@@ -295,6 +295,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		pendingLaunch bool
 		waitsForUser  bool
 		retry         protocol.ProviderRetry
+		updates       bool
 	}
 	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
 		st.Track(state.DomainThreads, state.DomainData)
@@ -305,7 +306,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		if th != nil {
 			m.status = th.Status
 			m.activeRunID = th.ActiveRunID
-			m.waitsForUser = st.WaitsForUser(th)
+			m.waitsForUser, m.updates = st.WaitsForUser(th), th.WaitsForUpdate
 			if th.Retry != nil {
 				m.retry = *th.Retry
 			}
