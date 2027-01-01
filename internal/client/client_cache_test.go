@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -440,9 +441,10 @@ func TestCachedRunUsesOldestLoadedBoundary(t *testing.T) {
 	p.BeforeID = ""
 	save(newer)
 	p.Limit = 2
+	small.Span = 1 // The app counts the steps if the hub doesn't.
 	got, ok := c.LoadThreadHistory(ctx, "hub", p)
 	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 || got.Earlier[0] != small {
-		t.Fatalf("expected one failure before b: %+v", got)
+		t.Fatalf("expected one failure before b: %+v", got.Earlier)
 	}
 	p.BeforeItems = &small.TurnItemCursor
 	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{a}})
@@ -493,9 +495,90 @@ func TestCacheJoinsLatePageAtCurrentStep(t *testing.T) {
 	p.BeforeID, p.Limit, p.ExtendSteps = "", 3, nil
 	got, ok := c.LoadThreadHistory(ctx, "hub", p)
 	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 {
-		t.Fatalf("incomplete saved history: %+v", got)
+		t.Fatalf("incomplete saved history: %+v", got.Earlier)
 	}
 	if g := got.Earlier[0]; g.ThroughID != "m2" || g.Limit != 2 || g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
 		t.Fatalf("stale saved extension: %+v", g)
+	}
+}
+
+// A copy that an app stored before the hub counted the steps can lack some without
+// a sign of it. It is read again once, and then has the place where they are missing.
+func TestCopyWithMissingStepsRepairsItself(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), ClientCacheFileName)
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true}
+	step := func(from, to int) (items []protocol.TurnItem) {
+		for i := from; i < to; i++ {
+			items = append(items, protocol.TurnItem{ID: fmt.Sprintf("s%02d", i), ThreadID: "t", RunID: "r", MessageID: "m", Ordinal: i, Phase: protocol.TurnPhaseDone, CreatedAt: time.Unix(1, 0)})
+		}
+		return items
+	}
+	page := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", RunID: "r", CreatedAt: time.Unix(1, 0)}}, HighSeq: 7}
+	open := func() *ClientCache {
+		t.Helper()
+		c, err := OpenClientCache(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	load := func(c *ClientCache) protocol.MessageListResult {
+		t.Helper()
+		got, ok := c.LoadThreadHistory(ctx, "hub", p)
+		if !ok {
+			t.Fatal("no copy")
+		}
+		return got
+	}
+	save := func(c *ClientCache, p protocol.MessageListParams, res protocol.MessageListResult) {
+		t.Helper()
+		if err := c.SaveThreadHistory(ctx, "hub", p, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c := open()
+	holed := page
+	holed.TurnItems = slices.Concat(step(0, 10), step(25, 40))
+	save(c, p, holed)
+	if _, err := c.db.Execute(ctx, `PRAGMA user_version = 0`); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	c = open()
+	if got := load(c); got.HighSeq != 0 || len(got.TurnItems) != 25 {
+		t.Fatalf("the old copy is at %d with %d steps", got.HighSeq, len(got.TurnItems))
+	}
+	var gap protocol.EarlierItems
+	for _, it := range step(0, 30) {
+		gap.Add(it)
+	}
+	gap.BeforeItemID, gap.ThroughID, gap.Limit, gap.Span, gap.At = "s30", "m", 1, 30, 30
+	latest := page
+	latest.TurnItems, latest.Earlier = step(30, 40), []protocol.EarlierItems{gap}
+	save(c, p, latest)
+	c.Close()
+	c = open()
+	defer c.Close()
+	got := load(c)
+	if got.HighSeq != 7 || len(got.TurnItems) != 25 || len(got.Earlier) != 1 || got.Earlier[0].Rows != 15 || got.Earlier[0].BeforeItemID != "s30" {
+		t.Fatalf("after reading it again: at %d, %d steps, gaps %+v", got.HighSeq, len(got.TurnItems), got.Earlier)
+	}
+	load1 := p
+	load1.BeforeItems = &got.Earlier[0].TurnItemCursor
+	save(c, load1, protocol.MessageListResult{TurnItems: step(0, 30)})
+	if got = load(c); len(got.TurnItems) != 40 || len(got.Earlier) != 0 {
+		t.Fatalf("after loading them: %d steps, gaps %+v", len(got.TurnItems), got.Earlier)
+	}
+
+	// An older hub gives no counts. The app then works them out.
+	save(c, p, page)
+	save(c, p, holed)
+	gap.Span, gap.At = 0, 0
+	latest.Earlier = []protocol.EarlierItems{gap}
+	save(c, p, latest)
+	if got = load(c); got.HighSeq != 7 || len(got.Earlier) != 1 || got.Earlier[0].Rows != 15 {
+		t.Fatalf("with an older hub the copy is at %d, gaps %+v", got.HighSeq, got.Earlier)
 	}
 }

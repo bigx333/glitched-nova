@@ -29,7 +29,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	}
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, BeforeRunID: msgs[0].RunID, Limit: olderMessagesPage, PageTurnItems: true}
 	for _, gap := range s.EarlierSteps[threadID] {
-		if gap.RunID != "" && gap.RunID == msgs[0].RunID {
+		if gap.RunID != "" && gap.RunID == msgs[0].RunID && !s.hasStep(threadID, gap.FirstID) { // else it isn't the run's first steps
 			// Keep the original window even if the chat has grown.
 			if gap.BeforeID == "" && gap.ThroughID == "" {
 				gap.Limit = len(msgs)
@@ -103,6 +103,10 @@ func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) p
 	return p
 }
 
+func (s *AppState) hasStep(threadID, id string) bool {
+	return slices.ContainsFunc(s.ActiveTurnItems[threadID], func(it protocol.TurnItem) bool { return it.ID == id })
+}
+
 // stepLoad is a read of earlier steps: under way, or why it failed.
 type stepLoad struct {
 	busy   bool
@@ -165,6 +169,9 @@ func (s *AppState) LoadEarlierItems(threadID, firstID string, added func()) {
 			s.stepLoads[key] = stepLoad{failed: err.Error(), stream: s.ThreadStreamSeq(threadID)}
 			return
 		}
+		// The reply goes up to the gap's end, and says what is left of it.
+		page.Earlier = gaps[i].Rest(page)
+		s.EarlierSteps[threadID] = slices.Delete(slices.Clone(gaps), i, i+1)
 		s.mergeOlderSteps(threadID, page)
 		if added != nil {
 			added()
@@ -172,8 +179,21 @@ func (s *AppState) LoadEarlierItems(threadID, firstID string, added func()) {
 	})
 }
 
-// Coalesce updates that arrive during a read, including one final read
-// for changes made while the first reply was already on its way.
+// pageOfStep returns the page that has a step which isn't here, as it changed: that
+// of gap, which may lack it, or the newest one if its message came after that.
+func (s *AppState) pageOfStep(threadID string, gap protocol.EarlierItems, messageID string) protocol.TurnItemCursor {
+	msgs, before := s.ActiveMessages[threadID], s.stepWindow(threadID, gap.TurnItemCursor).BeforeID
+	end := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == before })
+	if end < 0 || slices.ContainsFunc(msgs[:end], func(m protocol.Message) bool { return m.ID == messageID }) ||
+		messageID == "" && !slices.ContainsFunc(msgs[end:], func(m protocol.Message) bool { return m.RunID == gap.RunID }) {
+		return gap.TurnItemCursor // A step without a message goes with the last one of the run.
+	}
+	return protocol.TurnItemCursor{RunID: gap.RunID}
+}
+
+// refreshSteps reads the page of cursor again. Updates that arrive during a read
+// are coalesced, including one final read for changes made while the first reply
+// was already on its way.
 func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor) {
 	if _, busy := s.refreshingSteps[cursor]; busy {
 		s.refreshingSteps[cursor] = true
@@ -191,23 +211,24 @@ func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor)
 		page, err = hub.ListMessages(ctx, p)
 		return err
 	}, func(err error) {
-		again := s.refreshingSteps[cursor]
-		delete(s.refreshingSteps, cursor)
-		if err != nil || page.Unchanged || read.Age(page) != PageCurrent {
+		age := read.Age(page)
+		if age == PageObsolete || age == PageRemoved {
+			if read.epoch == s.HubEpoch() {
+				delete(s.refreshingSteps, cursor)
+			}
 			return
 		}
-		if p.BeforeID == "" {
-			read.Apply(page)
-		} else {
-			gaps := s.EarlierSteps[threadID]
-			i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
-			if i < 0 {
-				return
+		again := s.refreshingSteps[cursor]
+		delete(s.refreshingSteps, cursor)
+		if err == nil && !page.Unchanged && age == PageCurrent {
+			if p.BeforeID == "" {
+				read.Apply(page)
+			} else {
+				s.mergeOlderSteps(threadID, page)
+				s.TouchThreadMessages(threadID)
 			}
-			s.mergeOlderSteps(threadID, page)
-			s.TouchThreadMessages(threadID)
 		}
-		if again {
+		if again { // also after an error, as those steps come from nowhere else
 			s.refreshSteps(threadID, cursor)
 		}
 	})

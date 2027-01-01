@@ -143,3 +143,43 @@ func TestPhoneEarlierStepsAsARowOpens(t *testing.T) {
 		t.Fatalf("%d reads", len(hub.Reads))
 	}
 }
+
+// A turn goes on while the reader is up in it, and the app isn't told of some of
+// its calls. They load as the reader comes by, and those on screen stay there.
+func TestPhoneLongTurnWhileScrolledUp(t *testing.T) {
+	hub := stepstest.New(toolsThread, 1, 200)
+	st, tt := phoneSteps(t, hub)
+	tapByLabel(t, tt, "Ran 200 commands")
+	scroll := func(dy float32) {
+		for range 200 {
+			if missingSteps(st) == 0 {
+				return
+			}
+			tt.Scroll(ui.Point{X: 190, Y: 400}, 0, dy)
+			tt.Frame()
+			hub.Settle(t, tt, 120, 640, "Step")
+		}
+	}
+	scroll(-500)
+	for range 2 {
+		changeChat(st, tt, func() {
+			hub.Work(st, 20, true)
+			hub.Work(st, 120, false)
+		})
+		changeChat(st, tt, func() { hub.Open(st, toolsThread) })
+		if ids := hub.Unmarked(st, toolsThread); len(ids) > 0 {
+			t.Fatalf("lacks %v without knowing it, gaps %+v", ids, st.EarlierSteps[toolsThread])
+		}
+		hub.Settle(t, tt, 120, 640, "Step")
+	}
+	scroll(500)
+	scroll(-500)
+	if n := len(st.TurnItemsFor(toolsThread)); missingSteps(st) != 0 || n != 480 {
+		t.Fatalf("%d of 480 steps, gaps %+v: %q", n, st.EarlierSteps[toolsThread], tt.Texts())
+	}
+	for i := range 480 {
+		if it := st.TurnItemsFor(toolsThread)[i]; it.Ordinal != i {
+			t.Fatalf("step %d is at %d", it.Ordinal, i)
+		}
+	}
+}

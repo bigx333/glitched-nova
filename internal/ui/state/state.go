@@ -2782,8 +2782,26 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			}
 		}
 	}
+	// The steps of messages that went above go too, and where some are missing
+	// among them. Else they would show as steps of this run that are here.
+	gone := make(map[string]bool)
+	for _, m := range existing {
+		gone[m.ID] = true
+	}
+	here := make(map[string]bool)
+	for _, m := range merged {
+		here[m.ID] = true
+		delete(gone, m.ID)
+	}
+	went := func(it protocol.TurnItem) bool {
+		// A live step can be of a message that never got here.
+		return gone[it.MessageID] || len(gone) > 0 && joins == 0 && it.MessageID != "" && !here[it.MessageID] && it.CreatedAt.Before(oldestIncoming)
+	}
 	var earlier []protocol.EarlierItems
 	for _, gap := range s.EarlierSteps[threadID] {
+		if gone[gap.ThroughID] || gone[gap.BeforeID] || len(gone) > 0 && (joins == 0 || gap.BeforeID == merged[0].ID) {
+			continue
+		}
 		if partial[gap.RunID] || olderMsgIDs[gap.MessageID] || gap.MessageID == "" && olderRunIDs[gap.RunID] {
 			earlier = append(earlier, gap)
 		}
@@ -2792,7 +2810,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	// IDs too, so a late page cannot overwrite a newer live update.
 	var saved []protocol.TurnItem
 	for _, cur := range s.ActiveTurnItems[threadID] {
-		if partial[cur.RunID] || cur.ID != "" && incoming[cur.ID] ||
+		if partial[cur.RunID] && !went(cur) || cur.ID != "" && incoming[cur.ID] ||
 			cur.Phase == protocol.TurnPhaseRunning || cur.Phase == protocol.TurnPhaseForming ||
 			len(older) > 0 && ((cur.MessageID != "" && olderMsgIDs[cur.MessageID]) ||
 				(cur.MessageID == "" && cur.RunID != "" && olderRunIDs[cur.RunID]) ||
@@ -2800,7 +2818,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			saved = append(saved, cur)
 		}
 	}
-	res.MergeSteps(saved, earlier)
+	res.MergeSteps(saved, earlier, merged...)
 	s.ActiveTurnItems[threadID], s.EarlierSteps[threadID] = res.TurnItems, res.Earlier
 
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
@@ -2957,7 +2975,7 @@ func (s *AppState) mergeOlderSteps(threadID string, page protocol.MessageListRes
 	if threadID == "" || len(page.TurnItems)+len(page.Earlier) == 0 {
 		return
 	}
-	page.MergeSteps(s.ActiveTurnItems[threadID], s.EarlierSteps[threadID])
+	page.MergeSteps(s.ActiveTurnItems[threadID], s.EarlierSteps[threadID], s.ActiveMessages[threadID]...)
 	s.ActiveTurnItems[threadID], s.EarlierSteps[threadID] = page.TurnItems, page.Earlier
 	s.Touch(DomainMessages)
 }
@@ -4194,9 +4212,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else {
 			// The delta has no creation position. An unseen ID in a partial
 			// run may already be counted, even if its phase just changed.
-			for _, gap := range s.EarlierSteps[tid] {
+			for _, gap := range slices.Backward(s.EarlierSteps[tid]) {
 				if gap.RunID == d.RunID && (gap.Mixed || gap.MessageID == "" || ta.MessageID == "" || gap.MessageID == ta.MessageID) {
-					s.refreshSteps(tid, gap.TurnItemCursor)
+					s.refreshSteps(tid, s.pageOfStep(tid, gap, ta.MessageID))
 					return
 				}
 			}

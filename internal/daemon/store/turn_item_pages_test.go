@@ -495,3 +495,31 @@ func TestEarlierStepsLoadAfterAnOldStepEnds(t *testing.T) {
 		t.Fatalf("%d rows", rows)
 	}
 }
+
+// A gap says how many steps there are up to its end: on its page, with those sent
+// apart, and in the whole run.
+func TestGapCountsSteps(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	th := must(st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Counts"}))(t)
+	for i, m := range []string{"old", "replaced", "new"} {
+		must(st.writer.Execute(ctx, `INSERT INTO messages(id,thread_id,run_id,role,is_active,created_at,updated_at)
+			VALUES(?,?,'run','assistant',?,?,1)`, m, th.ID, m != "replaced", i*1000+1))(t)
+		must(st.writer.Execute(ctx, `WITH RECURSIVE calls(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM calls WHERE i<199)
+			INSERT INTO turn_items(id,thread_id,run_id,message_id,kind,phase,created_at,updated_at)
+			SELECT printf('%s%03d', ?, i),?,'run',?,'command',CASE i WHEN 5 THEN 'running' ELSE 'done' END,?+i,1 FROM calls`, m, th.ID, m, i*1000+2))(t)
+	}
+	p := protocol.MessageListParams{ThreadID: th.ID, Limit: 1, PageTurnItems: true}
+	page := must(st.ListMessages(ctx, p))(t)
+	for len(page.Earlier) > 0 {
+		g := page.Earlier[0]
+		end := 0
+		if _, err := fmt.Sscanf(g.BeforeItemID, "new%d", &end); err != nil || g.FirstID != "new000" || g.Span != end || g.At != 200+end {
+			t.Fatalf("wrong counts: %+v", g)
+		}
+		p.BeforeItems = &g.TurnItemCursor
+		page = must(st.ListMessages(ctx, p))(t)
+	}
+	if p.BeforeItems == nil {
+		t.Fatal("no gap")
+	}
+}
