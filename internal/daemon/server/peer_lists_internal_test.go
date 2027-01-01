@@ -20,7 +20,6 @@ import (
 func TestSlowMachineKeepsItsThreads(t *testing.T) {
 	t.Parallel()
 	hub, cli := startInternalHub(t)
-	hub.threadsElsewhereTimeout = 200 * time.Millisecond
 	now := time.Now().UTC()
 	all := []protocol.Thread{
 		{ID: "chat", Kind: protocol.ThreadKindThread, Title: "Chat", UpdatedAt: now},
@@ -30,6 +29,14 @@ func TestSlowMachineKeepsItsThreads(t *testing.T) {
 	}
 	const fine, slow, refuses = 0, 1, 2
 	var is atomic.Int32
+	// Only a slow machine may run out of time: a fast answer can take a while too.
+	set := func(how int32) {
+		is.Store(how)
+		hub.threadsElsewhereTimeout = 0
+		if how == slow {
+			hub.threadsElsewhereTimeout = 200 * time.Millisecond
+		}
+	}
 	url, tok := startFakePeerWS(t, "peer", func(ctx context.Context, req protocol.Request) (any, error) {
 		if req.Method != protocol.MethodThreadList {
 			return protocol.OKResult{OK: true}, nil
@@ -82,12 +89,12 @@ func TestSlowMachineKeepsItsThreads(t *testing.T) {
 		}
 	}
 	lists("fine", 0, []string{"chat", "older"}, []string{"captain"})
-	is.Store(slow)
+	set(slow)
 	lists("slow", 0, []string{"chat", "older"}, []string{"captain"})
 	lists("slow, only one asked for", 1, []string{"chat"}, []string{"captain"})
-	is.Store(refuses)
+	set(refuses)
 	lists("refuses", 0, []string{}, []string{})
-	is.Store(fine)
+	set(fine)
 	all = all[:1]
 	lists("fine again, with fewer", 0, []string{"chat"}, []string{})
 }
@@ -97,7 +104,6 @@ func TestSlowMachineKeepsItsThreads(t *testing.T) {
 func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 	t.Parallel()
 	hub, cli := startInternalHub(t)
-	hub.threadsElsewhereTimeout = 200 * time.Millisecond
 	now := time.Now().UTC()
 	thread := func(id string, kind protocol.ThreadKind, age time.Duration) protocol.Thread {
 		return protocol.Thread{ID: id, Kind: kind, Title: id, CreatedAt: now.Add(-age), UpdatedAt: now.Add(-age)}
@@ -132,6 +138,11 @@ func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		slow, all = isSlow, threads
+		// As in TestSlowMachineKeepsItsThreads.
+		hub.threadsElsewhereTimeout = 0
+		if isSlow {
+			hub.threadsElsewhereTimeout = 200 * time.Millisecond
+		}
 	}
 	list := func(p protocol.ThreadListParams, want ...string) {
 		t.Helper()
