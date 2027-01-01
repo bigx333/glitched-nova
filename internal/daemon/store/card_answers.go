@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 )
@@ -52,6 +56,9 @@ const sentToRun = `CASE answer_via WHEN runtime_requests.id THEN runtime_request
 // RunOfShownMessage.
 const answerShown = `NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = 'ans_' || runtime_requests.id AND m.is_active = 0)`
 
+// answerUnsent is an answer that the agent has yet to get, or to confirm.
+const answerUnsent = `answer_state IN ('owed', 'carry', 'sent')`
+
 // answerStateValue is what is stored of an answer's state, which it takes twice.
 // An answer isn't left for a tool call that ended since the caller looked.
 const answerStateValue = `CASE WHEN ? = 'awaited' AND answer_state != 'awaited' THEN 'owed' ELSE ? END`
@@ -77,6 +84,90 @@ func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState,
 		return "", ErrNotFound
 	}
 	return AnswerState(asString(rows.Values[0][0])), nil
+}
+
+// AnswerUnsent reports whether a card's answer is still to go out.
+func (s *Store) AnswerUnsent(ctx context.Context, id string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests WHERE id = ? AND `+answerUnsent+` AND `+answerShown, id)
+	return len(rows.Values) > 0, err
+}
+
+// VersionShown is a version of a message that the chat shows now, with the cards whose
+// unsent answers left the chat with the other version, or came back with this one.
+type VersionShown struct {
+	protocol.Message
+	Reopened, Closed []protocol.RuntimeRequest
+	// Expired can't be answered again: nobody waits for a permission anymore.
+	Expired []protocol.RuntimeRequest
+}
+
+// moveCardsConn has the cards of a thread follow their answers, before the messages off
+// leave the chat and those in on come back. An unsent answer that leaves opens its card
+// again, unless it is a version of the message groupID itself: the other version answers
+// the card then. If either comes back, the answer goes along with the next turn.
+func (v *VersionShown) moveCardsConn(ctx context.Context, db *sqlite.DB, threadID, groupID string, off, on []string) ([]sqlite.Statement, error) {
+	cards := func(where string, among []string) (out []protocol.RuntimeRequest, err error) {
+		rows, err := db.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND `+where+` ORDER BY created_at ASC`, threadID)
+		for _, r := range rows.Values {
+			if req := scanRuntimeRequest(r); slices.Contains(among, protocol.AnswerMessageID(req.ID)) {
+				out = append(out, req)
+			}
+		}
+		return out, err
+	}
+	leave, err := cards(answerUnsent+` AND EXISTS (SELECT 1 FROM messages m WHERE m.id = 'ans_' || runtime_requests.id AND m.is_active = 1)`, off)
+	if err != nil {
+		return nil, err
+	}
+	back, err := cards(`status = 'pending' AND resolution_json != ''`, on)
+	if err != nil {
+		return nil, err
+	}
+	now := nowUTC()
+	var stmts []sqlite.Statement
+	for _, req := range leave {
+		id := protocol.AnswerMessageID(req.ID)
+		switch {
+		case slices.Contains(on, id):
+		case id != groupID && (req.Kind == protocol.RequestKindClarify || req.Kind == protocol.RequestKindEnvRequest):
+			// The resolution stays, for when the answer comes back.
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'pending', answer_state = '', answer_via = '' WHERE id = ?`, Args: []any{req.ID}})
+			req.Status, req.Resolution, req.ResolvedAt = protocol.RequestStatusPending, nil, nil
+			v.Reopened = append(v.Reopened, req)
+		default:
+			if id != groupID {
+				v.Expired = append(v.Expired, req)
+			}
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET answer_state = 'carry' WHERE id = ?`, Args: []any{req.ID}})
+		}
+	}
+	for _, req := range back {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'resolved', resolved_at = ?, answer_state = 'carry' WHERE id = ?`, Args: []any{timeToInt64(now), req.ID}})
+		req.Status, req.ResolvedAt = protocol.RequestStatusResolved, &now
+		v.Closed = append(v.Closed, req)
+	}
+	if len(v.Reopened)+len(v.Closed) > 0 {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET updated_at = ?2, needs_attention = open.n, status = CASE
+				WHEN active_run_id != '' THEN status WHEN open.n AND status = 'idle' THEN 'waiting' WHEN NOT open.n AND status = 'waiting' THEN 'idle' ELSE status END
+			FROM (SELECT EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ?1 AND status = 'pending') AS n) AS open WHERE id = ?1`,
+			Args: []any{threadID, timeToInt64(now)}})
+	}
+	return stmts, nil
+}
+
+// SetAsideAnswer gives the message of a card's last answer, which the chat doesn't show
+// anymore, an ID of its own, so that it doesn't stand for the new one.
+func SetAsideAnswer(threadID, id string) sqlite.Statement {
+	const other = ` = CASE %[1]s WHEN ?1 THEN ?2 ELSE %[1]s END`
+	var set []string
+	for _, column := range []string{"id", "parent_id", "edit_of_message_id", "version_group_id"} {
+		set = append(set, column+fmt.Sprintf(other, column))
+	}
+	return sqlite.Statement{
+		SQL: `UPDATE messages SET ` + strings.Join(set, ", ") + ` WHERE thread_id = ?3 AND ?1 IN (id, parent_id, edit_of_message_id, version_group_id)
+			AND (SELECT is_active FROM messages WHERE id = ?1) = 0`,
+		Args: []any{protocol.AnswerMessageID(id), "msg_" + uuid.NewString(), threadID},
+	}
 }
 
 // TakesLateAnswer reports whether a closed card is AnswerLost and its thread

@@ -2622,14 +2622,15 @@ func (s *Store) UserMessageAround(ctx context.Context, threadID string, at time.
 // EditMessageVersion creates a new branched version of a message in the same
 // version_group_id, deactivates previous versions and their downstream subtrees,
 // and activates the new edited version.
-func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditParams) (protocol.Message, error) {
+func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditParams) (VersionShown, error) {
 	if p.ThreadID == "" || p.MessageID == "" {
-		return protocol.Message{}, fmt.Errorf("%w: threadId and messageId are required", ErrInvalidInput)
+		return VersionShown{}, fmt.Errorf("%w: threadId and messageId are required", ErrInvalidInput)
 	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 	newID := "msg_" + uuid.NewString()
 	newBranchID := "br_" + uuid.NewString()
+	var out VersionShown
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id, attachments_json
@@ -2668,7 +2669,10 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 			return err
 		}
 
-		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+2)
+		stmts, err := out.moveCardsConn(ctx, writer, p.ThreadID, groupID, toDeactivate, nil)
+		if err != nil {
+			return err
+		}
 		for _, deactivateID := range toDeactivate {
 			stmts = append(stmts, sqlite.Statement{
 				SQL:  `UPDATE messages SET is_active = 0 WHERE id = ?`,
@@ -2697,19 +2701,21 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 		return err
 	})
 	if err != nil {
-		return protocol.Message{}, err
+		return VersionShown{}, err
 	}
-	return s.GetMessage(ctx, newID)
+	out.Message, err = s.GetMessage(ctx, newID)
+	return out, err
 }
 
 // SwitchMessageVersion activates the specified 1-based version within a message's
 // version group, deactivating sibling branches and restoring the chosen branch's
 // downstream conversation chain.
-func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (protocol.Message, error) {
+func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (VersionShown, error) {
 	if p.ThreadID == "" || p.MessageID == "" || p.Version <= 0 {
-		return protocol.Message{}, fmt.Errorf("%w: threadId, messageId, and positive version are required", ErrInvalidInput)
+		return VersionShown{}, fmt.Errorf("%w: threadId, messageId, and positive version are required", ErrInvalidInput)
 	}
 	var targetID string
+	var out VersionShown
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT version_group_id FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
 		if err != nil {
@@ -2744,7 +2750,10 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 			return err
 		}
 
-		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+len(toActivate))
+		stmts, err := out.moveCardsConn(ctx, writer, p.ThreadID, groupID, toDeactivate, toActivate)
+		if err != nil {
+			return err
+		}
 		for _, id := range toDeactivate {
 			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE messages SET is_active = 0 WHERE id = ?`, Args: []any{id}})
 		}
@@ -2755,9 +2764,10 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		return err
 	})
 	if err != nil {
-		return protocol.Message{}, err
+		return VersionShown{}, err
 	}
-	return s.GetMessage(ctx, targetID)
+	out.Message, err = s.GetMessage(ctx, targetID)
+	return out, err
 }
 
 // linkShownMessagesConn writes down which of the messages that are shown follows
@@ -3752,7 +3762,9 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 	if ef := asString(r[13]); ef != "" {
 		_ = unmarshalJSONString(ef, &req.EnvFields)
 	}
-	if res := asString(r[14]); res != "" {
+	if req.Status == protocol.RequestStatusPending {
+		req.ResolvedAt = nil // Of an answer that left the chat, see moveCardsConn.
+	} else if res := asString(r[14]); res != "" {
 		var rr protocol.RuntimeRequestResolution
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr

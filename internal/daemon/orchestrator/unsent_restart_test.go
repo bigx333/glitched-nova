@@ -502,6 +502,173 @@ func TestEditingAnAnswerBeforeTheAgentHasIt(t *testing.T) {
 	r.getsOnly("leave it")
 }
 
+// An edit while the agent takes a steered answer doesn't bring that answer again.
+func TestEditingASteeredAnswer(t *testing.T) {
+	for _, restarts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarts %v", restarts), func(t *testing.T) {
+			r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+			r.start()
+			card := r.card(protocol.RequestKindClarify, false)
+			r.mock.SetScripts()
+			r.answer(card.ID)
+			waitUntil(t, 5*time.Second, func() bool { _, steers := r.received(); return len(steers) == 1 }, "the answer isn't steered")
+			if _, err := r.st.WriteTx(t.Context(), []sqlite.Statement{store.AnswerSentProjection(card.ID, "steer")}); err != nil { // As if not confirmed yet.
+				t.Fatal(err)
+			}
+			r.edit(protocol.AnswerMessageID(card.ID), "leave it")
+			all := func() string { return strings.Join(r.told(), "\n") }
+			waitUntil(t, 5*time.Second, func() bool { return strings.Contains(all(), "leave it") }, "the edited answer isn't sent")
+			once := 1
+			if restarts {
+				r.waitIdle()
+				r.restart()
+				once = 0 // The new mock has recorded nothing of it.
+			}
+			r.send("thanks")
+			waitUntil(t, 5*time.Second, func() bool { return strings.Contains(all(), "thanks") }, "the next message isn't sent")
+			r.waitIdle()
+			if n := strings.Count(all(), cardAnswer); n != once {
+				t.Errorf("the agent got the old answer %d times, want %d: %q", n, once, r.told())
+			}
+		})
+	}
+}
+
+// open checks which cards wait for the user, in the store and for the thread.
+func (r *cardRig) open(want ...string) {
+	r.t.Helper()
+	ctx := context.Background()
+	reqs, err := r.st.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: r.th.ID, Status: protocol.RequestStatusPending})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var got []string
+	for _, req := range reqs {
+		got = append(got, req.ID)
+		if req.Resolution != nil || req.ResolvedAt != nil {
+			r.t.Errorf("an open card has an answer: %+v", req)
+		}
+	}
+	th, err := r.st.GetThread(ctx, r.th.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !slices.Equal(got, want) || th.NeedsAttention != (len(want) > 0) || (th.Status == protocol.ThreadStatusWaiting) != (len(want) > 0) {
+		r.t.Errorf("open cards %q, want %q; the thread is %s, needs the user: %v", got, want, th.Status, th.NeedsAttention)
+	}
+}
+
+// An answer that leaves the chat before the agent has it opens its card again.
+func TestAnUnsentAnswerThatLeavesTheChatOpensItsCard(t *testing.T) {
+	ctx := context.Background()
+	// The user answers two cards, and Nova ends before the agent has either.
+	begin := func(t *testing.T, kind protocol.RuntimeRequestKind) (r *cardRig, a, b protocol.RuntimeRequest) {
+		r = newCardRig(t, false)
+		a, b = r.card(protocol.RequestKindClarify, false), r.card(kind, false)
+		r.endAsItStarts(true, func() {
+			r.answer(a.ID)
+			if _, err := r.st.WriteTx(ctx, []sqlite.Statement{
+				{SQL: `UPDATE runtime_requests SET status = 'resolved', resolution_json = '{"decision":"allow","note":"about b"}', resolved_at = 1, answer_state = 'owed' WHERE id = ?`, Args: []any{b.ID}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.st.CreateMessage(ctx, protocol.Message{ID: protocol.AnswerMessageID(b.ID), ThreadID: r.th.ID, Role: protocol.RoleUser, Text: "about b"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return r, a, b
+	}
+	version := func(r *cardRig, a protocol.RuntimeRequest, n int) {
+		r.t.Helper()
+		if _, err := r.eng.SwitchMessageVersion(ctx, protocol.MessageSwitchVersionParams{ThreadID: r.th.ID, MessageID: protocol.AnswerMessageID(a.ID), Version: n}); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	again := protocol.RuntimeRequestResolution{Decision: "confirm", Note: "not that one"}
+
+	t.Run("answered again", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindClarify)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		r.shows("leave it")
+		r.open(b.ID)
+		r.restart()
+		r.open(b.ID)
+		r.resolve(b.ID, again)
+		r.gets("not that one")
+		r.open()
+		r.waitState(b.ID, store.AnswerDelivered)
+		if got := strings.Join(r.told(), "\n"); strings.Contains(got, "about b") {
+			t.Errorf("the agent got the old answer: %q", got)
+		}
+		version(r, a, 1) // The old chat still has the old answer.
+		if msg, err := r.st.GetMessage(ctx, protocol.AnswerMessageID(b.ID)); err != nil || !strings.Contains(msg.Text, "not that one") {
+			t.Errorf("the message of the new answer: %+v, %v", msg, err)
+		}
+		r.shows(cardAnswer, "about b")
+		r.open()
+	})
+	t.Run("dismissed", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindClarify)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		r.resolve(b.ID, protocol.RuntimeRequestResolution{Decision: "dismiss"})
+		r.open()
+		r.send("thanks")
+		r.gets("leave it", "The user dismissed your card", "thanks")
+	})
+	t.Run("comes back", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindClarify)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		version(r, a, 1)
+		r.shows(cardAnswer, "about b")
+		r.open()
+		version(r, a, 2)
+		r.open(b.ID)
+		version(r, a, 1)
+		r.restart() // It doesn't start a turn for what the user switched back to.
+		time.Sleep(150 * time.Millisecond)
+		if got := r.told(); len(got) > 0 {
+			t.Errorf("the agent got %q by itself", got)
+		}
+		r.send("thanks")
+		r.gets(cardAnswer, "about b", "thanks")
+		r.open()
+	})
+	t.Run("nobody waits for it", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindPermission)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		r.open()
+		list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(list.Messages, func(m protocol.Message) bool {
+			return protocol.IsNotice(m) && strings.Contains(m.Text, b.Title) && strings.Contains(m.Text, "didn't reach the agent")
+		}) {
+			t.Errorf("the chat doesn't say it: %+v", list.Messages)
+		}
+	})
+	t.Run("retried in an app that still shows it", func(t *testing.T) {
+		r, a, b := begin(t, protocol.RequestKindClarify)
+		r.edit(protocol.AnswerMessageID(a.ID), "leave it")
+		r.eng.StartEffectWorkers(ctx)
+		r.gets("leave it")
+		if _, err := r.eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: r.th.ID, MessageID: protocol.AnswerMessageID(b.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		r.gets("leave it", "about b")
+		r.shows("leave it", "about b") // As a message of its own.
+		r.open(b.ID)
+	})
+}
+
 // What the user does with a message that no agent got counts, not what it was.
 func TestChangingAMessageThatWasNeverSent(t *testing.T) {
 	ctx := context.Background()

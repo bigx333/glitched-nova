@@ -406,6 +406,18 @@ func (e *Engine) answerMessage(ctx context.Context, thread protocol.Thread, req 
 	return msg, err
 }
 
+// cardsMoved tells the apps of the cards whose unsent answers left the chat or came back,
+// and the user of those that can't be answered again.
+func (e *Engine) cardsMoved(ctx context.Context, v store.VersionShown) {
+	ctx = context.WithoutCancel(ctx)
+	for _, req := range slices.Concat(v.Reopened, v.Closed) {
+		e.publishRequest(ctx, req, protocol.HintUpdate, e.nowFn())
+	}
+	for _, req := range v.Expired {
+		e.insertNotice(ctx, req.ThreadID, "", "", fmt.Sprintf("Your answer to \"%s\" didn't reach the agent, and the agent no longer waits for it. If it still matters, write a message.", strings.TrimSpace(firstNonEmpty(req.Title, req.Description))))
+	}
+}
+
 // carryAnswers adds what the agent hasn't heard yet to a turn about to start.
 func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 	if p.CwdOverride != "" {
