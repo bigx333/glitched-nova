@@ -62,6 +62,8 @@ func TestMachineRequestNotSent(t *testing.T) {
 		{Method: protocol.MethodPRPushCreate},
 		{Method: protocol.MethodPRAutopilotSet},
 		{Method: protocol.MethodPRAutopilotTrigger},
+		{Method: protocol.MethodThreadRollback},
+		{Method: protocol.MethodThreadRollbackUndo},
 		{Method: protocol.MethodPRAction, Params: json.RawMessage(`{"action":"close"}`)},
 	} {
 		if got := unaryRPCError(req, client.NotSent(client.ErrConnectionLost)); got.Code == protocol.ErrCodeOutcomeUnknown {
@@ -77,6 +79,8 @@ func TestLostPullRequestRead(t *testing.T) {
 	for _, req := range []protocol.Request{
 		{Method: protocol.MethodPRAutopilotGet},
 		{Method: protocol.MethodPRAutopilotList},
+		{Method: protocol.MethodThreadRollbackPreview},
+		{Method: protocol.MethodThreadRollbackState},
 		{Method: protocol.MethodPRAction, Params: json.RawMessage(`{"action":"refresh"}`)},
 	} {
 		if got := unaryRPCError(req, client.ErrConnectionLost); got.Code != protocol.ErrCodeInternal {

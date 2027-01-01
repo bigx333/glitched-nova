@@ -528,6 +528,33 @@ func TestPhoneOffersToWakeForMessages(t *testing.T) {
 	}
 }
 
+// Over saved messages too, all of the reason shows: what to do is often its end.
+func TestPhoneShowsAllOfAFailedWake(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads[0].HostID, st.Threads[0].Status, st.Threads[0].ActiveRunID = "host-boat-1", protocol.ThreadStatusIdle, ""
+	why := strings.Repeat("The provider has no room for this machine right now. ", 5) + "Add credits, then wake it again."
+	st.Hosts[1].Status, st.Hosts[1].LastError = protocol.HostStatusError, "x"
+	st.Sandboxes[0].State = "stopped"
+	st.ActiveMessages[st.Threads[0].ID] = []protocol.Message{{ID: "m", ThreadID: st.Threads[0].ID, Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
+	sh := NewShell()
+	sh.openThread(st, st.Threads[0].ID)
+	tt := newPhoneTester(t, st, sh)
+	defer tt.Close()
+	tt.Frame()
+	short, ok := tt.Find("x")
+	if !ok {
+		t.Fatalf("no reason: %q", tt.Texts())
+	}
+	h := st.Hosts[1]
+	h.LastError = why
+	st.UpsertHost(h)
+	tt.Frame()
+	tt.Frame()
+	if long, ok := tt.Find(why); !ok || long.H < 5*short.H {
+		t.Errorf("the reason is %v high, a line %v", long.H, short.H)
+	}
+}
+
 // Without the hub, a chat that has no copy on the phone says so, and loads once
 // the hub is back.
 func TestPhoneSaysThatTheHubIsAway(t *testing.T) {

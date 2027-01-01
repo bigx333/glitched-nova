@@ -2576,7 +2576,7 @@ func (c *wsConn) unary(s *Server, req protocol.Request) func() {
 	}
 }
 
-// Only Git writes need the app to check what happened after a lost reply.
+// Only Git writes and rollbacks need the app to check what happened after a lost reply.
 // Older apps and sandboxes rely on internal for reads and queued messages.
 func unaryRPCError(req protocol.Request, err error) *protocol.RPCError {
 	if client.ConnectionLost(err) && !errors.Is(err, client.ErrNotSent) && isGitWrite(req) {
@@ -2590,7 +2590,8 @@ func isGitWrite(req protocol.Request) bool {
 	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush,
 		protocol.MethodPRCreate, protocol.MethodPRPushCreate, protocol.MethodPRComment,
 		protocol.MethodPRReview, protocol.MethodPRMerge, protocol.MethodPRMergeSeen,
-		protocol.MethodPRAutopilotSet, protocol.MethodPRAutopilotTrigger:
+		protocol.MethodPRAutopilotSet, protocol.MethodPRAutopilotTrigger,
+		protocol.MethodThreadRollback, protocol.MethodThreadRollbackUndo:
 		return true
 	case protocol.MethodPRAction:
 		p, err := decodeParams[protocol.PRActionParams](req.Params)

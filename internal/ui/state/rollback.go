@@ -325,21 +325,135 @@ func (s *AppState) rollBack(a rollbackAsk, p protocol.ThreadRollbackPreview) {
 			s.askToRollBack(a)
 			return
 		}
+		if answerLost(err) {
+			s.rollbackUnknown(err, "Rollback failed", "the files were rolled back", func() { s.checkRollback(a, p) })
+			return
+		}
 		if err != nil {
 			s.PushToast(ToastError, "Rollback failed", rpcMessage(err))
 			s.ReadRollbackUndo(threadID)
 			return
 		}
-		s.setRollbackUndo(threadID, res.Undo)
-		body := count(len(p.Files), "file") + " went back to the checkpoint."
-		if res.Undo != nil {
-			s.PushToastAction(ToastSuccess, "Rolled back", body, "Undo", func() { s.UndoRollback(threadID, res.Undo.ID, onRolledBack) })
-		} else {
-			s.PushToast(ToastSuccess, "Rolled back", body)
+		s.rolledBack(threadID, len(p.Files), res.Undo, onRolledBack)
+	})
+}
+
+func (s *AppState) rolledBack(threadID string, files int, undo *protocol.RollbackUndo, onRolledBack func()) {
+	s.setRollbackUndo(threadID, undo)
+	body := count(files, "file") + " went back to the checkpoint."
+	if undo != nil {
+		s.PushToastAction(ToastSuccess, "Rolled back", body, "Undo", func() { s.UndoRollback(threadID, undo.ID, onRolledBack) })
+	} else {
+		s.PushToast(ToastSuccess, "Rolled back", body)
+	}
+	if onRolledBack != nil {
+		onRolledBack()
+	}
+}
+
+// rollbackUnknown says that the connection was lost, and has check find out what
+// became of a rollback or its undo once it is back.
+func (s *AppState) rollbackUnknown(err error, failed, done string, check func()) {
+	said, now := false, false
+	kind, title, body := s.GitProblem(err, "rollback", failed, func() {
+		if now = true; said {
+			check()
 		}
-		if onRolledBack != nil {
-			onRolledBack()
-		}
+	})
+	if kind == ToastWarning {
+		body = "The connection was lost, so Nova can't tell yet whether " + done + ". It checks once the connection is back."
+	}
+	s.PushToast(kind, title, body)
+	if said = true; now {
+		check()
+	}
+}
+
+// whenReached runs read for the machine of a thread, or once that can answer.
+func (s *AppState) whenReached(threadID string, read func()) {
+	if host := s.threadHostID(threadID); s.hubAway() || s.MachineAsleep(host) {
+		s.gitReads = append(s.gitReads, gitRead{host, read})
+		return
+	}
+	read()
+}
+
+// checkRollback finds out what became of the rollback p that the user agreed to. It
+// only reads: the files may have changed since.
+func (s *AppState) checkRollback(a rollbackAsk, p protocol.ThreadRollbackPreview) {
+	s.whenReached(a.threadID, func() {
+		hub, run := s.OnHub(s.RunBackend)
+		seq := s.ThreadStreamSeq(a.threadID)
+		var now protocol.ThreadRollbackPreview
+		var left protocol.ThreadRollbackStateResult
+		run(RollbackTimeout, func(ctx context.Context) error {
+			// First what waits for a rollback that is still going.
+			if err := hub.Call(ctx, protocol.MethodThreadRollbackState, protocol.IDParams{ID: a.threadID}, &left); err != nil {
+				return err
+			}
+			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: a.threadID, CheckpointID: p.CheckpointID}, &now)
+		}, func(err error) {
+			if s.checkAgain(err, a.threadID, seq, func() { s.checkRollback(a, p) }) {
+				return
+			}
+			switch {
+			case err != nil:
+				s.PushToast(ToastWarning, "Check the files", "Nova couldn't find out whether they were rolled back: "+rpcMessage(err))
+			case len(now.Files) == 0:
+				s.rolledBack(a.threadID, len(p.Files), left.Undo, a.onRolledBack)
+				return
+			case now.State == p.State:
+				s.PushToast(ToastWarning, "Not rolled back", "The files are still as they were before.")
+			default:
+				s.PushToast(ToastWarning, "Check the files", "Some have changed since the connection was lost, so Nova can't tell whether they were rolled back.")
+			}
+			s.setRollbackUndo(a.threadID, left.Undo)
+		})
+	})
+}
+
+// checkAgain has a check whose answer was lost too run once more when the hub or the
+// machine is back, and reports whether it does.
+func (s *AppState) checkAgain(err error, threadID string, seq uint64, check func()) bool {
+	host := s.threadHostID(threadID)
+	rpc, _ := errors.AsType[*protocol.RPCError](err)
+	away := rpc != nil && rpc.Code == protocol.ErrCodeUnavailable && s.IsRemoteHost(host)
+	if err == nil || !away && !answerLost(err) && !errors.Is(err, ErrBackendUnavailable) {
+		return false
+	}
+	if s.ThreadStreamSeq(threadID) != seq && !s.hubAway() {
+		check() // It came back during the read.
+	} else {
+		s.gitReads = append(s.gitReads, gitRead{host, check})
+	}
+	return true
+}
+
+// checkUndo finds out what became of the undo of a rollback.
+func (s *AppState) checkUndo(threadID, undoID string, onUndone func()) {
+	s.whenReached(threadID, func() {
+		hub, run := s.OnHub(s.RunBackend)
+		seq := s.ThreadStreamSeq(threadID)
+		var left protocol.ThreadRollbackStateResult
+		run(RollbackTimeout, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodThreadRollbackState, protocol.IDParams{ID: threadID}, &left)
+		}, func(err error) {
+			if s.checkAgain(err, threadID, seq, func() { s.checkUndo(threadID, undoID, onUndone) }) {
+				return
+			}
+			s.setRollbackUndo(threadID, left.Undo)
+			switch {
+			case err != nil:
+				s.PushToast(ToastWarning, "Check the files", "Nova couldn't find out whether the rollback was undone: "+rpcMessage(err))
+			case left.Undo != nil && left.Undo.ID == undoID:
+				s.PushToast(ToastWarning, "Nothing was undone", "The files are still rolled back. You can undo it again.")
+			default:
+				s.PushToast(ToastWarning, "Check the files", "The rollback was probably undone: Nova doesn't offer to undo it any more.")
+				if onUndone != nil {
+					onUndone()
+				}
+			}
+		})
 	})
 }
 
@@ -353,6 +467,10 @@ func (s *AppState) UndoRollback(threadID, undoID string, onUndone func()) {
 		return hub.Call(ctx, protocol.MethodThreadRollbackUndo, protocol.ThreadRollbackUndoParams{ThreadID: threadID, UndoID: undoID}, nil)
 	}, func(err error) {
 		s.endRollback(threadID)
+		if answerLost(err) {
+			s.rollbackUnknown(err, "Nothing was undone", "the rollback was undone", func() { s.checkUndo(threadID, undoID, onUndone) })
+			return
+		}
 		s.ReadRollbackUndo(threadID) // There may be an earlier one.
 		if err != nil {
 			s.PushToast(ToastError, "Nothing was undone", rpcMessage(err))
@@ -396,6 +514,9 @@ func (s *AppState) gitChanged(threadID string, gc protocol.GitChangeDelta) {
 }
 
 func rpcMessage(err error) string {
+	if answerLost(err) {
+		return "The connection was lost. Try again once it is back."
+	}
 	var rpcErr *protocol.RPCError
 	if errors.As(err, &rpcErr) {
 		return cmp.Or(rpcErr.Message, err.Error())

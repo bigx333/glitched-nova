@@ -611,6 +611,34 @@ func TestAPickedAccessThatTheAgentCannotHaveIsRefused(t *testing.T) {
 	}
 }
 
+// A turn that began with Supervised can't get more, so the card offers none of it.
+func TestAPlanOfASupervisedTurnOffersNoMore(t *testing.T) {
+	const ask, edits, full = protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: ask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	card := eng.WithPlanAccess(req)[0]
+	for _, access := range []protocol.PermissionMode{ask, edits, full} {
+		why := card.PlanAccessProblem(access)
+		if (why == "") != (access == ask) {
+			t.Errorf("the card says %q of %s", why, access)
+		}
+		if access == ask {
+			continue
+		}
+		if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, access)); ok || err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: answered %v, %v, and the card says %q", access, ok, err, why)
+		}
+	}
+	if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, ask)); err != nil || !ok {
+		t.Errorf("supervised: %v, %v", ok, err)
+	}
+}
+
 // A refused switch leaves no process waiting on the answered card.
 func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	ctx := t.Context()

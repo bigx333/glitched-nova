@@ -122,8 +122,8 @@ func renderPlanAccess(st *state.AppState, req protocol.RuntimeRequest) {
 // PlanAccessDesc is what the choice of spec for the plan of req says, or why it
 // can't be picked.
 func PlanAccessDesc(req protocol.RuntimeRequest, spec AccessMode) (desc string, off bool) {
-	if spec.Mode == protocol.PermissionFullAccess && req.FullAccessProblem != "" {
-		return req.FullAccessProblem, true
+	if why := req.PlanAccessProblem(spec.Mode); why != "" {
+		return why, true
 	}
 	return spec.Desc, false
 }

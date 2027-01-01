@@ -235,8 +235,10 @@ func (e *Engine) toldOfRollback(thread protocol.Thread, t git.RollbackTarget, op
 }
 
 // RollbackState returns the undo of the thread's last rollback, nil if that
-// can't be undone, or not now.
+// can't be undone, or not now. It waits for a rollback or an undo that is going: an
+// app that lost the connection asks with it what became of that.
 func (e *Engine) RollbackState(ctx context.Context, threadID string) (*protocol.RollbackUndo, error) {
+	defer e.threadLocks.Lock(threadID)()
 	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
