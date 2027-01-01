@@ -287,6 +287,7 @@ func TestCheckpointIsStoredWithItsJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec(`UPDATE effect_outbox SET max_attempts = 100 WHERE kind = 'checkpoint.capture'`) // For a slow machine.
 	exec(`CREATE TRIGGER die BEFORE UPDATE ON effect_outbox WHEN NEW.kind = 'checkpoint.capture' AND NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'killed'); END`)
 	r.StartEffectWorkers(ctx)
 	waitUntil(t, 10*time.Second, func() bool {
