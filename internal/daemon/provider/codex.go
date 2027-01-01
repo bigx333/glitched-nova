@@ -1036,6 +1036,7 @@ type codexSession struct {
 
 	stateMu           sync.Mutex
 	providerSessionID string
+	copiedFrom        string // set before StartSession returns
 	activeRunID       string
 	activeTurnID      string
 	activeMessageID   string
@@ -1082,6 +1083,8 @@ func (s *codexSession) ProviderSessionID() string {
 	defer s.stateMu.Unlock()
 	return s.providerSessionID
 }
+
+func (s *codexSession) CopiedFrom() string { return s.copiedFrom }
 
 // SetPromptSuggestionsEnabled toggles Codex prompt prediction at runtime and
 // cancels any in-flight thread/sample call when disabled.
@@ -1345,9 +1348,18 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
+		if s.pooled() {
+			params["modelProvider"] = accountpool.CodexPoolProviderID
+		}
 		res, err = s.openThread(ctx, "thread/resume", params, config)
 		if err != nil {
-			return fmt.Errorf("codex thread/resume: %w", err)
+			if !s.changesSides(ctx, sid, err) {
+				return fmt.Errorf("codex thread/resume: %w", err)
+			}
+			if res, err = s.openThread(ctx, "thread/fork", params, config); err != nil {
+				return fmt.Errorf("codex thread/fork: %w", err)
+			}
+			s.copiedFrom = sid
 		}
 	} else {
 		params := map[string]any{
@@ -2473,7 +2485,28 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	})
 }
 
-// openThread starts or resumes the conversation with hub, the user's settings
+// changesSides reports whether Codex refused to resume the conversation sid because it
+// began outside the account pool and goes on in it, or the other way round. Codex ties
+// a conversation to its model provider; only a copy can have another.
+func (s *codexSession) changesSides(ctx context.Context, sid string, refusal error) bool {
+	if _, refused := errors.AsType[*codexRPCError](refusal); !refused || SaysSessionGone(refusal.Error()) {
+		return false
+	}
+	res, err := s.call(ctx, "thread/read", map[string]any{"threadId": sid, "includeTurns": false})
+	if err != nil {
+		return false
+	}
+	var read struct {
+		Thread struct {
+			ModelProvider string `json:"modelProvider"`
+		} `json:"thread"`
+	}
+	_ = json.Unmarshal(res, &read)
+	of := read.Thread.ModelProvider
+	return of != "" && (of == accountpool.CodexPoolProviderID) != s.pooled()
+}
+
+// openThread starts, resumes or copies the conversation with hub, the user's settings
 // there, and with Codex's plan tool, which newer versions leave out unless told.
 // The keys go here and not on the command line, where Codex exits on a key that it
 // doesn't know. A version that refuses them gets the call with one of the two, and

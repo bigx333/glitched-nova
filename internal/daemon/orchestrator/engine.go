@@ -4042,6 +4042,23 @@ func (e *Engine) isProviderSessionStale(threadID, providerID, sessionID string) 
 	return e.staleSessions[key][sessionID]
 }
 
+// followCopy has the thread go on in the copy that sess has made of the conversation
+// from, if it made one.
+func (e *Engine) followCopy(ctx context.Context, threadID string, sess provider.Session, from string) (copied bool, err error) {
+	c, ok := sess.(provider.Copier)
+	if !ok || c.CopiedFrom() == "" || c.CopiedFrom() != from {
+		return false, nil
+	}
+	to := sess.ProviderSessionID()
+	e.restedMu.Lock()
+	if kept, ok := e.rested[threadID]; ok && kept.sessionID == from {
+		kept.sessionID = to
+		e.rested[threadID] = kept
+	}
+	e.restedMu.Unlock()
+	return true, e.store.MoveConversation(ctx, threadID, from, to)
+}
+
 // latestProviderSessionID returns the most recent non-stale provider session ID
 // recorded on prior runs of threadID for providerID.
 func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, providerID string) string {
@@ -4382,10 +4399,17 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
-		// The agent couldn't load the conversation and began another one,
-		// which needs to be told what was said.
-		e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
-		resumeID = ""
+		if copied, err := e.followCopy(ctx, thread.ID, sess, resumeID); copied {
+			if err != nil { // This run still keeps the copy's ID.
+				log.Printf("orchestrator: move the conversation of thread %s: %v", thread.ID, err)
+			}
+			resumeID = got
+		} else {
+			// The agent couldn't load the conversation and began another one,
+			// which needs to be told what was said.
+			e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
+			resumeID = ""
+		}
 	}
 
 	as := &activeSession{

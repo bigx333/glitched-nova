@@ -597,7 +597,7 @@ type compactOutcome struct {
 }
 
 // compactConversation has the agent compact the conversation sessionID, in a
-// session of its own that never begins another one. asked is set when the
+// session of its own that never begins another one, except for a copy. asked is set when the
 // user wants it, and wanted is asked once more right before the agent is.
 func (e *Engine) compactConversation(ctx context.Context, adapter provider.ProviderAdapter, thread protocol.Thread, sessionID, model, instructions string, asked bool, wanted func() bool) (compactOutcome, error) {
 	var out compactOutcome
@@ -649,6 +649,9 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 		return out, err
 	}
 	defer func() { _ = sess.Close() }()
+	if _, err := e.followCopy(ctx, thread.ID, sess, sessionID); err != nil {
+		return out, err // Nobody would find the copy that is compacted.
+	}
 
 	// Somebody may have written, or turned this off, meanwhile.
 	if !wanted() {

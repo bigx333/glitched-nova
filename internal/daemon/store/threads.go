@@ -1839,6 +1839,16 @@ func (s *Store) InstructionsTold(ctx context.Context, threadID, sessionID string
 	return told.Sections, err
 }
 
+// MoveConversation has the thread go on in the conversation to, a copy of from: every
+// run of from, and what it was told, is then of to.
+func (s *Store) MoveConversation(ctx context.Context, threadID, from, to string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runs SET provider_session_id = ? WHERE thread_id = ? AND provider_session_id = ?`, Args: []any{to, threadID, from}},
+		{SQL: `UPDATE runs SET instructions_told = json_set(instructions_told, '$.session', ?) WHERE thread_id = ? AND instructions_told ->> '$.session' = ?`, Args: []any{to, threadID, from}},
+	})
+	return err
+}
+
 func runIsOver(status protocol.RunStatus) bool {
 	switch status {
 	case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
