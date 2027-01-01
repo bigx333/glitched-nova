@@ -147,7 +147,7 @@ func (v *VersionShown) moveCardsConn(ctx context.Context, db *sqlite.DB, threadI
 		switch {
 		case slices.Contains(on, id):
 		case id != groupID && (req.Kind == protocol.RequestKindClarify || req.Kind == protocol.RequestKindEnvRequest):
-			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'pending', answer_state = 'withdrawn', answer_via = '''' WHERE id = ?`, Args: []any{req.ID}})
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE runtime_requests SET status = 'pending', answer_state = 'withdrawn', answer_via = '' WHERE id = ?`, Args: []any{req.ID}})
 			req.Status, req.Resolution, req.ResolvedAt = protocol.RequestStatusPending, nil, nil
 			v.Reopened = append(v.Reopened, req)
 		default:

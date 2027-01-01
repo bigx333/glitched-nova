@@ -662,6 +662,9 @@ func TestAnUnsentAnswerThatLeavesTheChatOpensItsCard(t *testing.T) {
 		version(r, a, 1)
 		r.shows(cardAnswer, "about b")
 		r.open()
+		if rows, err := r.st.ReadQuery(ctx, `SELECT answer_via FROM runtime_requests WHERE id = ?`, b.ID); err != nil || fmt.Sprint(rows.Values) != "[[]]" {
+			t.Errorf("the answer still names what had sent it: %q, %v", rows.Values, err)
+		}
 		version(r, a, 2)
 		r.open(b.ID)
 		version(r, a, 1)

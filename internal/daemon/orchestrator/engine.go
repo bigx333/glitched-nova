@@ -3167,7 +3167,7 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 	// First, so that the agent can't confirm an answer once its card is open again.
 	if thread, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
 		return protocol.MessageSendResult{}, err
-	} else if original.Role == protocol.RoleUser && e.threadBusy(thread) && !e.retryingEnd(thread.ID) && !e.endingWait(thread.ID) {
+	} else if original.ThreadID == p.ThreadID && original.Role == protocol.RoleUser && e.threadBusy(thread) && !e.retryingEnd(thread.ID) && !e.endingWait(thread.ID) {
 		if err := e.interruptAndAwaitSettleLocked(ctx, thread); err != nil {
 			return protocol.MessageSendResult{}, err
 		}
