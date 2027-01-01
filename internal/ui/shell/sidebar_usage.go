@@ -234,11 +234,11 @@ func sidebarUsagePopButton(p theme.Palette, key, icon, text, label string, onCli
 	btn.OnClick(onClick)
 	btn.Children(func() {
 		ui.Dynamic(func() {
-			fg := p.TextSecondary
+			fg := theme.OnPopover(theme.Roles.TextSecondary)
 			if hovered.Get() {
-				fg = p.Text
+				fg = theme.OnPopover(theme.Roles.Text)
 			}
-			theme.Icon(icon, 12, fg)
+			theme.Icon(icon, 12, fg(p))
 		})
 		ui.Text(text).Style(s.SingleLine(true))
 	})

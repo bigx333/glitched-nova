@@ -689,7 +689,7 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 		theme.Divider()
 
 		// Lightbox content stage
-		ui.Column().Key("visual-lightbox-body").Style(
+		theme.SurfaceColumn(theme.Roles.Popover).Key("visual-lightbox-body").Style(
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.Height(s.Fill),
