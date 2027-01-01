@@ -635,6 +635,8 @@ func (a *BoatAdapter) Fork(ctx context.Context, creds map[string]string, id, nam
 			strings.Contains(strings.ToLower(apiErr.Message), "snapshot_data_expired") ||
 			strings.Contains(strings.ToLower(apiErr.Body), "snapshot_data_expired")) {
 			return protocol.SandboxInstance{}, fmt.Errorf("%w: %v", ErrSandboxNotFound, err)
+		} else if apiErr != nil {
+			apiErr.Size, apiErr.Exists = source.Size, true
 		}
 		return protocol.SandboxInstance{}, err
 	}
