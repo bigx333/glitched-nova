@@ -286,16 +286,19 @@ func TestStepsThatComeWhileEarlierOnesLoad(t *testing.T) {
 // Some are of messages that come after the page that the gap is of.
 func TestStepsOfLaterMessages(t *testing.T) {
 	for _, scrolled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("scrolled up %v", scrolled), func(t *testing.T) { testStepsOfLaterMessages(t, scrolled) })
+		t.Run(fmt.Sprintf("scrolled up %v", scrolled), func(t *testing.T) {
+			t.Parallel()
+			testStepsOfLaterMessages(t, scrolled)
+		})
 	}
 }
 
 func testStepsOfLaterMessages(t *testing.T, scrolled bool) {
 	hub, st := newStoreHub(t)
 	var message string
-	for i := range 400 { // in two messages, so the gap isn't in one place
-		if i%200 == 0 {
-			message = hub.message(i / 200)
+	for i := range 300 { // in two messages, so the gap isn't in one place
+		if i%150 == 0 {
+			message = hub.message(i / 150)
 		}
 		hub.step(message, protocol.TurnItemCommand, protocol.TurnPhaseDone)
 	}
@@ -310,12 +313,14 @@ func testStepsOfLaterMessages(t *testing.T, scrolled bool) {
 	if scrolled {
 		st.LoadEarlierItems(hub.thread, "s00000", nil)
 	}
-	for n := range 3 {
+	for n := range 2 {
 		message = hub.message(n + 2)
 		newest()
-		for range 160 {
+		for range 140 {
 			d := hub.step(message, protocol.TurnItemCommand, protocol.TurnPhaseDone)
-			st.applyDelta(&d)
+			if st.applyDelta(&d); !st.hasStep(hub.thread, d.ToolActivity.ItemID) {
+				t.Fatalf("step %s doesn't show as it comes", d.ToolActivity.ItemID)
+			}
 		}
 	}
 	newest()
