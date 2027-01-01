@@ -336,12 +336,17 @@ func (e *Engine) startAnswerTurnLocked(ctx context.Context, thread protocol.Thre
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	// startTurnLocked has made its run the thread's active one by then.
-	sent := sqlite.Statement{
+	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, answerSent(thread.ID, msg.ID))
+}
+
+// answerSent notes that the run that is to start has the answer of a message, if it is
+// one, so that no other brings it too. The run is the thread's active one by then.
+func answerSent(threadID, messageID string) sqlite.Statement {
+	id, _ := strings.CutPrefix(messageID, protocol.AnswerMessageID(""))
+	return sqlite.Statement{
 		SQL:  `UPDATE runtime_requests SET answer_state = 'sent', answer_via = (SELECT active_run_id FROM threads WHERE id = ?) WHERE id = ?`,
-		Args: []any{thread.ID, req.ID},
+		Args: []any{threadID, id},
 	}
-	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text, StartedBy: protocol.RunByUser}, providerID, modelID, effort, speed, mode, &msg, sent)
 }
 
 func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) error {
@@ -425,9 +430,7 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 			}
 			shown = append(shown, store.RunIsByUser(p.RunID))
 		}
-		if protocol.AnswerMessageID(req.ID) != p.UserMessageID { // That is p.Text.
-			texts = append(texts, cardAnswerText(req))
-		}
+		texts = append(texts, cardAnswerText(req))
 		// A message from an earlier try is this run's now, not history.
 		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, protocol.AnswerMessageID(req.ID)}})
 	}

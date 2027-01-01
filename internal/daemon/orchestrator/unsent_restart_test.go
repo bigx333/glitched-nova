@@ -64,7 +64,9 @@ func (r *cardRig) endAsItStarts(killed bool, begin func(), then ...func()) {
 		r.t.Cleanup(func() { _ = st.Close() })
 		r.st = st
 	}
+	caps := r.mock.Capabilities()
 	r.mock = provider.NewMockAdapter()
+	r.mock.SetCapabilities(caps)
 	r.eng = newCardEngine(r.t, r.st, r.mock)
 	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
 		r.t.Fatal(err)
@@ -192,6 +194,23 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("fix it")
 			r.shows("fix it")
 		})
+		run("message, tried again, then another", func(t *testing.T, r *cardRig) {
+			r.endAsItStarts(killed, func() { r.send("fix it") })
+			list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.endAsItStarts(killed, func() {
+				if _, err := r.eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: r.th.ID, MessageID: list.Messages[0].ID}); err != nil {
+					t.Error(err)
+				}
+				r.eng.StartEffectWorkers(ctx)
+			})
+			r.send("and test it")
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("fix it", "and test it")
+			r.shows("fix it", "and test it")
+		})
 		run("message, then another", func(t *testing.T, r *cardRig) {
 			r.endAsItStarts(killed, func() { r.send("fix it") })
 			r.send("and test it")
@@ -214,6 +233,14 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("the crew is done")
 			r.shows()
 		})
+		run("notification, then a message, then another", func(t *testing.T, r *cardRig) {
+			r.endAsItStarts(killed, func() { r.notify("the crew is done") })
+			r.send("go on")
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("the crew is done", "go on")
+			r.send("thanks")
+			r.gets("the crew is done", "go on", "thanks")
+		})
 		run("notification, twice", func(t *testing.T, r *cardRig) {
 			r.endAsItStarts(killed, func() { r.notify("the crew is done") })
 			r.endAsItStarts(killed, func() { r.eng.StartEffectWorkers(ctx) })
@@ -229,12 +256,18 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets(cardAnswer)
 			r.waitState(card.ID, store.AnswerDelivered)
 		})
+		run("answer, then a message", func(t *testing.T, r *cardRig) {
+			card := r.card(protocol.RequestKindClarify, false)
+			r.endAsItStarts(killed, func() { r.answer(card.ID) })
+			r.send("go on")
+			r.eng.StartEffectWorkers(ctx)
+			r.gets(cardAnswer)
+			r.gets("go on")
+			r.waitState(card.ID, store.AnswerDelivered)
+		})
 		run("message with an answer", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
-			r.eng.closed.Store(true) // So that the answer waits for the next turn.
-			r.answer(card.ID)
-			r.eng.closed.Store(false)
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsItStarts(killed, func() { r.send("fix it") }, func() { r.answer(card.ID) })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it", cardAnswer)
 			r.waitState(card.ID, store.AnswerDelivered)
@@ -444,6 +477,11 @@ func TestStopDuringAShutdownHoldsAfterIt(t *testing.T) {
 
 // Crew news stays unread until an agent has it, so nobody may send it a second time.
 func TestRestartWhileASessionStartsTellsCrewNewsOnce(t *testing.T) {
+	t.Run("by itself", func(t *testing.T) { testNewsOnce(t, false) })
+	t.Run("after a message", func(t *testing.T) { testNewsOnce(t, true) })
+}
+
+func testNewsOnce(t *testing.T, message bool) {
 	w := newNewsWorld(t)
 	starting, goOn := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -469,9 +507,19 @@ func TestRestartWhileASessionStartsTellsCrewNewsOnce(t *testing.T) {
 	if w.unread() != 1 {
 		t.Fatal("it counts as read")
 	}
-	w.start()
-	r := &cardRig{t: t, st: w.st, eng: w.eng, mock: w.mock, th: w.captain}
+	r := &cardRig{t: t, st: w.st, mock: provider.NewMockAdapter(), th: w.captain}
+	r.eng = newCardEngine(t, r.st, r.mock)
+	w.eng, w.mock = r.eng, r.mock
+	r.eng.EnableCaptainReactor().SetCoalesceWindow(5 * time.Millisecond)
+	if _, err := r.eng.RecoverOnBoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if message {
+		r.send("go on")
+	}
+	r.eng.StartEffectWorkers(context.Background())
 	waitUntil(t, 10*time.Second, func() bool { return len(r.told()) > 0 }, "the turn doesn't go on")
+	r.waitIdle() // The mock can lose what comes as its turn ends.
 	waitUntil(t, 10*time.Second, func() bool {
 		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID) // As the server does every few seconds.
 		return w.unread() == 0

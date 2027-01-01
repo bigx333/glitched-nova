@@ -1669,7 +1669,11 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 		return e.startNotificationTurnAsLocked(ctx, thread, uuid.NewString(), p.Text, p.AttachmentIDs, providerID, modelID, effort, speed, permMode, again.Notification,
 			notificationStart{commandID: commandID, continues: p.Continues, startedBy: p.StartedBy, news: again.News, inPlaceOf: inPlaceOf})
 	}
-	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf)
+	var also []sqlite.Statement
+	if again != nil {
+		also = append(also, answerSent(thread.ID, existingUserMsg.ID))
+	}
+	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf, also...)
 }
 
 // settingsNamedIn is what p asks to change in its thread, where it runs with modelID
