@@ -1240,6 +1240,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	host.HasToken = host.HasToken || newToken
 
 	pc.mu.Lock()
+	// It may be lost again, which OnStateChange has told already. From here on that waits.
+	if cli.State() != client.StateConnected {
+		pc.mu.Unlock()
+		_ = initialStream.Cancel()
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(unreached(host, client.ErrConnectionLost))
+	}
 	pc.status = protocol.HostStatusOnline
 	pc.latencyMs = login.latencyMs
 	pc.lastError = ""

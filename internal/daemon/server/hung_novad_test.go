@@ -43,8 +43,10 @@ func TestAHungNovadIsNoticed(t *testing.T) {
 		return got.Status == protocol.HostStatusError && strings.Contains(got.LastError, "isn't answering")
 	}
 	waitUntil(t, "the hub to say that it isn't answering", says)
-	_, err = h.cli.HostConnect(ctx, h.hostID) // The user tries it meanwhile.
-	if err == nil || !says() {
+	tryCtx, stop := context.WithTimeout(t.Context(), time.Minute) // It waits for up to two dials.
+	defer stop()
+	_, err = h.cli.HostConnect(tryCtx, h.hostID) // The user tries it meanwhile.
+	if err == nil || tryCtx.Err() != nil || !says() {
 		t.Errorf("connect: %v, and then %s %q", err, row().Status, row().LastError)
 	}
 	if q := h.waiting(); len(q) != 1 || q[0].Text != "two" {

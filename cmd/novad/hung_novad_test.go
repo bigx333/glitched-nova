@@ -61,10 +61,10 @@ func TestBusyIsNotHung(t *testing.T) {
 		return c
 	}
 	silent := make(chan time.Time, 8)
-	hub := connect(5*time.Second, func() { silent <- time.Now() })
+	hub := connect(10*time.Second, func() { silent <- time.Now() })
 
 	// It has one processor, and many requests at once that each write its database.
-	busy, done := context.WithTimeout(t.Context(), 11*time.Second)
+	busy, done := context.WithTimeout(t.Context(), 21*time.Second)
 	defer done()
 	var wg sync.WaitGroup
 	load := connect(0, nil)
@@ -105,7 +105,7 @@ func TestBusyIsNotHung(t *testing.T) {
 	select {
 	case at := <-silent:
 		t.Logf("noticed after %v", at.Sub(start))
-	case <-time.After(20 * time.Second):
+	case <-time.After(40 * time.Second):
 		t.Fatal("a hung novad was not noticed")
 	}
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {

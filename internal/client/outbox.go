@@ -64,6 +64,7 @@ func (o *outbox) drop(m *outMessage) bool {
 		}
 	}
 	o.queue = slices.Delete(o.queue, i, i+1)
+	o.posted.Add(-int64(len(m.payload)))
 	return true
 }
 
