@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -312,8 +313,34 @@ func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id s
 	return nil
 }
 
+var stepMark = regexp.MustCompile(`^echo (nova-step-\S+)\n`)
+
 func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	m.execCalls.Add(1)
+	if mark := stepMark.FindStringSubmatch(params.Command); mark != nil { // sandbox.execTogether
+		var out strings.Builder
+		for _, step := range strings.Split(params.Command, "echo "+mark[1]+"\n")[1:] {
+			one := params
+			if one.Command = step; !strings.Contains(step, `"$`+lifecycle.EnvRemoteToken+`" > `) {
+				one.Env = nil
+			} else if params.Env[lifecycle.EnvRemoteToken] == "" {
+				return protocol.SandboxExecResult{}, errors.New("no token")
+			}
+			if strings.Contains(step, "\ncat ") && strings.Contains(step, "/host-id") {
+				one.Command = "cat /host-id"
+			}
+			res, err := m.Exec(ctx, nil, id, one)
+			m.execCalls.Add(-1)
+			if err != nil {
+				return res, err
+			}
+			fmt.Fprintf(&out, "%[1]s\n%[2]s%[1]s %[3]d\n", mark[1], res.Stdout, res.ExitCode)
+			if res.ExitCode != 0 {
+				break
+			}
+		}
+		return protocol.SandboxExecResult{Stdout: out.String()}, nil
+	}
 	m.mu.Lock()
 	_, ok := m.sandboxes[id]
 	target := m.targetForSandboxLocked(id)

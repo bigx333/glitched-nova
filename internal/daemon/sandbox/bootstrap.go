@@ -168,10 +168,16 @@ func BootstrapNovadWithEnv(
 // NovadID reads in a sandbox who its novad is. Unlike an answer from its address,
 // this can't be from another program.
 func NovadID(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (string, error) {
-	res, err := exec(protocol.SandboxExecParams{Command: "cat " + remoteNovadData + "/" + lifecycle.HostIDFileName, TimeoutSeconds: 10})
+	res, err := exec(protocol.SandboxExecParams{Command: novadIDCommand, TimeoutSeconds: 10})
 	if err != nil {
 		return "", err
 	}
+	return novadID(res)
+}
+
+const novadIDCommand = "cat " + remoteNovadData + "/" + lifecycle.HostIDFileName
+
+func novadID(res protocol.SandboxExecResult) (string, error) {
 	id, err := uuid.Parse(strings.TrimSpace(res.Stdout))
 	if err != nil || res.ExitCode != 0 || res.TimedOut {
 		return "", fmt.Errorf("no ID (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -198,6 +204,41 @@ func OldNovadLeft(exec func(protocol.SandboxExecParams) (protocol.SandboxExecRes
 	default:
 		return false, fmt.Errorf("no clear answer (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
+}
+
+// stageCommand writes the token that it has in its environment to the file staged.
+func stageCommand(staged string) string {
+	return fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
+		`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
+		`mkdir -p %[2]s/novad-starts && { find %[2]s/novad-starts -type f ! -name '%[5]s*' -mmin +10 -exec rm -f {} + || :; } && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
+		lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged, lifecycle.LockFileName)
+}
+
+func launchCommand(listenAddr, staged string) string {
+	return fmt.Sprintf(
+		`export PATH="%s" IS_SANDBOX=1 && `+
+			// 077 is for the files with secrets only: novad and every program
+			// that it starts inherit the mask of this shell.
+			`umask 022 && `+
+			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
+			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
+			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
+			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token --take-over %s >>%s/novad.log 2>&1 </dev/null & }`,
+		remoteNovadLaunchPath,
+		hostAuthSyncShellSnippet,
+		remoteNovadPath,
+		remoteNovadPath,
+		remoteNovadData,
+		shellQuote(listenAddr),
+		remoteNovadData,
+		staged,
+		remoteNovadData,
+	)
+}
+
+// resultCommand waits for what the new novad says about its start.
+func resultCommand(staged string) string {
+	return fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged)
 }
 
 // tokenStaged is how the command that writes novad's token confirms it.
@@ -265,10 +306,56 @@ func bootstrapNovad(
 		return EndpointInfo{}, err
 	}
 
+	// Choose bind address: 127.0.0.1:<port> for Boat.dev (relayed over
+	// localhost: true hosted port so novad stays off the VM's public IP) and
+	// SSH-only tunnels; 0.0.0.0:<port> for Docker port-forwarded containers.
+	caps := adapter.Info().Capabilities
+	listenAddr := fmt.Sprintf("0.0.0.0:%d", port)
+	if adapter.ID() == protocol.SandboxProviderBoat || (caps.SupportsSSH && !caps.SupportsPortProxy && adapter.ID() != protocol.SandboxProviderDocker) {
+		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
+	}
+
+	execEnv := make(map[string]string, len(launchEnv))
+	for k, v := range launchEnv {
+		if isValidEnvKey(k) {
+			execEnv[k] = v
+		}
+	}
+	// Each attempt has a file of its own for its token.
+	staged := remoteNovadData + "/novad-starts/" + uuid.NewString()
+	const stepProbe, stepStage, stepLaunch, stepResult, stepID = 0, 1, 2, 3, 4
+	steps := []protocol.SandboxExecParams{
+		stepProbe:  {Command: buildVersionProbeCommand(fingerprint, sqlitePath != ""), TimeoutSeconds: 15},
+		stepStage:  {Command: stageCommand(staged), Env: map[string]string{lifecycle.EnvRemoteToken: remoteToken}, TimeoutSeconds: 15},
+		stepLaunch: {Command: launchCommand(listenAddr, staged), Env: execEnv, TimeoutSeconds: 30, Detached: true},
+		stepResult: {Command: resultCommand(staged), TimeoutSeconds: 100},
+		stepID:     {Command: novadIDCommand, TimeoutSeconds: 10},
+	}
+	exec := func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+		return adapter.Exec(ctx, creds, inst.ID, p)
+	}
+	// InstaBox takes about 2 seconds for each command, so there the first step that is
+	// asked for brings along all after it. They stop where the setup below does.
+	done := make(map[int]protocol.SandboxExecResult)
+	run := func(step int) (protocol.SandboxExecResult, error) {
+		if adapter.ID() != protocol.SandboxProviderInstaBox {
+			return exec(steps[step])
+		}
+		if _, ok := done[step]; !ok {
+			results, err := execTogether(exec, steps[step:])
+			if err != nil {
+				return protocol.SandboxExecResult{}, fmt.Errorf("the command for the whole setup: %w", err)
+			}
+			for i, res := range results {
+				done[step+i] = res
+			}
+		}
+		return done[step], nil
+	}
+
 	// 3. Probe remote sandbox for matching .novad-version + executable novad
 	// (+ libSqlitecore.so when bundled). Skip upload completely on cache hit.
-	probeCmd := buildVersionProbeCommand(fingerprint, sqlitePath != "")
-	probeRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{Command: probeCmd, TimeoutSeconds: 15})
+	probeRes, err := run(stepProbe)
 	if err == nil && (probeRes.TimedOut || probeRes.ExitCode != 0 && probeRes.ExitCode != 1) {
 		err = fmt.Errorf("no clear answer (exit %d): %s", probeRes.ExitCode, strings.TrimSpace(probeRes.Stderr))
 	}
@@ -289,16 +376,7 @@ func bootstrapNovad(
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Reusing pre-installed novad", "running")
 	}
 
-	// 4. Choose bind address: 127.0.0.1:<port> for Boat.dev (relayed over
-	// localhost: true hosted port so novad stays off the VM's public IP) and
-	// SSH-only tunnels; 0.0.0.0:<port> for Docker port-forwarded containers.
-	caps := adapter.Info().Capabilities
-	listenAddr := fmt.Sprintf("0.0.0.0:%d", port)
-	if adapter.ID() == protocol.SandboxProviderBoat || (caps.SupportsSSH && !caps.SupportsPortProxy && adapter.ID() != protocol.SandboxProviderDocker) {
-		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
-	}
-
-	// 5. Export PATH and IS_SANDBOX=1 (so Claude Code permits bypassPermissions when
+	// 4. Export PATH and IS_SANDBOX=1 (so Claude Code permits bypassPermissions when
 	// running as root inside isolated containers/VMs), write 0600 remote-token file,
 	// copy any read-only host auth credential files into $HOME (0600), and launch
 	// novad detached with the launch environment and MYGO_NATIVE_SQLITECORE pointing to
@@ -307,17 +385,9 @@ func bootstrapNovad(
 	// The token is staged first, by a command that is waited for and confirms
 	// it: a detached one can't say that it failed. The new novad makes it the
 	// active one after it has stopped the old one, or keeps that one if it takes
-	// this token (see takeOver in cmd/novad). Each attempt has a file of its own,
-	// and removes what is left of those that must have ended.
-	staged := remoteNovadData + "/novad-starts/" + uuid.NewString()
-	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command: fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
-			`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
-			`mkdir -p %[2]s/novad-starts && { find %[2]s/novad-starts -type f ! -name '%[5]s*' -mmin +10 -exec rm -f {} + || :; } && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
-			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged, lifecycle.LockFileName),
-		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
-		TimeoutSeconds: 15,
-	})
+	// this token (see takeOver in cmd/novad). Each attempt removes what is left of
+	// those that must have ended.
+	tokenRes, err := run(stepStage)
 	if err == nil && (tokenRes.ExitCode != 0 || strings.TrimSpace(tokenRes.Stdout) != tokenStaged) {
 		err = fmt.Errorf("not confirmed (exit %d): %s", tokenRes.ExitCode, strings.TrimSpace(tokenRes.Stderr))
 	}
@@ -326,37 +396,7 @@ func bootstrapNovad(
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
-	launchCmd := fmt.Sprintf(
-		`export PATH="%s" IS_SANDBOX=1 && `+
-			// 077 is for the files with secrets only: novad and every program
-			// that it starts inherit the mask of this shell.
-			`umask 022 && `+
-			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
-			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
-			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
-			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token --take-over %s >>%s/novad.log 2>&1 </dev/null & }`,
-		remoteNovadLaunchPath,
-		hostAuthSyncShellSnippet,
-		remoteNovadPath,
-		remoteNovadPath,
-		remoteNovadData,
-		shellQuote(listenAddr),
-		remoteNovadData,
-		staged,
-		remoteNovadData,
-	)
-	execEnv := make(map[string]string, len(launchEnv))
-	for k, v := range launchEnv {
-		if isValidEnvKey(k) {
-			execEnv[k] = v
-		}
-	}
-	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        launchCmd,
-		Env:            execEnv,
-		TimeoutSeconds: 30,
-		Detached:       true,
-	})
+	startRes, err := run(stepLaunch)
 	if err != nil {
 		err = fmt.Errorf("start novad inside sandbox: %w", err)
 	} else if startRes.TimedOut || startRes.ExitCode != 0 {
@@ -374,10 +414,7 @@ func bootstrapNovad(
 
 	// The result comes once a novad that takes the token listens. Until then, the
 	// old one may answer below although it is about to be stopped.
-	result, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
-		TimeoutSeconds: 100,
-	})
+	result, err := run(stepResult)
 	if out := strings.TrimSpace(result.Stdout); err == nil && (result.TimedOut || result.ExitCode != 0 || out != "kept" && out != "replaced") {
 		if out == "" {
 			out = "no result; novad.log tail: " + readRemoteNovadLogTail(ctx, adapter, creds, inst.ID)
@@ -390,16 +427,19 @@ func bootstrapNovad(
 		return EndpointInfo{}, err
 	}
 
-	// 6. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
+	// 5. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
 	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)
 	if err != nil {
 		err = fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
+	if id, ok := done[stepID]; ok {
+		ep.NovadID, _ = novadID(id) // Without it, the caller asks again.
+	}
 	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "novad started", "done")
 
-	// 7. Wait for novad /healthz readiness.
+	// 6. Wait for novad /healthz readiness.
 	ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", "Polling /healthz…", "running")
 	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port, remoteToken); err != nil {
 		err = fmt.Errorf("wait for novad /healthz: %w", err)

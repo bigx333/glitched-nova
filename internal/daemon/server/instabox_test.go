@@ -103,6 +103,25 @@ func TestMessageMeetsAnInstaBoxMachineThatPausedItself(t *testing.T) {
 	h.checkAsleep()
 }
 
+// Each command takes InstaBox about 2 seconds, and the user waits for all of them.
+func TestInstaBoxMachineWakesWithFewCommands(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderInstaBox)
+	h.send(protocol.MessageSendParams{Text: "before"})
+	h.awaitArrived("before")
+	h.awaitTurnEnd()
+	h.sleep()
+	n := h.box.execCalls.Load()
+	h.send(protocol.MessageSendParams{Text: "after"})
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("before", "after")
+	// Who has novad's port, how novad is, and the setup.
+	if n = h.box.execCalls.Load() - n; n != 3 {
+		t.Errorf("the wake took %d commands, want 3", n)
+	}
+}
+
 // InstaBox keeps a machine awake for an hour at most, and the user can allow more.
 func TestInstaBoxLeaseLastsAsLongAsTheIdleTime(t *testing.T) {
 	t.Parallel()
