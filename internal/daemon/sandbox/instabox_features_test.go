@@ -257,6 +257,59 @@ func TestInstaBoxSaysWhy(t *testing.T) {
 	}
 }
 
+// Only a clear no may open a sandbox again that is closed for its deletion.
+func TestInstaBoxDeleteAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		status       int
+		answer       string
+		poll         int
+		failed, gone bool
+	}{
+		{"refused", 409, `{"error":{"code":"operation_conflict","message":"m"}}`, 0, true, false},
+		{"failed", 200, `{"id":"op","machineId":"` + ibTestID + `","state":"failed","error":{"code":"internal"}}`, 0, true, false},
+		{"a server error", 502, `{}`, 0, false, false},
+		{"not there", 404, `{"error":{"code":"not_found","message":"m"}}`, 0, true, true},
+		{"accepted, then unclear", 200, `{"id":"op","machineId":"` + ibTestID + `","state":"running"}`, 404, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					w.WriteHeader(tt.status)
+					fmt.Fprint(w, tt.answer)
+					return
+				}
+				w.WriteHeader(tt.poll)
+			})
+			err := a.Delete(t.Context(), c, ibTestID)
+			if err == nil || DeleteFailed(err) != tt.failed || errors.Is(err, ErrSandboxNotFound) != tt.gone {
+				t.Fatalf("%v: failed %v, gone %v", err, DeleteFailed(err), errors.Is(err, ErrSandboxNotFound))
+			}
+		})
+	}
+}
+
+// After its longest run a machine rests, and InstaBox says until when.
+func TestInstaBoxCooldown(t *testing.T) {
+	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"id":%q,"state":"suspended"}`, ibTestID)
+			return
+		}
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(409)
+		fmt.Fprint(w, `{"error":{"code":"machine_cooldown","message":"m","retryAt":"2027-01-01T05:10:00Z"}}`)
+	})
+	_, err := a.Start(t.Context(), c, ibTestID)
+	e, ok := errors.AsType[*APIError](err)
+	if !ok || !e.RetryAt.Equal(time.Date(2027, 1, 1, 5, 10, 0, 0, time.UTC)) {
+		t.Fatalf("%v", err)
+	}
+	if text, retry := e.Explain(); !retry || !strings.Contains(text, "rest until 2027-01-01T05:10Z") {
+		t.Fatalf("%q, retry %v", text, retry)
+	}
+}
+
 func TestInstaBoxLogin(t *testing.T) {
 	orgs := `[{"id":"org_1","name":"Nova"}]`
 	a, c := testInstaBox(t, func(w http.ResponseWriter, r *http.Request) {
