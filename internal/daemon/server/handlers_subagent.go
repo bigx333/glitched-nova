@@ -238,9 +238,9 @@ func (s *Server) holdForDeletion(ctx context.Context, id string) (_ context.Cont
 // holds. If subagents go with it, all of them stop, and it asks again: until then they
 // can write something that nobody agreed to lose.
 func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParams, below []protocol.Thread) error {
-	check := func() error {
-		goes, err := s.deletionPreview(ctx, []string{p.ID})
-		if err != nil {
+	var goes protocol.ThreadDeletePreviewResult
+	check := func() (err error) {
+		if goes, err = s.deletionPreview(ctx, []string{p.ID}); err != nil {
 			return err
 		}
 		return errUnlessAgreedToAll(p, goes)
@@ -256,7 +256,9 @@ func (s *Server) checkDeletion(ctx context.Context, p protocol.ThreadDeleteParam
 	}
 	s.engine.StopForDeletion(ctx, here...)
 	for _, t := range below {
-		if _, gone := s.deletedMachine(t.HostID); gone || !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
+		// A sandbox that goes as a whole may be asleep or broken, and its deletion stops all.
+		whole := slices.ContainsFunc(goes.Sandboxes, func(b protocol.SandboxDeletePreview) bool { return b.HostID == t.HostID })
+		if _, gone := s.deletedMachine(t.HostID); gone || whole || !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
 			continue
 		}
 		raw, _ := json.Marshal(protocol.ThreadStopParams{ThreadID: t.ID, Teardown: true})
