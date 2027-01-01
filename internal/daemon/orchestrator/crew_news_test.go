@@ -761,3 +761,46 @@ func TestReactorStopsThoughNewsStartsIt(t *testing.T) {
 		r.cond.Broadcast() // For the shutdown of the test.
 	}
 }
+
+// The daemon can end at any point while it shows a report, so the card and the
+// note that there is one are stored together.
+func TestReportHasOneCardAfterAStopInBetween(t *testing.T) {
+	w := newNewsWorld(t)
+	var rows []store.CrewReport
+	for i, payload := range []string{
+		`{"message":{"fromTitle":"Worker","state":"final","summary":"All green."},"captainId":"` + w.captain.ID + `"}`,
+		`{"run":{"runId":"run1","title":"Worker","status":"completed","summary":"I am done."},"captainId":"` + w.captain.ID + `"}`,
+	} {
+		rows = append(rows, store.CrewReport{ID: fmt.Sprintf("vm/%d", i), ThreadID: w.crew.ID, TargetID: w.captain.ID, Payload: json.RawMessage(payload), CreatedAt: time.Now().Add(time.Duration(i))})
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	run := func(sql string) {
+		t.Helper()
+		if _, err := w.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: sql}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cards := func() int {
+		items, err := w.st.ListTurnItems(t.Context(), w.captain.ID, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	run(`CREATE TRIGGER stop BEFORE UPDATE OF payload_json ON crew_inbox BEGIN SELECT RAISE(ABORT, 'stopped'); END`)
+	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err == nil || cards() != 0 {
+		t.Fatalf("%d cards without a note of them: %v", cards(), err)
+	}
+	run(`DROP TRIGGER stop`)
+	for range 2 {
+		if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.waitTurns(1)
+	if n := cards(); n != 2 {
+		t.Errorf("%d cards, want 2", n)
+	}
+}
