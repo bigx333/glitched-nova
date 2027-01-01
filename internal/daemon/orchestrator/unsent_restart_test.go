@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,16 @@ func (r *cardRig) endAsIt(does string, killed bool, begin func(), then ...func()
 	starting, goOn := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	hold := func() { once.Do(func() { close(starting); <-goOn }) }
-	if does == "sends" {
+	if does == "tries again" { // With another session, see giveBack.
+		sends := 0
+		r.eng.atStart = func(step, _ string) {
+			if step == "send" {
+				if sends++; sends == 2 {
+					hold()
+				}
+			}
+		}
+	} else if does == "sends" {
 		r.eng.beforeTurnSent = func(*activeSession) { hold() }
 	} else {
 		r.eng.atStart = func(step, _ string) {
@@ -83,6 +93,15 @@ func (r *cardRig) endAsIt(does string, killed bool, begin func(), then ...func()
 	r.eng = newCardEngine(r.t, r.st, r.mock)
 	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// giveBack has the session fail after it took the turn with text, without a word.
+func (r *cardRig) giveBack(text string) {
+	r.t.Helper()
+	waitUntil(r.t, 5*time.Second, func() bool { return slices.Contains(r.told(), text) }, "the session doesn't take it")
+	if !r.eng.tryResumeFallback(r.eng.liveSession(r.th.ID), nil, "gone") {
+		r.t.Fatal("it isn't tried again")
 	}
 }
 
@@ -254,6 +273,14 @@ func testSendsTheOriginal(t *testing.T, does string) {
 			r.send("thanks")
 			r.gets("the crew is done", "thanks")
 		})
+		run("report, then another, which starts as well", func(t *testing.T, r *cardRig) {
+			r.endAsIt(does, killed, func() { r.notify("the first is done") })
+			r.endAsIt(does, killed, func() { r.notify("the second is done"); r.eng.StartEffectWorkers(ctx) })
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("the first is done", "the second is done")
+			r.send("thanks")
+			r.gets("the first is done", "the second is done", "thanks")
+		})
 		run("notification, then a message, then another", func(t *testing.T, r *cardRig) {
 			r.endAsIt(does, killed, func() { r.notify("the crew is done") })
 			r.send("go on")
@@ -391,6 +418,27 @@ func testSendsTheOriginal(t *testing.T, does string) {
 				t.Errorf("the agent got the stopped message: %q", got)
 			}
 		})
+	}
+}
+
+// A session that took the turn and then couldn't resume the conversation hasn't got it.
+func TestRestartWhileATurnIsTriedAgainSendsTheOriginal(t *testing.T) {
+	for _, killed := range []bool{true, false} {
+		for name, send := range map[string]func(*cardRig, string){
+			"message": func(r *cardRig, text string) { r.send(text) },
+			"report":  (*cardRig).notify,
+		} {
+			t.Run(fmt.Sprintf("%s, killed %v", name, killed), func(t *testing.T) {
+				r := newCardRig(t, false)
+				r.send("hello")
+				r.gets("hello")
+				r.restart()
+				r.mock.SetScripts(provider.MockTurnScript{WaitUntilStopped: true})
+				r.endAsIt("tries again", killed, func() { send(r, "fix it"); r.giveBack("fix it") })
+				r.eng.StartEffectWorkers(context.Background())
+				r.gets("fix it")
+			})
+		}
 	}
 }
 

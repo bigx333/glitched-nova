@@ -696,9 +696,9 @@ func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string)
 // unsent are the starts of a thread's runs whose agents haven't taken their turns, see
 // StartSent. Those from before that was noted are among them only if a restart ended
 // them before their turns began.
-const unsent = ` FROM effect_outbox WHERE thread_id = ?` + isUnsent
+const unsent = ` FROM effect_outbox WHERE thread_id = ?` + unsentStart
 
-const isUnsent = ` AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
+const unsentStart = ` AND kind = '` + EffectTurnStart + `' AND (json_extract(payload_json, '$.unsent') = 1 OR json_extract(payload_json, '$.neverBegan') = 1)`
 
 // UnsentStarts returns the starts of the thread's runs whose agents haven't taken their
 // turns, by run ID.
@@ -714,11 +714,13 @@ func (s *Store) UnsentStarts(ctx context.Context, threadID string) (map[string]j
 	return starts, nil
 }
 
-// StartSent notes that the agent has taken the turn of a start.
-func (s *Store) StartSent(ctx context.Context, startID int64) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `UPDATE effect_outbox SET payload_json = json_remove(payload_json, '$.unsent') WHERE id = ?`, Args: []any{startID},
-	}})
+// StartSent notes whether the agent has taken the turn of a start.
+func (s *Store) StartSent(ctx context.Context, startID int64, sent bool) error {
+	change := `json_set(payload_json, '$.unsent', json('true'))`
+	if sent {
+		change = `json_remove(payload_json, '$.unsent')`
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE effect_outbox SET payload_json = ` + change + ` WHERE id = ?`, Args: []any{startID}}})
 	return err
 }
 

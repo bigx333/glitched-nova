@@ -121,7 +121,8 @@ func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage 
 			if began && !start.Unsent { // Of an older Nova, which didn't note who took it.
 				continue
 			}
-			if by := takenBy(starts, start); by != "" && starts[by] == nil {
+			// The run that is about to start isn't among runs, and has sent nothing yet.
+			if by := takenBy(starts, start); by != "" && starts[by] == nil && slices.ContainsFunc(runs, func(r protocol.Run) bool { return r.ID == by }) {
 				continue
 			}
 		default:
@@ -137,6 +138,20 @@ func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage 
 	}
 	slices.Reverse(out)
 	return out
+}
+
+// noteTaken notes that the agent of a session has taken the turn of p, or that it didn't
+// after all, so that another session gets it. Nothing that comes later changes that.
+func (e *Engine) noteTaken(as *activeSession, p turnStartEffectPayload, taken bool) {
+	as.gaveBackMu.Lock()
+	defer as.gaveBackMu.Unlock()
+	if as.gaveBack {
+		return
+	}
+	as.gaveBack = !taken
+	if err := e.store.StartSent(context.Background(), p.startID, taken); err != nil {
+		log.Printf("orchestrator: note whether the agent has run %s: %v", p.RunID, err)
+	}
 }
 
 // takenBy returns the run that was the last to take what start has, if any.
