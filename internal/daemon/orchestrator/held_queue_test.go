@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,28 @@ func TestRestartHoldsTheUsersQueue(t *testing.T) {
 	}
 }
 
+// closeForDeletion ends an engine as the close of a sandbox does.
+func closeForDeletion(e *Engine) ([]protocol.Thread, error) {
+	interrupted, err := e.ShutdownForDeletion(context.Background())
+	if err == nil {
+		err = e.FinishDeletion(context.Background())
+	}
+	return interrupted, err
+}
+
+// A call that came in just before the close can still ask for work.
+func TestDeletionWaitsForLateWork(t *testing.T) {
+	r := newCardRig(t, false)
+	if _, err := r.eng.ShutdownForDeletion(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var over atomic.Bool
+	r.eng.goWorker(func() { time.Sleep(100 * time.Millisecond); over.Store(true) })
+	if err := r.eng.FinishDeletion(t.Context()); err != nil || !over.Load() {
+		t.Fatalf("the close was over before the work: %v", err)
+	}
+}
+
 // Pause after the drain has selected the message, just before it sends it.
 func TestDeletionWaitsForQueuedSend(t *testing.T) {
 	r := newCardRig(t, false)
@@ -117,7 +140,7 @@ func TestDeletionWaitsForQueuedSend(t *testing.T) {
 		t.Fatal("did not select the queued message")
 	}
 	done := make(chan error, 1)
-	go func() { _, err := r.eng.ShutdownForDeletion(context.Background()); done <- err }()
+	go func() { _, err := closeForDeletion(r.eng); done <- err }()
 	<-r.eng.closing
 	select {
 	case err := <-done:

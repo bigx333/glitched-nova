@@ -166,8 +166,11 @@ func (s *Server) changeClosure(ctx context.Context, req protocol.Request) (any, 
 		var work []protocol.Thread
 		go func() {
 			defer close(done)
-			current.stopRuntime(context.Background())
-			work, err = current.engine.ShutdownForDeletion(context.Background())
+			all := context.Background()
+			<-current.stopRuntime(all, func() { work, err = current.engine.ShutdownForDeletion(all) })
+			if err == nil {
+				err = current.engine.FinishDeletion(all)
+			}
 		}()
 		wait, cancel := context.WithTimeout(ctx, drainLimit)
 		defer cancel()

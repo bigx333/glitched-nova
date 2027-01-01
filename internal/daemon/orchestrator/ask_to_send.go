@@ -276,9 +276,7 @@ func (e *Engine) answerAsk(req protocol.RuntimeRequest, allowed bool) {
 		e.noteSendOutcome(req.ID, protocol.SendOutcomeFailed, notWaiting)
 		return
 	}
-	e.workersWG.Add(1)
-	go func() {
-		defer e.workersWG.Done()
+	e.goWorker(func() {
 		if err := e.sendAsked(taken[0]); err != nil {
 			e.asksMu.Lock()
 			taken[0].failed = true
@@ -287,7 +285,7 @@ func (e *Engine) answerAsk(req protocol.RuntimeRequest, allowed bool) {
 			return
 		}
 		e.noteSendOutcome(req.ID, protocol.SendOutcomeSent, "")
-	}()
+	})
 }
 
 // sendAsked sends a message that the user has allowed, or says why not.

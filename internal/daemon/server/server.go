@@ -1302,6 +1302,8 @@ func (s *Server) goCleanup(fn func()) {
 
 // Shutdown gracefully drains HTTP/WS connections, stops PTYs, MCP servers,
 // FsWatchHub, scheduler, orchestrator, and store, and releases daemon.lock.
+// It returns by the end of ctx, once the hub's own turns have their ends. The
+// store and the lock stay open for a writer that takes longer.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.shutting.CompareAndSwap(false, true) {
 		return nil
@@ -1310,28 +1312,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
 	}
 
-	// Bound the caller's wait even if a handler ignores cancellation. Keep
-	// the store and daemon lock until the last writer actually leaves.
-	ctx, cancel := context.WithTimeout(ctx, drainLimit)
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.shutdown(ctx)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (s *Server) shutdown(ctx context.Context) {
 	// Close all active WebSocket connections first so HTTP Shutdown returns promptly.
 	s.connsMu.Lock()
 	activeConns := make([]*wsConn, 0, len(s.conns))
@@ -1347,38 +1331,64 @@ func (s *Server) shutdown(ctx context.Context) {
 	srv := s.httpServer
 	lk := s.lock
 	s.mu.RUnlock()
+
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
 	if s.reopenTimer != nil {
 		s.reopenTimer.Stop()
 	}
-	if done := s.draining; done != nil {
-		s.closeMu.Unlock()
-		<-done
-		s.closeMu.Lock()
-	}
-	if s.active != nil {
-		s.active.stopRuntime(ctx)
-		_ = s.active.engine.Shutdown(context.WithoutCancel(ctx))
-	}
+	var served sync.WaitGroup
 	if srv != nil {
-		_ = srv.Shutdown(ctx)
+		served.Go(func() { _ = srv.Shutdown(ctx) })
 	}
-	if s.ownsStore && s.store != nil {
-		_ = s.store.Close()
+	left := s.draining // The close of a sandbox already ends the runtime.
+	if s.active != nil {
+		left = s.active.stopRuntime(ctx, func() { _ = s.active.engine.Shutdown(ctx) })
 	}
+	served.Wait()
 	if !s.cfg.SkipWriteFiles {
 		_ = lifecycle.RemoveDaemonInfo(s.cfg.DataDir)
 	}
-	if lk != nil {
-		_ = lk.Unlock()
+	release := func() {
+		if s.ownsStore && s.store != nil {
+			_ = s.store.Close()
+		}
+		if lk != nil {
+			_ = lk.Unlock()
+		}
 	}
+	if left != nil {
+		select {
+		case <-left:
+		case <-ctx.Done():
+			slog.Warn("the hub ends before all of its work has")
+			go func() {
+				<-left
+				release()
+			}()
+			return nil
+		}
+	}
+	release()
+	return nil
 }
 
-func (s *Server) stopRuntime(ctx context.Context) {
+// stopRuntime ends all that works on the store. The order matters: take no new
+// work, end and store this hub's own turns with endTurns, and only then wait for
+// the rest, with what is left of ctx. The stop of a sandbox can take longer than
+// all of it. The channel closes once nothing writes to the store any more.
+func (s *Server) stopRuntime(ctx context.Context, endTurns func()) chan struct{} {
 	s.cleanupMu.Lock()
 	s.cleanupClosed = true
 	s.cleanupMu.Unlock()
+
+	var rest sync.WaitGroup
+	rest.Go(s.autopilot.Stop)
+	rest.Go(func() { _ = s.scheduler.Stop(ctx) })
+	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
+		s.sandboxes.BoatOAuth().CancelFlow()
+	}
+
 	s.mu.RLock()
 	tsSrv := s.tsHTTPServer
 	tsLn := s.tsListener
@@ -1388,21 +1398,28 @@ func (s *Server) stopRuntime(ctx context.Context) {
 	if bgCancel != nil {
 		bgCancel()
 	}
-	s.autopilot.Stop()
-	_ = s.scheduler.Stop(ctx)
-	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
-		s.sandboxes.BoatOAuth().CancelFlow()
-	}
-
 	if tsSrv != nil {
 		_ = tsSrv.Close()
 	} else if tsLn != nil {
 		_ = tsLn.Close()
 	}
-	s.pool.Stop(ctx)
-	s.calls.Wait()
-	s.serveWG.Wait()
-	s.cleanupWG.Wait()
+
+	endTurns()
+
+	rest.Go(func() { s.pool.Stop(ctx) })
+	rest.Go(s.calls.Wait)
+	rest.Go(s.serveWG.Wait)
+	rest.Go(s.cleanupWG.Wait)
+	rested := make(chan struct{})
+	go func() {
+		rest.Wait()
+		s.engine.Wait()
+		close(rested)
+	}()
+	select {
+	case <-rested:
+	case <-ctx.Done():
+	}
 
 	// Drain terminal lanes.
 	s.closeTerminalLanes()
@@ -1412,11 +1429,12 @@ func (s *Server) stopRuntime(ctx context.Context) {
 		_ = s.hosts.Close()
 		// Boat can archive a running machine while this hub is down. Save
 		// the last known chats locally without making a final remote call.
-		all, _ := s.store.ListHosts(ctx, false)
+		save := context.WithoutCancel(ctx)
+		all, _ := s.store.ListHosts(save, false)
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpdateHost(ctx, h)
+				_, _ = s.store.UpdateHost(save, h)
 			}
 		}
 	}
@@ -1429,7 +1447,7 @@ func (s *Server) stopRuntime(ctx context.Context) {
 	if s.watchHub != nil {
 		s.watchHub.Close()
 	}
-
+	return rested
 }
 
 // Addr returns the bound TCP address (host:port).
@@ -2173,7 +2191,7 @@ func (s *Server) triggerAsyncShutdown() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
 		_ = s.Shutdown(ctx)
 	}()

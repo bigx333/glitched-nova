@@ -579,7 +579,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	if as.isolatedWorktree || as.replaces != "" {
 		providerSessionID = ""
 	}
-	ordinal := as.turnOrdinal
+	ordinal, mode := as.turnOrdinal, as.access.State().Limit
 	as.mu.Unlock()
 
 	e.syncKeepAwake()
@@ -600,7 +600,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		ThreadID:  as.threadID,
 		RunID:     runID,
 		Timestamp: now,
-		RunStart:  &protocol.RunStartDelta{RunID: runID, Ordinal: ordinal, ProviderID: as.providerID, ModelID: as.modelID},
+		RunStart:  &protocol.RunStartDelta{RunID: runID, Ordinal: ordinal, ProviderID: as.providerID, ModelID: as.modelID, LivePermissionMode: mode},
 	})
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaTurnStart,

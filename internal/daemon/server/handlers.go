@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -971,19 +972,22 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if patchTouchesSandboxAutoSleep(patch) {
 			s.bumpSandboxPrefRaisedVersion()
 		}
-		prefs, err := s.store.UpdatePreferences(ctx, patch)
+		prefs, err := s.engine.SavePreferences(ctx, patch)
 		if err == nil && prevPrefsErr == nil {
 			s.onSandboxAutoSleepChanged(ctx, prevPrefs, prefs)
 			if prevPrefs.SandboxGitCredentialsEnabled() != prefs.SandboxGitCredentialsEnabled() {
 				s.github.preferenceChanged(prefs.SandboxGitCredentialsEnabled())
 			}
-			if prevPrefs.DefaultPermissions != prefs.DefaultPermissions { // It is in every thread.
-				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{})
-			}
 		}
 		s.sandboxPrefMu.Unlock()
 		if err != nil {
 			return nil, err
+		}
+		if prevPrefsErr == nil && prevPrefs.DefaultPermissions != prefs.DefaultPermissions { // It is in every thread.
+			if cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised).AllowsLess(cmp.Or(prevPrefs.DefaultPermissions, protocol.PermissionSupervised)) {
+				s.engine.LowerDefaultAccess(ctx)
+			}
+			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{})
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.setSwitches(prefs)

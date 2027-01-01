@@ -847,7 +847,7 @@ func TestClosingForDeletionStoresFinalCheckpoint(t *testing.T) {
 	r, _ := checkpointTurn(t)
 	r.say("Last reply.")
 	ctx := t.Context()
-	interrupted, err := r.eng.ShutdownForDeletion(ctx)
+	interrupted, err := closeForDeletion(r.eng)
 	if err != nil || len(interrupted) != 1 || interrupted[0].ID != r.th.ID {
 		t.Fatalf("interrupted: %+v, %v", interrupted, err)
 	}
