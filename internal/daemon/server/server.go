@@ -1282,12 +1282,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
 	}
 
-	s.autopilot.Stop()
-	_ = s.scheduler.Stop(ctx)
+	// The order matters: take no new work, end and store this hub's own turns,
+	// and only then wait for the rest, with what is left of the time. The stop of
+	// a sandbox can take longer than all of it.
+	var rest sync.WaitGroup
+	rest.Go(s.autopilot.Stop)
+	rest.Go(func() { _ = s.scheduler.Stop(ctx) })
 	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
 		s.sandboxes.BoatOAuth().CancelFlow()
 	}
@@ -1319,12 +1323,25 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	} else if tsLn != nil {
 		_ = tsLn.Close()
 	}
-	s.pool.Stop(ctx)
 	if srv != nil {
-		_ = srv.Shutdown(ctx)
+		rest.Go(func() { _ = srv.Shutdown(ctx) })
 	}
-	s.serveWG.Wait()
-	s.cleanupWG.Wait()
+
+	_ = s.engine.Shutdown(ctx)
+
+	rest.Go(func() { s.pool.Stop(ctx) })
+	rest.Go(s.serveWG.Wait)
+	rest.Go(s.cleanupWG.Wait)
+	rested := make(chan struct{})
+	go func() {
+		rest.Wait()
+		close(rested)
+	}()
+	select {
+	case <-rested:
+	case <-ctx.Done():
+		slog.Warn("the hub ends before all of its work has")
+	}
 
 	// Drain terminal lanes.
 	s.closeTerminalLanes()
@@ -1334,11 +1351,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = s.hosts.Close()
 		// Boat can archive a running machine while this hub is down. Save
 		// the last known chats locally without making a final remote call.
-		all, _ := s.store.ListHosts(ctx, false)
+		save := context.WithoutCancel(ctx)
+		all, _ := s.store.ListHosts(save, false)
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID.IsCloudVM() && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpdateHost(ctx, h)
+				_, _ = s.store.UpdateHost(save, h)
 			}
 		}
 	}
@@ -1351,8 +1369,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.watchHub != nil {
 		s.watchHub.Close()
 	}
-
-	_ = s.engine.Shutdown(ctx)
 
 	if s.ownsStore && s.store != nil {
 		_ = s.store.Close()
@@ -2098,7 +2114,7 @@ func (s *Server) triggerAsyncShutdown() {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), lifecycle.ShutdownTimeout)
 		defer cancel()
 		_ = s.Shutdown(ctx)
 	}()

@@ -188,9 +188,37 @@ func TestClaudeBeginsAPlanOnlyWithTheConfirmedAccess(t *testing.T) {
 		w := &modeWire{s: s, reply: tc.reply}
 		s.stdin = w
 		s.ask(t, "1", protocol.ToolExitPlan, planInput)
-		err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(tc.picked), "afterPlan": string(tc.picked)})
-		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || (err == nil) != tc.begins || err != nil && !errors.Is(err, ErrPlanAccess) {
+		s.ctrl = NewTurnControl(t.Context())
+		s.req.Access = NewSessionAccess(protocol.PermissionPlan, s.ctrl)
+		err := s.req.Access.DeliverPlan(tc.picked, func(mode protocol.PermissionMode) error {
+			return s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "access": string(mode), "afterPlan": string(mode)})
+		})
+		if s.ctrl.StopRequested() == tc.begins || s.req.Access.State().Stopping == tc.begins {
+			t.Fatalf("access %s, reply %s, stopped %v", tc.picked, tc.reply, s.ctrl.StopRequested())
+		}
+		var want error
+		if !tc.begins {
+			want = ErrPlanAccess
+		}
+		if begins := strings.Contains(w.String(), `"behavior":"allow"`); begins != tc.begins || !errors.Is(err, want) {
 			t.Errorf("%s, answered %s: begins %v, %v", tc.picked, tc.reply, begins, err)
 		}
+	}
+}
+
+// Even without an explicit pick, leaving Plan for the thread's inherited
+// access changes what the process can do. Never release it on a refusal.
+func TestClaudeInheritedPlanAccessRequiresConfirmation(t *testing.T) {
+	s, _ := planSession(protocol.PermissionPlan)
+	s.ctrl = NewTurnControl(t.Context())
+	s.req.Access = NewSessionAccess(protocol.PermissionPlan, s.ctrl)
+	w := &modeWire{s: s, reply: `"subtype":"error","error":"refused"`}
+	s.stdin = w
+	s.ask(t, "plan", protocol.ToolExitPlan, planInput)
+	err := s.req.Access.DeliverPlan(protocol.PermissionSupervised, func(mode protocol.PermissionMode) error {
+		return s.RespondRequest(t.Context(), "plan", map[string]any{"decision": "allow", "afterPlan": string(mode)})
+	})
+	if !errors.Is(err, ErrPlanAccess) || !s.ctrl.StopRequested() || strings.Contains(w.String(), `"behavior":"allow"`) {
+		t.Fatalf("refused plan: %v, %s", err, w)
 	}
 }

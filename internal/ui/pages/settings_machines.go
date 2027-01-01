@@ -899,6 +899,7 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstance, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 	sbID := item.ID
+	stopping := ss.sandboxStops.Has(sbID)
 	curSB := func() protocol.SandboxInstance {
 		st.Track(state.DomainData)
 		_ = ss.devicesRev.Get()
@@ -960,6 +961,9 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						if sbStatus.Label != "" {
 							stateLabel, tone, stateIcon = sbStatus.Label, sbStatus.Tone, sbStatus.Icon()
 						}
+						if stopping() {
+							stateLabel, tone, stateIcon = "Stopping…", theme.ToneWarning, "stop.fill"
+						}
 						stateBadge := theme.Chip(theme.ChipSpec{
 							Kind:  theme.ChipTonal,
 							Tone:  tone,
@@ -1016,6 +1020,9 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 			})
 
 			ui.Dynamic(func() {
+				if stopping() {
+					return
+				}
 				c := ui.Current()
 				sb := curSB()
 				sbName := nonEmpty(sb.Name, sb.ID)
@@ -1078,6 +1085,16 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 							}
 						}
 						setButton(key+sbID, icon, label, false, func() {
+							if st.Backend == nil {
+								return
+							}
+							var finishStop func()
+							if !start && sbProv == protocol.SandboxProviderDocker {
+								finishStop = ss.sandboxStops.Begin(sbID)
+								if finishStop == nil {
+									return
+								}
+							}
 							activeWakeKey := ""
 							if tracksWake && start {
 								activeWakeKey = wakeKey
@@ -1093,6 +1110,9 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 							runRPCWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
 								return action.RunCall(ctx, call)
 							}, func(err error) {
+								if finishStop != nil {
+									finishStop()
+								}
 								if epoch != st.HubEpoch() {
 									return
 								}

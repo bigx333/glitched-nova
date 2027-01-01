@@ -144,7 +144,7 @@ func (e *Engine) keepRights(as *activeSession) {
 		return
 	}
 	as.mu.Lock()
-	kept := restedSession{providerID: as.providerID, sessionID: strings.TrimSpace(as.providerSessionID), permissionMode: as.permissionMode, rights: rest.Rights}
+	kept := restedSession{providerID: as.providerID, sessionID: strings.TrimSpace(as.providerSessionID), permissionMode: as.access.State().Limit, rights: rest.Rights}
 	as.mu.Unlock()
 	e.restedMu.Lock()
 	e.rested[as.threadID] = kept

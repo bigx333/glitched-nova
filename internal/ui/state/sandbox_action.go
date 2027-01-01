@@ -26,8 +26,11 @@ func ProvisionTimeoutFor(id protocol.SandboxProviderID) time.Duration {
 
 func (a *SandboxAction) Timeout() time.Duration {
 	if !a.Start {
-		if a.Sandbox.ProviderID == protocol.SandboxProviderInstaBox {
+		switch a.Sandbox.ProviderID {
+		case protocol.SandboxProviderInstaBox:
 			return 30 * time.Second // The hub waits for the pause.
+		case protocol.SandboxProviderDocker:
+			return protocol.DockerSandboxStopTimeout
 		}
 		return 15 * time.Second
 	}

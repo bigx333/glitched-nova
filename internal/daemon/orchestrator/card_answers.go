@@ -175,9 +175,9 @@ func (as *activeSession) takeUnconfirmedLocked() []string {
 	return via
 }
 
-// closeUnusedSecret closes a card whose secret answer the agent didn't take, and
+// closeUnusedAnswer closes a card whose answer the agent didn't take, and
 // returns how it is then.
-func (e *Engine) closeUnusedSecret(ctx context.Context, req protocol.RuntimeRequest, at time.Time) protocol.RuntimeRequest {
+func (e *Engine) closeUnusedAnswer(ctx context.Context, req protocol.RuntimeRequest, at time.Time) protocol.RuntimeRequest {
 	req.Status, req.Resolution = protocol.RequestStatusDismissed, &protocol.RuntimeRequestResolution{Decision: "dismiss"}
 	raw, _ := json.Marshal(req.Resolution)
 	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(req.ID, req.Status, string(raw), at, store.AnswerNone)}); err != nil {
