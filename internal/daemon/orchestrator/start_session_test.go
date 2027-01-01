@@ -254,17 +254,10 @@ func TestStopEndsTheWaitForAnUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitUntil(t, 5*time.Second, func() bool { return !waits() }, "the turn still waits")
-			if name == "stop" {
-				waitUntil(t, 5*time.Second, func() bool {
-					runs, err := f.st.ListRuns(context.Background(), f.thread.ID)
-					return err == nil && len(runs) == 2 && runs[1].CompletedAt != nil && runs[1].Status == protocol.RunStatusInterrupted && runs[1].Error == ""
-				}, "the stopped run didn't end as interrupted")
-				return
-			}
-			runs, err := f.st.ListRuns(context.Background(), f.thread.ID) // The next start of the hub ends it.
-			if err != nil || len(runs) != 2 || runs[1].Status != protocol.RunStatusStarting || runs[1].Error != "" {
-				t.Errorf("runs = %+v, %v", runs, err)
-			}
+			waitUntil(t, 5*time.Second, func() bool {
+				runs, err := f.st.ListRuns(context.Background(), f.thread.ID)
+				return err == nil && len(runs) == 2 && runs[1].CompletedAt != nil && runs[1].Status == protocol.RunStatusInterrupted && runs[1].Error == ""
+			}, "the waiting run didn't end as interrupted")
 		})
 	}
 }
