@@ -875,7 +875,7 @@ func renderNewDriveFileModal(st *state.AppState, ds *drivePageState, activeVolID
 			Placeholder("File contents...").
 			Key("drv-nf-body").
 			Style(style.Width(style.Fill), style.Height(120))
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
 			ghostActionButton("drv-nf-cancel", "", "Cancel", func() { ds.NewFileModal.Set(false) })
 			primaryActionButton("drv-nf-create", "plus", "Create File", func() {
 				ds.Add(st, activeVolID.Peek(), ds.NewFilePath.Peek(), ds.NewFileBody.Peek(), func(clean string) {
@@ -900,7 +900,7 @@ func renderNewDriveVolumeModal(st *state.AppState, ds *drivePageState, pal *ui.M
 			Placeholder("Volume name...").
 			Key("drv-nv-name").
 			Style(style.Width(style.Fill))
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
 			ghostActionButton("drv-nv-cancel", "", "Cancel", func() { ds.NewVolModal.Set(false) })
 			primaryActionButton("drv-nv-create", "plus", "Create", func() {
 				ds.Create(st, ds.NewVolName.Peek(), func(string) { ds.NewVolModal.Set(false) })
