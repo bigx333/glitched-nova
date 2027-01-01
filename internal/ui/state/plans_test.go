@@ -112,24 +112,27 @@ func TestWhichAccessAPlanNames(t *testing.T) {
 		thread  protocol.Thread
 		hosts   []protocol.Host
 		problem string
+		edits   string // the problem of that access
 		pick    protocol.PermissionMode
 		want    protocol.PermissionMode
 	}{
-		"before plan mode":          {thread: protocol.Thread{PermissionMode: plan, AccessAfterPlan: edits}, hosts: planHosts(), want: edits},
-		"changed while it waits":    {thread: protocol.Thread{PermissionMode: ask}, hosts: planHosts(), want: ask},
-		"picked":                    {thread: protocol.Thread{PermissionMode: plan, AccessAfterPlan: full}, hosts: planHosts(), pick: ask, want: ask},
-		"full, which it can't have": {thread: protocol.Thread{PermissionMode: full}, hosts: planHosts(), problem: "no", want: edits},
-		"on another machine":        {thread: protocol.Thread{HostID: "vm", PermissionMode: plan, AccessAfterPlan: ask}, hosts: planHosts(knows), want: ask},
-		"on an older machine":       {thread: protocol.Thread{HostID: "vm", PermissionMode: ask}, hosts: planHosts("git"), pick: full, want: none},
-		"an older hub":              {thread: protocol.Thread{HostID: "vm", PermissionMode: ask}, hosts: []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "vm", Capabilities: []string{knows}}}, want: none},
-		"machines aren't known":     {thread: protocol.Thread{PermissionMode: ask}, want: none},
-		"what follows isn't known":  {thread: protocol.Thread{PermissionMode: plan}, hosts: planHosts(), want: none},
+		"before plan mode":           {thread: protocol.Thread{PermissionMode: plan, AccessAfterPlan: edits}, hosts: planHosts(), want: edits},
+		"changed while it waits":     {thread: protocol.Thread{PermissionMode: ask}, hosts: planHosts(), want: ask},
+		"picked":                     {thread: protocol.Thread{PermissionMode: plan, AccessAfterPlan: full}, hosts: planHosts(), pick: ask, want: ask},
+		"full, which it can't have":  {thread: protocol.Thread{PermissionMode: full}, hosts: planHosts(), problem: "no", want: edits},
+		"raised while it runs":       {thread: protocol.Thread{PermissionMode: full}, hosts: planHosts(), problem: "no", edits: "no", want: ask},
+		"edits, which it can't have": {thread: protocol.Thread{PermissionMode: ask}, hosts: planHosts(), edits: "no", pick: edits, want: ask},
+		"on another machine":         {thread: protocol.Thread{HostID: "vm", PermissionMode: plan, AccessAfterPlan: ask}, hosts: planHosts(knows), want: ask},
+		"on an older machine":        {thread: protocol.Thread{HostID: "vm", PermissionMode: ask}, hosts: planHosts("git"), pick: full, want: none},
+		"an older hub":               {thread: protocol.Thread{HostID: "vm", PermissionMode: ask}, hosts: []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "vm", Capabilities: []string{knows}}}, want: none},
+		"machines aren't known":      {thread: protocol.Thread{PermissionMode: ask}, want: none},
+		"what follows isn't known":   {thread: protocol.Thread{PermissionMode: plan}, hosts: planHosts(), want: none},
 	} {
 		st := state.NewAppState(nil)
 		st.Hosts = c.hosts
 		c.thread.ID = "t"
 		req := waitingPlan(st, c.thread)
-		req.FullAccessProblem = c.problem
+		req.FullAccessProblem, req.AutoEditProblem = c.problem, c.edits
 		if c.pick != "" {
 			st.PickPlanAccess(req, c.pick)
 		}

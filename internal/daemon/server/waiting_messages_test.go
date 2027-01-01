@@ -39,6 +39,7 @@ type sleepyHub struct {
 	boxID    string
 	thread   string
 	asleep   bool // for open
+	silence  time.Duration
 }
 
 func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID, turns ...provider.MockTurnScript) *sleepyHub {
@@ -57,6 +58,7 @@ func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *
 		starting:           make(chan struct{}, 8), finish: make(chan error, 8),
 	}
 	if link != nil {
+		h.silence = link.silence
 		go link.serve(strings.TrimPrefix(h.box.edgeEndpoint(h.peer.URL()).HTTPURL, "http://"))
 		h.box.via = link.Addr().String()
 	}
@@ -86,7 +88,7 @@ func (h *sleepyHub) start() {
 	hub, err := server.New(server.Config{
 		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
 		Sandboxes: sandbox.NewRegistry(h.creds, box), NovadBinaryPath: stubNovadBinary(h.t),
-		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true, PeerSilence: h.silence,
 	})
 	if err != nil {
 		h.t.Fatal(err)
@@ -630,6 +632,7 @@ type silentLink struct {
 	loseReply atomic.Bool // breaks when the machine says that it gave the access, and is down then
 	silent    atomic.Bool // with loseReply: nothing more comes through instead
 	conns     sync.Map
+	silence   time.Duration // the hub's limit, if not the usual one
 }
 
 func (l *silentLink) breakAll() {

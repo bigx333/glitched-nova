@@ -665,6 +665,8 @@ type resumeTestAdapter struct {
 	failTurn          []string // How the next turns fail: "error: …" ends one properly, "exit: …" ends the process, "" goes well.
 	nextSeq           int
 	forgets           bool // begins another conversation instead of the one asked for, and says nothing
+	copies            bool // goes on in a copy of the one asked for, and says so
+	sent              []string
 }
 
 func (a *resumeTestAdapter) takeFailure() string {
@@ -705,7 +707,7 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 	failAsync := req.ProviderSessionID != "" && a.failTurnOnResume[req.ProviderSessionID]
 	a.nextSeq++
 	sid := req.ProviderSessionID
-	if sid == "" || a.forgets {
+	if sid == "" || a.forgets || a.copies {
 		sid = "prov_sess_" + string(rune('0'+a.nextSeq))
 	}
 	a.mu.Unlock()
@@ -713,6 +715,8 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 	s := &resumeTestSession{
 		adapter:   a,
 		sid:       sid,
+		copied:    a.copies,
+		from:      req.ProviderSessionID,
 		failAsync: failAsync,
 		events:    make(chan provider.AgentEvent, 16),
 	}
@@ -730,6 +734,8 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 type resumeTestSession struct {
 	adapter   *resumeTestAdapter
 	sid       string
+	copied    bool
+	from      string
 	failAsync bool
 	events    chan provider.AgentEvent
 	closeOnce sync.Once
@@ -737,6 +743,12 @@ type resumeTestSession struct {
 
 func (s *resumeTestSession) Events() <-chan provider.AgentEvent { return s.events }
 func (s *resumeTestSession) ProviderSessionID() string          { return s.sid }
+func (s *resumeTestSession) CopiedFrom() string {
+	if s.copied {
+		return s.from
+	}
+	return ""
+}
 func (s *resumeTestSession) Close() error {
 	s.closeOnce.Do(func() { close(s.events) })
 	return nil
@@ -745,6 +757,9 @@ func (s *resumeTestSession) StopTurn(context.Context) error                     
 func (s *resumeTestSession) Steer(context.Context, string, string, []provider.TurnAttachment) error { return provider.ErrUnsupported }
 func (s *resumeTestSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
 func (s *resumeTestSession) SendTurn(_ context.Context, input provider.TurnInput) error {
+	s.adapter.mu.Lock()
+	s.adapter.sent = append(s.adapter.sent, input.Text)
+	s.adapter.mu.Unlock()
 	go func() {
 		if s.failAsync {
 			s.events <- provider.AgentEvent{

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 )
 
@@ -17,10 +18,15 @@ type rollbackHub struct {
 	old      bool
 	params   protocol.ThreadRollbackParams
 	undo     *protocol.RollbackUndo
+	lost     error // by each call while it is set
+	away     error // the same for reads
 }
 
 func (h *rollbackHub) Call(_ context.Context, method string, params, result any) error {
 	h.calls = append(h.calls, method)
+	if h.lost != nil {
+		return h.lost
+	}
 	if h.old {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method: "+method, false)
 	}
@@ -38,6 +44,9 @@ func (h *rollbackHub) Call(_ context.Context, method string, params, result any)
 		}
 		*out = protocol.ThreadRollbackResult{OK: true, Undo: h.undo}
 	case *protocol.ThreadRollbackStateResult:
+		if h.away != nil {
+			return h.away
+		}
 		out.Undo = h.undo
 	}
 	return nil
@@ -119,6 +128,105 @@ func TestEditSaysThatFilesAreOfAnotherFolder(t *testing.T) {
 		}
 		if st.Modal.OnConfirm(); !sent {
 			t.Errorf("%s: the message wasn't sent", name)
+		}
+	}
+}
+
+// The connection drops during a rollback: the app says so in plain words, and once it
+// is back what became of the files. It never rolls back a second time.
+func TestRollbackWhoseAnswerIsLost(t *testing.T) {
+	file := []protocol.RollbackFile{{Path: "a.go", Action: protocol.RollbackChanges}}
+	lost := fmt.Errorf("%w: failed to get reader: EOF", client.ErrConnectionLost)
+	undo := &protocol.RollbackUndo{ID: "u"}
+	for name, c := range map[string]struct {
+		err         error
+		after       protocol.ThreadRollbackPreview
+		undo        *protocol.RollbackUndo
+		lostAgain   bool
+		title, body string
+		done        bool
+	}{
+		"done":              {err: lost, undo: undo, title: "Rolled back", body: "1 file went back", done: true},
+		"done, lost again":  {err: lost, undo: undo, lostAgain: true, title: "Rolled back", body: "1 file went back", done: true},
+		"between machines":  {err: protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, "failed to get reader", false), undo: undo, title: "Rolled back", body: "1 file went back", done: true},
+		"never begun":       {err: lost, after: protocol.ThreadRollbackPreview{State: "1", Files: file}, title: "Not rolled back", body: "still as they were"},
+		"edited in between": {err: lost, after: protocol.ThreadRollbackPreview{State: "2", Files: file}, title: "Check the files", body: "can't tell"},
+		"it was never sent": {err: client.NotSent(lost), title: "Rollback failed", body: "before the request was sent"},
+	} {
+		h := &rollbackHub{previews: []protocol.ThreadRollbackPreview{{CheckpointID: "cp", State: "1", CopyLimit: 9, Files: file}, c.after}, refuse: c.err, undo: c.undo}
+		st, done := rollbackState(h), 0
+		st.SetConnection(ConnConnected)
+		st.RollbackThread("th-1", "", func() { done++ })
+		st.Connection = ConnReconnecting
+		st.Modal.OnConfirm()
+		first := st.Toasts[0]
+		if strings.Contains(first.Body, "reader") || !strings.Contains(first.Body, "connection was lost") {
+			t.Errorf("%s: it says %+v", name, first)
+		}
+		if first.Title == "Connection lost" {
+			if len(st.Toasts) != 1 || !strings.Contains(first.Body, "can't tell yet whether the files were rolled back") || done != 0 {
+				t.Errorf("%s: before the connection is back: %+v", name, st.Toasts)
+			}
+			if c.lostAgain {
+				h.lost = lost
+				st.SetConnection(ConnConnected)
+				if len(st.Toasts) != 1 {
+					t.Errorf("%s: lost again: %+v", name, st.Toasts)
+				}
+				h.lost = nil
+				st.SetConnection(ConnReconnecting)
+			}
+			st.SetConnection(ConnConnected)
+		}
+		last, writes := st.Toasts[len(st.Toasts)-1], 0
+		for _, m := range h.calls {
+			if m == protocol.MethodThreadRollback {
+				writes++
+			}
+		}
+		if last.Title != c.title || !strings.Contains(last.Body, c.body) || (done == 1) != c.done || writes != 1 || (st.RollbackUndo("th-1") != nil) != c.done {
+			t.Errorf("%s: at the end %+v, told %d times, %d rollbacks", name, last, done, writes)
+		}
+	}
+}
+
+// A machine that the hub still can't reach is asked again once it is back.
+func TestRollbackOfAMachineThatStaysAway(t *testing.T) {
+	file := []protocol.RollbackFile{{Path: "a.go", Action: protocol.RollbackChanges}}
+	for _, code := range []protocol.ErrorCode{protocol.ErrCodeInternal, protocol.ErrCodeTimeout, protocol.ErrCodeUnavailable} {
+		h := &rollbackHub{previews: []protocol.ThreadRollbackPreview{{CheckpointID: "cp", State: "1", CopyLimit: 9, Files: file}, {}}, undo: &protocol.RollbackUndo{ID: "u"}}
+		st := rollbackState(h)
+		st.Hosts = []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "vm", Status: protocol.HostStatusOnline}}
+		st.Threads[0].HostID = "vm"
+		st.SetConnection(ConnConnected)
+		st.RollbackThread("th-1", "", nil)
+		h.refuse, h.away = protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, "EOF", false), protocol.NewRPCError(code, "can't be reached", true)
+		st.Modal.OnConfirm()
+		if len(st.Toasts) != 1 || st.Toasts[0].Title != "Connection lost" {
+			t.Fatalf("%s: while it is away: %+v", code, st.Toasts)
+		}
+		h.away = nil
+		st.retryGitReads("vm")
+		if last := st.Toasts[len(st.Toasts)-1]; last.Title != "Rolled back" {
+			t.Errorf("%s: once it is back: %+v", code, last)
+		}
+	}
+}
+
+// So does the undo of a rollback.
+func TestUndoWhoseAnswerIsLost(t *testing.T) {
+	for title, left := range map[string]*protocol.RollbackUndo{"Nothing was undone": {ID: "u"}, "Check the files": nil} {
+		h := &rollbackHub{lost: client.ErrConnectionLost}
+		st := rollbackState(h)
+		st.Connection = ConnReconnecting
+		st.UndoRollback("th-1", "u", nil)
+		if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "can't tell yet whether the rollback was undone") {
+			t.Fatalf("%+v", st.Toasts)
+		}
+		h.lost, h.undo = nil, left
+		st.SetConnection(ConnConnected)
+		if last := st.Toasts[len(st.Toasts)-1]; last.Title != title || (st.RollbackUndo("th-1") != nil) != (left != nil) {
+			t.Errorf("want %q: %+v", title, last)
 		}
 	}
 }

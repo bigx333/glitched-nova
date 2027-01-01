@@ -2,10 +2,13 @@ package git
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -37,6 +40,23 @@ func (r *lossRig) put(name, text string) {
 	if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
 		r.Fatal(err)
 	}
+}
+
+func (r *lossRig) mkdir(name string) {
+	r.Helper()
+	if err := os.MkdirAll(filepath.Join(r.wt, name), 0o755); err != nil {
+		r.Fatal(err)
+	}
+}
+
+// ignore has Git ignore rules that are in no file of the worktree.
+func (r *lossRig) ignore(rules string) {
+	r.Helper()
+	at := filepath.Join(r.TempDir(), "excludes")
+	if err := os.WriteFile(at, []byte(rules), 0o644); err != nil {
+		r.Fatal(err)
+	}
+	gitIn(r.T, r.wt, "config", "core.excludesFile", at)
 }
 
 func (r *lossRig) look() protocol.WorkLoss {
@@ -87,6 +107,53 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			r.put(".nova/artifacts/.gitignore", "*\n")
 			r.put(".nova/artifacts/thr_1/shot.png", "x")
 		}, want: ".nova/artifacts/thr_1/"},
+		"no screenshot": {do: func(r *lossRig) {
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"no screenshot in an ignored folder": {do: func(r *lossRig) {
+			r.ignore(".nova/artifacts/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"a screenshot in an ignored folder": {do: func(r *lossRig) {
+			r.ignore(".nova/artifacts/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.put(".nova/artifacts/thr_1/shot.png", "x")
+		}, want: "1 entry (.nova/artifacts/ (1 file))"},
+		"no screenshot under an ignored .nova": {do: func(r *lossRig) {
+			r.ignore(".nova/\n")
+			r.put(".nova/artifacts/.gitignore", "*\n")
+			r.mkdir(".nova/artifacts/thr_1")
+		}},
+		"an ignored folder without files": {do: func(r *lossRig) {
+			r.ignore("cache/\n")
+			r.mkdir("cache/deep")
+		}},
+		"an ignored folder that can't be read": {do: func(r *lossRig) {
+			if os.Geteuid() == 0 {
+				r.Skip("root reads every folder")
+			}
+			r.ignore("cache/\n")
+			r.mkdir("cache")
+			at := filepath.Join(r.wt, "cache")
+			if err := os.Chmod(at, 0); err != nil {
+				r.Fatal(err)
+			}
+			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+		}, want: "cache/"},
+		"a Drive folder that can't be read": {do: func(r *lossRig) {
+			if os.Geteuid() == 0 {
+				r.Skip("root reads every folder")
+			}
+			r.ignore(".nova/\n")
+			r.mkdir(".nova/drive")
+			at := filepath.Join(r.wt, ".nova", "drive")
+			if err := os.Chmod(at, 0); err != nil {
+				r.Fatal(err)
+			}
+			r.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+		}, want: ".nova/drive/"},
 		"an edit that Git was told not to look for": {do: func(r *lossRig) {
 			gitIn(r.T, r.wt, "update-index", "--assume-unchanged", "README.md")
 			r.put("README.md", "mine\n")
@@ -245,5 +312,123 @@ func TestWorkLossEndsWithItsContext(t *testing.T) {
 	cancel()
 	if _, err := r.m.WorkLoss(ctx, r.repo, r.wt); err == nil {
 		t.Error("a look that was cut short passes for a full one")
+	}
+}
+
+// riftCopy has r.wt be a Rift copy on a machine where Rift isn't installed.
+func (r *lossRig) riftCopy() {
+	r.Helper()
+	copied := filepath.Join(filepath.Dir(r.wt), "copy")
+	if err := os.CopyFS(copied, os.DirFS(r.repo)); err != nil {
+		r.Fatal(err)
+	}
+	if err := markMade(filepath.Join(canonicalPath(r.repo), ".git"), copied); err != nil {
+		r.Fatal(err)
+	}
+	r.wt = copied
+	r.put(riftMarkerFile, "ws\n")
+	r.m.SetRiftBinary(filepath.Join(r.TempDir(), "gone"))
+}
+
+func TestDeleteARiftCopyWithoutRift(t *testing.T) {
+	r := newLossRig(t)
+	r.riftCopy()
+	if l := r.look(); l.ID != "" || !strings.Contains(l.Consequences(), "Rift's own record of the copy stays") {
+		t.Fatalf("a copy without work of its own: %+v", l)
+	}
+	if err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{}); err != nil || isThere(r.wt) || isThere(r.m.deletionPath(r.wt)) {
+		t.Fatalf("nothing would be lost, but: %v", err)
+	}
+}
+
+// The deletion waits for a command of Nova's in the copy. What comes there meanwhile
+// isn't deleted without a question.
+func TestDeleteARiftCopySeesWorkFromDuringItsWait(t *testing.T) {
+	r := newLossRig(t)
+	r.riftCopy()
+	gate := &r.m.runner.folders
+	leave, err := gate.enter(t.Context(), r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{}) }()
+	for waits := false; !waits; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-deleted:
+			t.Fatalf("it didn't wait: %v", err)
+		default:
+		}
+		gate.mu.Lock()
+		waits = gate.closed[canonicalPath(r.wt)]
+		gate.mu.Unlock()
+	}
+	r.put("new.go", "x")
+	leave()
+	if l := protocol.WorkLossesToConfirm(<-deleted); len(l) != 1 || l[0].ChangedCount != 1 || !isThere(filepath.Join(r.wt, "new.go")) {
+		t.Errorf("asks about %+v", l)
+	}
+}
+
+// Another program can keep a folder of the copy from going. Nova finishes once that is
+// over, whatever was deleted before.
+func TestFinishDeletingARiftCopyWithoutRift(t *testing.T) {
+	for _, held := range []string{".", "build", ".git/held"} {
+		t.Run(held, func(t *testing.T) {
+			r := newLossRig(t)
+			r.riftCopy()
+			r.put(held+"/out", "x")
+			at := filepath.Join(r.wt, held)
+			if err := os.Chmod(at, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(at, 0o755) })
+			for range 2 {
+				err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Force: true})
+				if err == nil {
+					t.Skip("this user can delete anything")
+				}
+				if !errors.Is(err, fs.ErrPermission) || !isThere(at) {
+					t.Fatalf("while it is held: %v", err)
+				}
+			}
+			if err := os.Chmod(at, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{})
+			seen := protocol.WorkLossesToConfirm(err)
+			if len(seen) != 1 || seen[0].Unchecked == "" || !isThere(at) {
+				t.Fatalf("without force: %v", err)
+			}
+			r.put("new.go", "x")
+			err = r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Agreed: []string{seen[0].ID}})
+			if l := protocol.WorkLossesToConfirm(err); len(l) != 1 || !isThere(at) {
+				t.Fatalf("with a yes from before a new file: %v", err)
+			}
+			if err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Force: true}); err != nil || isThere(r.wt) || isThere(r.m.deletionPath(r.wt)) {
+				t.Fatalf("again: %v", err)
+			}
+		})
+	}
+}
+
+// The .git of a copy can lead to the folder of another checkout, which stays whole.
+func TestEndCheckoutLeavesOthersAlone(t *testing.T) {
+	r := newLossRig(t)
+	other := filepath.Join(r.repo, ".git")
+	for name, lead := range map[string]func(at string) error{
+		"file": func(at string) error { return os.WriteFile(at, []byte("gitdir: "+other+"\n"), 0o644) },
+		"link": func(at string) error { return os.Symlink(other, at) },
+	} {
+		copied := t.TempDir()
+		if err := lead(filepath.Join(copied, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if !isCheckout(copied) {
+			t.Fatalf("%s: no checkout before", name)
+		}
+		if err := endCheckout(copied); err != nil || isCheckout(copied) || !isCheckout(r.repo) {
+			t.Errorf("%s: %v, the copy is one: %v, the other is one: %v", name, err, isCheckout(copied), isCheckout(r.repo))
+		}
 	}
 }

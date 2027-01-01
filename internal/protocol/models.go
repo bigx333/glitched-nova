@@ -478,6 +478,8 @@ type Thread struct {
 	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
 	// ContinuesSoon says that it was cut off so, and goes on by itself.
 	ContinuesSoon bool `json:"continuesSoon,omitempty"`
+	// LastRunUnsent says that it was cut off so before its agent got the message.
+	LastRunUnsent bool `json:"lastRunUnsent,omitempty"`
 	// LastRunLimit is set if that run ended at a usage limit.
 	LastRunLimit *RunLimit `json:"lastRunLimit,omitempty"`
 	// LastRunStartedAt is when that run began.
@@ -886,6 +888,8 @@ type RuntimeRequest struct {
 	// FullAccessProblem is why the agent can't carry out this plan, which waits,
 	// with full access. It is blank if it can.
 	FullAccessProblem string `json:"fullAccessProblem,omitempty"`
+	// AutoEditProblem is the same for PermissionAutoEdit.
+	AutoEditProblem string `json:"autoEditProblem,omitempty"`
 	// AccessGiven is the picked access that the agent took with the yes to its plan.
 	// Only the result of that very answer has it: not if the agent refused, nor if
 	// the answer is sent again.

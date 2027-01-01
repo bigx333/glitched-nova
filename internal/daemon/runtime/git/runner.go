@@ -173,17 +173,24 @@ func (r *Runner) Run(ctx context.Context, dir string, priority Priority, extraEn
 
 // RunWithStdin executes git with optional stdin data.
 func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority, extraEnv map[string]string, stdin io.Reader, args ...string) ([]byte, []byte, error) {
+	var stdout bytes.Buffer
+	stderr, err := r.runInto(ctx, dir, priority, extraEnv, stdin, &stdout, args...)
+	return stdout.Bytes(), stderr, err
+}
+
+// runInto is RunWithStdin for output that may be too big for the memory.
+func (r *Runner) runInto(ctx context.Context, dir string, priority Priority, extraEnv map[string]string, stdin io.Reader, stdout io.Writer, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	leave, err := r.folders.enter(ctx, dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer leave()
 	release, err := r.acquire(ctx, priority)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer release()
 
@@ -196,7 +203,7 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 			if errors.As(err, &ge) {
 				failure.ExitCode, failure.Stderr, failure.Err = ge.ExitCode, ge.Stderr, ge.Err
 			}
-			return nil, nil, failure
+			return nil, failure
 		}
 	}
 	cmd := exec.CommandContext(ctx, r.gitBin, runArgs...)
@@ -208,8 +215,8 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 		cmd.Stdin = stdin
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 
 	err = cmd.Run()
@@ -219,7 +226,7 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
 		}
-		return stdout.Bytes(), stderr.Bytes(), &GitError{
+		return stderr.Bytes(), &GitError{
 			Args:     append([]string(nil), args...),
 			Dir:      dir,
 			ExitCode: exitCode,
@@ -227,7 +234,7 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 			Err:      err,
 		}
 	}
-	return stdout.Bytes(), stderr.Bytes(), nil
+	return stderr.Bytes(), nil
 }
 
 // RunText executes git and returns trimmed stdout as a string.

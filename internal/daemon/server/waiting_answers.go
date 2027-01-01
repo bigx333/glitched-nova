@@ -27,22 +27,56 @@ var (
 	errCredentialsGone = errors.New("The hub no longer has the credentials. Discard this and enter them again.")
 )
 
+// userAnswer is the user's answer to a card, and when the hub got it.
+type userAnswer struct {
+	protocol.RequestResolveParams
+	given time.Time
+}
+
 // sendAnswer sends an answer to a card on hostID, which has to be awake.
-func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, answer userAnswer) (res protocol.RequestResolveResult, err error) {
+	p := answer.RequestResolveParams
+	var there protocol.RuntimeRequest
+	look := func() error {
+		there = protocol.RuntimeRequest{}
+		// An older novad there looks at the ID only.
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
+			return err
+		}
+		if there.ThreadID != p.ThreadID {
+			return refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+		}
+		return nil
+	}
+	if err := look(); err != nil {
+		return res, err
+	}
 	var captain store.RemoteCaptain
-	if p.Resolution.Access != "" {
-		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a Captain's access go one at a time.
+	if there.EndsPlan() && protocol.Allows(p.Resolution.Decision) {
+		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a thread's access go one at a time.
+		if err := look(); err != nil {         // The lock can take a while.
+			return res, err
+		}
 		if captain, err = s.store.RemoteCaptain(ctx, p.ThreadID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return res, err
 		}
-	}
-	// An older novad there looks at the ID only.
-	var there protocol.RuntimeRequest
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
-		return res, err
-	}
-	if there.ThreadID != p.ThreadID {
-		return res, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+		newer, err := s.store.AccessChoiceSince(ctx, p.ThreadID, answer.given)
+		if err != nil {
+			return res, err
+		}
+		if newer != nil {
+			if there.Status == protocol.RequestStatusPending {
+				switch {
+				case !newer.Done:
+					return res, refuse(protocol.ErrCodePrecondition, "You changed the thread's access after this answer, but it isn't known whether the change arrived. So the plan wasn't carried out. Change the access again before you retry.")
+				case newer.Mode == protocol.PermissionPlan:
+					return res, refuse(protocol.ErrCodePrecondition, "You chose plan mode after this answer, so the plan wasn't carried out.")
+				case newer.Mode == protocol.PermissionFullAccess && there.FullAccessProblem != "":
+					return res, refuse(protocol.ErrCodePrecondition, "You chose full access after this answer, but this plan can't be carried out with it. %s", there.FullAccessProblem)
+				}
+			}
+			p.Resolution.Access = "" // The thread has the newer one.
+		}
 	}
 	if p.Resolution.Access != "" {
 		if err := s.takesPlanAccess(ctx, hostID); err != nil {
@@ -52,7 +86,7 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	raw, err := s.hosts.ProxyCommand(ctx, hostID, protocol.MethodRequestResolve, commandID, p)
 	if err == nil {
 		err = json.Unmarshal(raw, &res)
-	} else if captain.HostID != "" && !errors.Is(err, client.ErrNotSent) && !errors.As(err, new(*protocol.RPCError)) {
+	} else if captain.HostID != "" && p.Resolution.Access != "" && !errors.Is(err, client.ErrNotSent) && !errors.As(err, new(*protocol.RPCError)) {
 		s.goCleanup(func() { s.askAccessGiven(hostID, commandID, p, captain.PermissionMode) })
 	}
 	// An older novad there doesn't say that it was closed.
@@ -151,10 +185,10 @@ func (s *Server) sendWaiting(ctx context.Context, m *store.WaitingMessage) error
 		_, err := s.sendToHost(ctx, m.HostID, m.Params, nil)
 		return err
 	}
-	p := m.Answer.RequestResolveParams
+	p := userAnswer{m.Answer.RequestResolveParams, m.Shown.CreatedAt}
 	if m.Answer.InMemory {
 		var ok bool
-		if p, ok = s.answerInMemory(m.Params.CommandID); !ok {
+		if p.RequestResolveParams, ok = s.answerInMemory(m.Params.CommandID); !ok {
 			return errCredentialsGone
 		}
 	}
@@ -178,7 +212,8 @@ func (s *Server) answerInMemory(commandID string) (protocol.RequestResolveParams
 }
 
 // keepAnswer keeps an answer, unless the card has one that waits already.
-func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, answer userAnswer) (res protocol.RequestResolveResult, err error) {
+	p := answer.RequestResolveParams
 	ctx = context.WithoutCancel(ctx)
 	unlock, err := s.engine.LockThread(ctx, p.ThreadID) // as in keepMessage
 	if err != nil {
@@ -215,7 +250,7 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 	if err := s.addAnswer(ctx, store.WaitingMessage{
 		HostID: hostID, Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: commandID}, Answer: &stored,
 		Shown: protocol.QueuedMessage{
-			ID: commandID, ThreadID: p.ThreadID, Text: answerShown(card, stored), Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
+			ID: commandID, ThreadID: p.ThreadID, Text: answerShown(card, stored), Mode: protocol.QueuedMessageModeWaiting, CreatedAt: answer.given.UTC(),
 		},
 	}, p); err != nil {
 		return res, err

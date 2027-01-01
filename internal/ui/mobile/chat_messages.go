@@ -446,7 +446,7 @@ func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
 				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
 					Label(MetaStrong, n.Title, theme.Role(func(p theme.Palette) mygostyle.Color { return p.Tone(n.Tone).Ink }))
 					if n.Detail != "" {
-						Label(Meta, n.Detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
+						Label(Meta, n.Detail, mygostyle.Color{}) // whole: what to do can be its end
 					}
 				})
 				if act := historyAction(st, s, threadID, n, true); act != nil {
