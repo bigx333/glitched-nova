@@ -213,7 +213,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 // takeRunState gives th what a newer copy says of its runs, and leaves where it
 // is and whose crew, which the hub knows better.
 func takeRunState(th *protocol.Thread, c protocol.Thread) {
-	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.ContinuesSoon, c.LastRunLimit, c.LastRunStartedAt, c.LastError
+	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunUnsent, th.LastRunLimit, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.ContinuesSoon, c.LastRunUnsent, c.LastRunLimit, c.LastRunStartedAt, c.LastError
 	th.NeedsAttention, th.AttentionReason, th.AnsweredAt = c.NeedsAttention, c.AttentionReason, c.AnsweredAt
 	th.WaitingMessage, th.Todos = c.WaitingMessage, c.Todos
 	th.Retry, th.WaitsForUpdate, th.Background = c.Retry, c.WaitsForUpdate, c.Background

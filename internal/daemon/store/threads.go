@@ -29,7 +29,7 @@ var threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('autopilot', '` + protocol.ContinuesStopped + `') THEN CASE r.continues WHEN '' THEN 'soon' ELSE r.id END ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('autopilot', '` + protocol.ContinuesStopped + `') THEN CASE r.continues WHEN '' THEN 'soon' ELSE r.id END || CASE WHEN r.id IN (SELECT json_extract(payload_json, '$.runId') FROM effect_outbox WHERE thread_id = r.thread_id` + unsentStart + `) THEN ' unsent' ELSE '' END ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at,
 	(SELECT CASE WHEN ` + limitRun + ` THEN runs.id || ' ' || COALESCE(runs.limit_resets_at, 0) || ' ' || ` + limitThen + ` END FROM runs WHERE runs.thread_id = t.id ORDER BY runs.ordinal DESC LIMIT 1)`
 
@@ -2146,7 +2146,7 @@ func StopRuns(threadID string) []sqlite.Statement {
 		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `'
-			AND id IN (SELECT json_extract(payload_json, '$.runId')` + neverBegan + `)`, Args: []any{threadID, threadID}},
+			AND id IN (SELECT json_extract(payload_json, '$.runId')` + unsent + `)`, Args: []any{threadID, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
 		// The provider may have yet to say that a limit ended it.
 		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
@@ -4259,6 +4259,7 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")
 		started, cutOff, _ := strings.Cut(started, " ")
+		cutOff, thr.LastRunUnsent = strings.CutSuffix(cutOff, " unsent")
 		if thr.ContinuesSoon = cutOff == "soon"; !thr.ContinuesSoon {
 			thr.LastRunCutOff = cutOff
 		}

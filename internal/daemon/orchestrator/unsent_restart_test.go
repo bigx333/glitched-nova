@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,13 +22,34 @@ import (
 // or shut down. What is in then runs before that, and, if it has two, during the shutdown.
 func (r *cardRig) endAsItStarts(killed bool, begin func(), then ...func()) {
 	r.t.Helper()
+	r.endAsIt("starts", killed, begin, then...)
+}
+
+// endAsIt is endAsItStarts that can also end it as the session "sends": the run counts
+// as running, but the agent doesn't have the turn yet.
+func (r *cardRig) endAsIt(does string, killed bool, begin func(), then ...func()) {
+	r.t.Helper()
 	ctx := context.Background()
 	dir := r.t.TempDir()
 	starting, goOn := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	r.eng.atStart = func(step, _ string) {
-		if step == "session" {
-			once.Do(func() { close(starting); <-goOn })
+	hold := func() { once.Do(func() { close(starting); <-goOn }) }
+	if does == "tries again" { // With another session, see giveBack.
+		sends := 0
+		r.eng.atStart = func(step, _ string) {
+			if step == "send" {
+				if sends++; sends == 2 {
+					hold()
+				}
+			}
+		}
+	} else if does == "sends" {
+		r.eng.beforeTurnSent = func(*activeSession) { hold() }
+	} else {
+		r.eng.atStart = func(step, _ string) {
+			if step == "session" {
+				hold()
+			}
 		}
 	}
 	begin()
@@ -70,6 +93,15 @@ func (r *cardRig) endAsItStarts(killed bool, begin func(), then ...func()) {
 	r.eng = newCardEngine(r.t, r.st, r.mock)
 	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// giveBack has the session fail after it took the turn with text, without a word.
+func (r *cardRig) giveBack(text string) {
+	r.t.Helper()
+	waitUntil(r.t, 5*time.Second, func() bool { return slices.Contains(r.told(), text) }, "the session doesn't take it")
+	if !r.eng.tryResumeFallback(r.eng.liveSession(r.th.ID), nil, "gone") {
+		r.t.Fatal("it isn't tried again")
 	}
 }
 
@@ -160,6 +192,12 @@ func (r *cardRig) shows(texts ...string) {
 // An agent that hadn't got its turn when Nova restarted gets what it was to get, not
 // that it is to continue.
 func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
+	for _, does := range []string{"starts", "sends"} {
+		t.Run(does, func(t *testing.T) { testSendsTheOriginal(t, does) })
+	}
+}
+
+func testSendsTheOriginal(t *testing.T, does string) {
 	ctx := context.Background()
 	for _, killed := range []bool{true, false} {
 		how := map[bool]string{true: "killed", false: "shut down"}[killed]
@@ -174,7 +212,7 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.endAsItStarts(killed, func() { r.send("fix it", att.ID) })
+			r.endAsIt(does, killed, func() { r.send("fix it", att.ID) })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it")
 			r.shows("fix it")
@@ -183,8 +221,8 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			}
 		})
 		run("message, twice", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
-			r.endAsItStarts(killed, func() { r.eng.StartEffectWorkers(ctx) })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.eng.StartEffectWorkers(ctx) })
 			r.eng.StartEffectWorkers(ctx)
 			time.Sleep(200 * time.Millisecond)
 			if got := r.told(); len(got) != 0 {
@@ -195,12 +233,12 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.shows("fix it")
 		})
 		run("message, tried again, then another", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID, Limit: 50})
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.endAsItStarts(killed, func() {
+			r.endAsIt(does, killed, func() {
 				if _, err := r.eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: r.th.ID, MessageID: list.Messages[0].ID}); err != nil {
 					t.Error(err)
 				}
@@ -212,7 +250,7 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.shows("fix it", "and test it")
 		})
 		run("message, then another", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			r.send("and test it")
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it", "and test it")
@@ -221,20 +259,30 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("fix it", "and test it", "thanks")
 		})
 		run("message, then a report", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			r.notify("the crew is done")
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it", "the crew is done")
 			r.shows("fix it")
 		})
 		run("notification", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.notify("the crew is done") })
+			r.endAsIt(does, killed, func() { r.notify("the crew is done") })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("the crew is done")
 			r.shows()
+			r.send("thanks")
+			r.gets("the crew is done", "thanks")
+		})
+		run("report, then another, which starts as well", func(t *testing.T, r *cardRig) {
+			r.endAsIt(does, killed, func() { r.notify("the first is done") })
+			r.endAsIt(does, killed, func() { r.notify("the second is done"); r.eng.StartEffectWorkers(ctx) })
+			r.eng.StartEffectWorkers(ctx)
+			r.gets("the first is done", "the second is done")
+			r.send("thanks")
+			r.gets("the first is done", "the second is done", "thanks")
 		})
 		run("notification, then a message, then another", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.notify("the crew is done") })
+			r.endAsIt(does, killed, func() { r.notify("the crew is done") })
 			r.send("go on")
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("the crew is done", "go on")
@@ -242,8 +290,8 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("the crew is done", "go on", "thanks")
 		})
 		run("notification, twice", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.notify("the crew is done") })
-			r.endAsItStarts(killed, func() { r.eng.StartEffectWorkers(ctx) })
+			r.endAsIt(does, killed, func() { r.notify("the crew is done") })
+			r.endAsIt(does, killed, func() { r.eng.StartEffectWorkers(ctx) })
 			r.send("go on")
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("the crew is done", "go on")
@@ -251,14 +299,14 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 		})
 		run("answer", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
-			r.endAsItStarts(killed, func() { r.answer(card.ID) })
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets(cardAnswer)
 			r.waitState(card.ID, store.AnswerDelivered)
 		})
 		run("answer, then a message", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
-			r.endAsItStarts(killed, func() { r.answer(card.ID) })
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
 			r.send("go on")
 			r.eng.StartEffectWorkers(ctx)
 			r.gets(cardAnswer)
@@ -267,27 +315,27 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 		})
 		run("message with an answer", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
-			r.endAsItStarts(killed, func() { r.send("fix it") }, func() { r.answer(card.ID) })
+			r.endAsIt(does, killed, func() { r.send("fix it") }, func() { r.answer(card.ID) })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it", cardAnswer)
 			r.waitState(card.ID, store.AnswerDelivered)
 		})
 		run("message, and one more before it goes out", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") }, func() { r.send("and test it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") }, func() { r.send("and test it") })
 			r.eng.StartEffectWorkers(ctx)
 			r.gets("fix it", "and test it")
 			r.shows("fix it", "and test it")
 		})
 		run("answer, continued by the user first", func(t *testing.T, r *cardRig) {
 			card := r.card(protocol.RequestKindClarify, false)
-			r.endAsItStarts(killed, func() { r.answer(card.ID) })
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
 			r.goOn()
 			r.eng.StartEffectWorkers(ctx)
 			r.gets(cardAnswer)
 			r.waitState(card.ID, store.AnswerDelivered)
 		})
 		run("old message", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			r.cutOffLongAgo()
 			r.eng.StartEffectWorkers(ctx)
 			time.Sleep(200 * time.Millisecond)
@@ -295,7 +343,7 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 				t.Fatalf("it went out by itself: %q", got)
 			}
 			r.shows("fix it")
-			if th, err := r.st.GetThread(ctx, r.th.ID); err != nil || th.LastRunCutOff == "" {
+			if th, err := r.st.GetThread(ctx, r.th.ID); err != nil || th.LastRunCutOff == "" || !th.LastRunUnsent {
 				t.Fatalf("no Continue: %+v, %v", th, err)
 			}
 			r.goOn()
@@ -303,7 +351,7 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.shows("fix it")
 		})
 		run("old message, then a report", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			r.cutOffLongAgo()
 			r.notify("the crew is done")
 			r.eng.StartEffectWorkers(ctx)
@@ -316,14 +364,49 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 			r.gets("the crew is done", "fix it", "and test it")
 		})
 		run("old message, then another", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.send("fix it") })
 			r.cutOffLongAgo()
 			r.eng.StartEffectWorkers(ctx)
 			r.send("and test it")
 			r.gets("fix it", "and test it")
 		})
+		run("answer, sent again with Retry", func(t *testing.T, r *cardRig) {
+			card := r.card(protocol.RequestKindClarify, false)
+			r.endAsIt(does, killed, func() { r.answer(card.ID) })
+			if _, err := r.eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: r.th.ID, MessageID: protocol.AnswerMessageID(card.ID)}); err != nil {
+				t.Fatal(err)
+			}
+			r.eng.StartEffectWorkers(ctx)
+			r.gets(cardAnswer)
+			r.shows(cardAnswer)
+			r.waitState(card.ID, store.AnswerDelivered)
+		})
+		run("message and report, and the next turn fails as well", func(t *testing.T, r *cardRig) {
+			r.endAsIt(does, killed, func() { r.send("fix it") })
+			r.endAsIt(does, killed, func() { r.notify("the crew is done"); r.eng.StartEffectWorkers(ctx) })
+			var works atomic.Bool
+			r.eng.atStart = func(step, _ string) {
+				if step == "send" && !works.Load() { // It has taken them along.
+					_ = r.eng.liveSession(r.th.ID).session.Close()
+				}
+			}
+			r.send("and test it")
+			r.eng.StartEffectWorkers(ctx)
+			waitUntil(t, 5*time.Second, func() bool {
+				th, err := r.st.GetThread(ctx, r.th.ID)
+				return err == nil && (th.LastRunStatus == protocol.RunStatusFailed || th.LastRunStatus == protocol.RunStatusAborted && th.LastRunCutOff == "" && !th.ContinuesSoon)
+			}, "the turn didn't fail")
+			if got := r.told(); len(got) != 0 {
+				t.Fatalf("the agent got %q", got)
+			}
+			works.Store(true)
+			r.send("thanks")
+			r.gets("fix it", "the crew is done", "thanks")
+			r.send("bye")
+			r.gets("fix it", "the crew is done", "thanks", "bye")
+		})
 		run("stopped message", func(t *testing.T, r *cardRig) {
-			r.endAsItStarts(killed, func() { r.send("fix it") }, func() {
+			r.endAsIt(does, killed, func() { r.send("fix it") }, func() {
 				if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
 					t.Fatal(err)
 				}
@@ -335,6 +418,27 @@ func TestRestartWhileASessionStartsSendsTheOriginal(t *testing.T) {
 				t.Errorf("the agent got the stopped message: %q", got)
 			}
 		})
+	}
+}
+
+// A session that took the turn and then couldn't resume the conversation hasn't got it.
+func TestRestartWhileATurnIsTriedAgainSendsTheOriginal(t *testing.T) {
+	for _, killed := range []bool{true, false} {
+		for name, send := range map[string]func(*cardRig, string){
+			"message": func(r *cardRig, text string) { r.send(text) },
+			"report":  (*cardRig).notify,
+		} {
+			t.Run(fmt.Sprintf("%s, killed %v", name, killed), func(t *testing.T) {
+				r := newCardRig(t, false)
+				r.send("hello")
+				r.gets("hello")
+				r.restart()
+				r.mock.SetScripts(provider.MockTurnScript{WaitUntilStopped: true})
+				r.endAsIt("tries again", killed, func() { send(r, "fix it"); r.giveBack("fix it") })
+				r.eng.StartEffectWorkers(context.Background())
+				r.gets("fix it")
+			})
+		}
 	}
 }
 
@@ -559,7 +663,6 @@ func testNewsOnce(t *testing.T, message bool) {
 	}
 	r.eng.StartEffectWorkers(context.Background())
 	waitUntil(t, 10*time.Second, func() bool { return len(r.told()) > 0 }, "the turn doesn't go on")
-	r.waitIdle() // The mock can lose what comes as its turn ends.
 	waitUntil(t, 10*time.Second, func() bool {
 		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID) // As the server does every few seconds.
 		return w.unread() == 0

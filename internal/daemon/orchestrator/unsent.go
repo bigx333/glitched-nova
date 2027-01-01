@@ -18,19 +18,16 @@ import (
 // it then, so to go on means to send what the run was to send. If another turn comes
 // first, that one takes it along.
 
-// unsentStarts returns the starts of those of a thread's runs that a restart ended
-// before their turns began, by run ID. What the user has stopped since isn't among them.
+// unsentStarts returns the starts of those of a thread's runs whose agents haven't taken
+// their turns, by run ID, if a restart ended any of them.
 func (e *Engine) unsentStarts(ctx context.Context, runs ...protocol.Run) (map[string]*turnStartEffectPayload, error) {
-	runs = slices.DeleteFunc(slices.Clone(runs), func(run protocol.Run) bool {
-		return run.Status != protocol.RunStatusAborted || run.Error != protocol.RunErrorRestarted || run.Continues == protocol.ContinuesStopped
-	})
-	if len(runs) == 0 {
+	if !slices.ContainsFunc(runs, mayBeUnsent) {
 		return nil, nil
 	}
-	raw, err := e.store.StartsThatNeverBegan(ctx, runs[0].ThreadID)
+	raw, err := e.store.UnsentStarts(ctx, runs[0].ThreadID)
 	starts := make(map[string]*turnStartEffectPayload)
 	for _, run := range runs {
-		if raw[run.ID] == nil {
+		if raw[run.ID] == nil || run.Status == protocol.RunStatusCompleted {
 			continue
 		}
 		start := new(turnStartEffectPayload)
@@ -40,6 +37,12 @@ func (e *Engine) unsentStarts(ctx context.Context, runs ...protocol.Run) (map[st
 		starts[run.ID] = start
 	}
 	return starts, err
+}
+
+// mayBeUnsent says whether a restart ended the run and the user hasn't stopped it since.
+// Any other that didn't reach its agent tells the user so itself.
+func mayBeUnsent(run protocol.Run) bool {
+	return run.Status == protocol.RunStatusAborted && run.Error == protocol.RunErrorRestarted && run.Continues != protocol.ContinuesStopped
 }
 
 // neverSent returns what a run that is to go on was to send, with the user's message
@@ -53,6 +56,9 @@ func (e *Engine) neverSent(ctx context.Context, threadID, runID string) (*turnSt
 		return nil, nil, nil
 	} else if err != nil {
 		return nil, nil, err
+	}
+	if !mayBeUnsent(run) {
+		return nil, nil, nil
 	}
 	starts, err := e.unsentStarts(ctx, run)
 	start := starts[runID]
@@ -84,9 +90,9 @@ type unsentRun struct {
 }
 
 // unsentIn returns which of the runs have something that is still to go out, in order,
-// other than the message messageID and the content of the run inPlaceOf. A user's
-// message waits until a run sends it, and only while the chat shows it. Anything else
-// waits for the next turn only. What is old goes with a message only, not by itself.
+// other than the message messageID and the content of the run inPlaceOf. It waits until
+// the agent has got it from the run that took it, and a user's message only while the
+// chat shows it. What is old goes with a message only, not by itself.
 func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage bool, messageID, inPlaceOf string) []unsentRun {
 	starts, err := e.unsentStarts(ctx, runs...)
 	if err != nil {
@@ -100,7 +106,7 @@ func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage 
 	has := map[string]bool{messageID: true, inPlaceOf: true}
 	for _, run := range slices.Backward(runs) {
 		start := starts[run.ID]
-		if start == nil {
+		if start == nil || !mayBeUnsent(run) {
 			began = true
 			continue
 		}
@@ -112,7 +118,11 @@ func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage 
 		case start.News, isAnswer(start.UserMessageID):
 			continue // They are still unread, or owed, and go out by themselves.
 		case start.UserMessageID == "":
-			if began {
+			if began && !start.Unsent { // Of an older Nova, which didn't note who took it.
+				continue
+			}
+			// The run that is about to start isn't among runs, and has sent nothing yet.
+			if by := takenBy(starts, start); by != "" && starts[by] == nil && slices.ContainsFunc(runs, func(r protocol.Run) bool { return r.ID == by }) {
 				continue
 			}
 		default:
@@ -128,6 +138,29 @@ func (e *Engine) unsentIn(ctx context.Context, runs []protocol.Run, withMessage 
 	}
 	slices.Reverse(out)
 	return out
+}
+
+// noteTaken notes that the agent of a session has taken the turn of p, or that it didn't
+// after all, so that another session gets it. Nothing that comes later changes that.
+func (e *Engine) noteTaken(as *activeSession, p turnStartEffectPayload, taken bool) {
+	as.gaveBackMu.Lock()
+	defer as.gaveBackMu.Unlock()
+	if as.gaveBack {
+		return
+	}
+	as.gaveBack = !taken
+	if err := e.store.StartSent(context.Background(), p.startID, taken); err != nil {
+		log.Printf("orchestrator: note whether the agent has run %s: %v", p.RunID, err)
+	}
+}
+
+// takenBy returns the run that was the last to take what start has, if any.
+func takenBy(starts map[string]*turnStartEffectPayload, start *turnStartEffectPayload) (by string) {
+	for start != nil && start.TakenBy != "" {
+		by = start.TakenBy
+		start = starts[by]
+	}
+	return by
 }
 
 func isAnswer(messageID string) bool {
@@ -148,6 +181,13 @@ func (e *Engine) accessForUnsent(ctx context.Context, runs []protocol.Run, mode 
 
 // isUnsent says whether the user's message msg has yet to go out.
 func (e *Engine) isUnsent(ctx context.Context, msg protocol.Message) (bool, error) {
+	if card, ok := strings.CutPrefix(msg.ID, protocol.AnswerMessageID("")); ok {
+		state, err := e.store.RequestAnswerState(ctx, card)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return state == store.AnswerOwed || state == store.AnswerCarry || state == store.AnswerSent, err
+	}
 	runs, err := e.store.ListRuns(ctx, msg.ThreadID)
 	return slices.ContainsFunc(e.unsentIn(ctx, runs, true, "", ""), func(u unsentRun) bool { return u.start.UserMessageID == msg.ID }), err
 }
@@ -175,6 +215,8 @@ func (e *Engine) carryUnsent(ctx context.Context, thread protocol.Thread, p *tur
 		attachments = append(attachments, u.start.AttachmentIDs...)
 		if u.start.UserMessageID != "" { // It is this run's now, not history.
 			shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, u.start.UserMessageID}})
+		} else {
+			shown = append(shown, store.StartTaken(thread.ID, u.ID, p.RunID))
 		}
 		if u.StartedBy == protocol.RunByUser {
 			shown = append(shown, store.RunIsByUser(p.RunID))

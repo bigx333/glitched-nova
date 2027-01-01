@@ -443,6 +443,9 @@ type activeSession struct {
 	// turnUnsent is set while the agent hasn't been given the active turn yet.
 	// A result that comes then is of an earlier one.
 	turnUnsent bool
+	// gaveBack is set once the session's turn goes to another one, see noteTaken.
+	gaveBackMu sync.Mutex
+	gaveBack   bool
 	// neverBegan is set if this only stands for a run that ends without a session.
 	neverBegan bool
 	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
@@ -1347,6 +1350,8 @@ type turnStartEffectPayload struct {
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
 	News          bool     `json:"news,omitempty"`      // Crew news, see carryNews.
 	Limited       bool     `json:"limited,omitempty"`   // Permission is less than the thread's.
+	Unsent        bool     `json:"unsent,omitempty"`    // Until the agent has taken the turn.
+	TakenBy       string   `json:"takenBy,omitempty"`   // The run that is to send this instead.
 	InPlaceOf     string   `json:"inPlaceOf,omitempty"` // The run whose content this is again, see neverSent.
 
 	startID int64 // Of the effect.
@@ -1670,7 +1675,7 @@ func (e *Engine) prepareSendLocked(ctx context.Context, commandID string, p prot
 			notificationStart{commandID: commandID, continues: p.Continues, startedBy: p.StartedBy, news: again.News, inPlaceOf: inPlaceOf})
 	}
 	var also []sqlite.Statement
-	if again != nil {
+	if existingUserMsg != nil && isAnswer(existingUserMsg.ID) {
 		also = append(also, answerSent(thread.ID, existingUserMsg.ID))
 	}
 	return e.startTurnAsLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg, inPlaceOf, also...)
@@ -2061,6 +2066,7 @@ func (e *Engine) startTurnAsLocked(
 		Limited:       permMode.AllowsLess(e.cappedAccess(ctx, thread.ID, "")),
 		RunOrdinal:    ordinal,
 		InPlaceOf:     inPlaceOf,
+		Unsent:        true,
 	})
 
 	effects := []store.EffectInput{
@@ -3906,8 +3912,11 @@ func (e *Engine) dispatchTurnToSession(
 			e.startFailed(ctx, thread, p, assistantMsgID, startErr)
 			return
 		}
-		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
+		outcome, why := e.whyTurnEnded(as, "error", err.Error())
+		e.settleTurnTerminal(ctx, as, outcome, why, nil)
+		return
 	}
+	e.noteTaken(as, p, true)
 }
 
 // sessionAttempt is how the next session for a turn begins after one that
@@ -3971,6 +3980,7 @@ func (e *Engine) keepReplacement(ctx context.Context, as *activeSession, ended *
 func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeRetryState, next sessionAttempt) {
 	ctx := context.Background()
 	if staleSession != nil {
+		e.noteTaken(staleSession, retry.payload, false)
 		if staleSession.ctrl != nil {
 			staleSession.ctrl.Cancel()
 		}

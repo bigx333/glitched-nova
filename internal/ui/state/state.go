@@ -3984,7 +3984,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
 			started := deltaTime(d)
-			th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", false, nil, &started
+			th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunUnsent, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", false, false, nil, &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			th.Retry, th.WaitsForUpdate = nil, false
 			if d.RunStart != nil {
