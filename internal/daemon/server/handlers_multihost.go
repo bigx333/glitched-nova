@@ -1205,11 +1205,19 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				cachedPtr = &snapped
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// A stop that has begun finishes, whether or not the caller still waits.
+		// Otherwise the sandbox could run on without its novad.
+		ctx = context.WithoutCancel(ctx)
+		stopCtx, cancel := context.WithTimeout(ctx, sandboxStopTimeout(providerID))
+		defer cancel()
 		wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 		if hostID != "" && s.hosts != nil {
-			_, _ = s.hosts.Disconnect(ctx, hostID)
+			_, _ = s.hosts.Disconnect(stopCtx, hostID)
 		}
-		inst, err := s.sandboxes.Stop(ctx, providerID, sandboxID)
+		inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 		if err != nil {
 			if wasConnected {
 				s.reconnectRunningSandbox(hostID)
@@ -2639,6 +2647,13 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	return s.sleepSandboxHostIfIdle(ctx, host, cachedThreads, nil, nil)
 }
 
+func sandboxStopTimeout(providerID protocol.SandboxProviderID) time.Duration {
+	if providerID == protocol.SandboxProviderDocker {
+		return protocol.DockerSandboxStopTimeout
+	}
+	return 30 * time.Second
+}
+
 func (s *Server) sleepSandboxHostIfIdle(
 	ctx context.Context,
 	host protocol.Host,
@@ -2697,11 +2712,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 		close(inFlight.done)
 	}()
 
-	timeout := 30 * time.Second
-	if providerID == protocol.SandboxProviderDocker {
-		timeout = protocol.DockerSandboxStopTimeout
-	}
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sandboxStopTimeout(providerID))
 	defer cancel()
 
 	var cachePtr *[]protocol.Thread

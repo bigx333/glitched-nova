@@ -316,7 +316,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	reqBody := dockerCreateRequest{
 		Image:        image,
 		Cmd:          []string{"sleep", "infinity"},
-		StopTimeout:  dockerStopSeconds, // Docker also uses this for restarts.
+		StopTimeout:  dockerStopSeconds, // Only Stop asks novad to finish. Docker's own stops and restarts don't reach it.
 		WorkingDir:   "/workspace",
 		Env:          envList,
 		Labels:       labels,
