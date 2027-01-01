@@ -776,8 +776,8 @@ func (r *Runner) bringObjects(ctx context.Context, top, tmp string, env map[stri
 	if missing.Len() == 0 {
 		return nil
 	}
-	name, err := r.packInto(ctx, top, filepath.Join(tmp, "pack"), env, missing.String())
-	if err != nil {
+	name := filepath.Join(tmp, "objects.pack")
+	if err := r.packInto(ctx, top, name, env, missing.String()); err != nil {
 		return err
 	}
 	f, err := os.Open(name)
@@ -789,12 +789,19 @@ func (r *Runner) bringObjects(ctx context.Context, top, tmp string, env map[stri
 	return err
 }
 
-func (r *Runner) packInto(ctx context.Context, top, base string, env map[string]string, oids string) (string, error) {
-	out, _, err := r.RunWithStdin(ctx, top, PriorityInteractive, env, strings.NewReader(oids), "pack-objects", "-q", base)
+// packInto writes the objects to a new file, which can be on another disk than the
+// repository. Given a name, git would write the pack in the repository and then fail
+// to rename it, and leave it there.
+func (r *Runner) packInto(ctx context.Context, top, to string, env map[string]string, oids string) error {
+	f, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return base + "-" + strings.TrimSpace(string(out)) + ".pack", nil
+	_, err = r.runInto(ctx, top, PriorityInteractive, env, strings.NewReader(oids), f, "pack-objects", "-q", "--stdout")
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 // undoRecord is what a rollback left to undo it, in a folder of its own beside
@@ -804,7 +811,7 @@ func (r *Runner) packInto(ctx context.Context, top, base string, env map[string]
 //	files/         the files themselves, at their paths, or copies of them if
 //	               they are on another file system
 //	index          the index as it was
-//	staged-*.pack  the objects that only the index named
+//	staged.pack    the objects that only the index named; older ones are staged-*.pack
 type undoRecord struct {
 	ID    string    `json:"id"`
 	At    time.Time `json:"at"`
@@ -1104,11 +1111,10 @@ func (m *SnapshotManager) keep(ctx context.Context, plan *rollbackPlan, p Rollba
 		return nil, err
 	}
 	if len(plan.staged) > 0 {
-		name, err := m.runner.packInto(ctx, plan.top, filepath.Join(u.folder, "staged"), nil, strings.Join(plan.staged, "\n")+"\n")
-		if err != nil {
+		u.StagedPack = "staged.pack"
+		if err := m.runner.packInto(ctx, plan.top, filepath.Join(u.folder, u.StagedPack), nil, strings.Join(plan.staged, "\n")+"\n"); err != nil {
 			return nil, err
 		}
-		u.StagedPack = filepath.Base(name)
 	}
 	if _, now, err := m.runner.listIndex(ctx, plan.top, nil); err != nil {
 		return nil, err
