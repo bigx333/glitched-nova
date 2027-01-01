@@ -82,6 +82,16 @@ func TestInstaBoxDiskInSettings(t *testing.T) {
 		if all := strings.Join(tt.Texts(), "\n"); c.want != "" && !strings.Contains(all, c.want) || c.want == "" && strings.Contains(all, "Disk 40") {
 			t.Errorf("%+v, signed in %v: %s", c.account, c.configured, all)
 		}
+		if c.want != "" { // A key of another workspace takes its place.
+			b.sandboxAccount = protocol.SandboxAccount{DiskGiB: 7}
+			st.SandboxProviders[0].Credentials.MaskedHint = "ibk_…2222"
+			st.Touch(state.DomainData)
+			tt.Frame()
+			tt.Frame()
+			if all := strings.Join(tt.Texts(), "\n"); !strings.Contains(all, "Disk 7 GiB") {
+				t.Errorf("after a new key: %s", all)
+			}
+		}
 		if len(tt.Untracked())+len(tt.StaticEffects())+len(tt.OwnedWrites()) != 0 {
 			t.Errorf("reactive warnings: %v %v %v", tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
 		}

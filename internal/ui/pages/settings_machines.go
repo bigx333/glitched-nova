@@ -516,7 +516,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 					}
 					account := func() protocol.SandboxAccount { return protocol.SandboxAccount{} }
 					if pid.IsCloudVM() {
-						account = ss.followSandboxAccount(st, pid, func() bool { return curProv().Credentials.Configured })
+						account = ss.followSandboxAccount(st, pid, func() protocol.SandboxCredentialStatus { return curProv().Credentials })
 					}
 					ui.Row().Key("sb-prov-row-"+string(pid)).
 						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16), style.Wrap(phoneKit() != nil)).

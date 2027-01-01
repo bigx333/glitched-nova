@@ -37,7 +37,7 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		}
 	}
 
-	account := ss.followSandboxAccount(st, boatID, connected)
+	account := ss.followSandboxAccount(st, boatID, cred)
 
 	ui.Row().Key("sb-prov-row-boat").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16),
 		style.Align(style.Center), style.Gap(theme.Space16), style.Wrap(kit != nil)).Children(func() {
