@@ -482,7 +482,8 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 	}
 	thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
 	if readOnly && thread.AtWork() {
-		go e.lowerSessionAccess(context.WithoutCancel(ctx), e.session(thread.ID), thread)
+		as, thread := e.session(thread.ID), thread
+		e.workersWG.Go(func() { e.lowerSessionAccess(context.WithoutCancel(ctx), as, thread) })
 	}
 	return providerID, modelID, effort, speed, permMode, thread
 }
@@ -917,7 +918,8 @@ func (r *CaptainReactor) SetCoalesceWindow(d time.Duration) {
 
 func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
-		go r.engine.passUpNewsOfEnded(threadID)
+		ended := threadID
+		r.engine.workersWG.Go(func() { r.engine.passUpNewsOfEnded(ended) })
 	}
 	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return

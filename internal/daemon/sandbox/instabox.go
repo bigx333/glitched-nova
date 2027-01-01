@@ -91,9 +91,15 @@ func (a *InstaBoxAdapter) request(ctx context.Context, creds map[string]string, 
 // is in the way. Those about a command, a file or a port could repeat its secrets.
 func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
 	var body struct {
-		Error struct{ RequiredScopes []string }
+		Error struct {
+			RequiredScopes []string
+			RetryAt        time.Time
+		}
 	}
 	_ = json.Unmarshal(raw, &body)
+	if !body.Error.RetryAt.IsZero() { // More exact than the Retry-After header, which ends at an hour.
+		e.RetryAt = body.Error.RetryAt
+	}
 	e.Body = ""
 	clean := func(text string) string {
 		text = strings.Join(strings.Fields(strings.ReplaceAll(text, key, "…")), " ")
@@ -113,6 +119,16 @@ func explainInstaBoxError(e *APIError, raw []byte, key, path string) {
 	case secret || e.Message == "":
 		e.Message = http.StatusText(e.StatusCode)
 	}
+}
+
+// DeleteFailed reports whether err says that InstaBox has not deleted a machine and
+// won't do so later.
+func DeleteFailed(err error) bool {
+	if _, ok := errors.AsType[*instaBoxFailure](err); ok {
+		return true
+	}
+	e, ok := errors.AsType[*APIError](err)
+	return ok && e.Provider == protocol.SandboxProviderInstaBox && e.StatusCode >= 400 && e.StatusCode < 500 && e.StatusCode != http.StatusRequestTimeout
 }
 
 // Login implements loginNamer. Each key belongs to one workspace, and InstaBox says
@@ -350,6 +366,9 @@ func (a *InstaBoxAdapter) act(ctx context.Context, creds map[string]string, id, 
 			var next instaBoxOperation
 			path := fmt.Sprintf("/operations/%s?wait=%ds", url.PathEscape(op.ID), int(min(left, 25*time.Second)/time.Second))
 			if err := a.request(ctx, creds, http.MethodGet, path, nil, nil, &next); err != nil {
+				if _, answered := errors.AsType[*APIError](err); answered { // That is no answer about the machine.
+					err = fmt.Errorf("%w (%v)", errInstaBoxPending, err)
+				}
 				return empty, err
 			}
 			if next.State == op.State { // Also if the server doesn't wait.

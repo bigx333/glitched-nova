@@ -139,7 +139,7 @@ func boatStatus(id protocol.SandboxProviderID, vm string, h *protocol.Host) Mach
 	var conn protocol.HostStatus
 	var lastErr string
 	if h != nil {
-		conn, lastErr = h.Status, h.LastError
+		conn, lastErr = h.Status, LocalTimes(h.LastError)
 	}
 	vm = strings.ToLower(strings.TrimSpace(vm))
 	sleeping := vm == "stopped" || vm == "stopping" || conn == protocol.HostStatusStopped
@@ -214,9 +214,9 @@ func (s *AppState) ThreadSandboxStatus(threadID string) MachineStatus {
 // that is up.
 func (s *AppState) SandboxProblem(sb protocol.SandboxInstance) string {
 	if h, ok := s.HostByID(sb.HostID); ok && sb.HostID != "" && sb.LastError == "" && h.Status == protocol.HostStatusOnline {
-		return h.LastError
+		return LocalTimes(h.LastError)
 	}
-	return sb.LastError
+	return LocalTimes(sb.LastError)
 }
 
 // SandboxInstanceStatus returns the live lifecycle status for a sandbox card in

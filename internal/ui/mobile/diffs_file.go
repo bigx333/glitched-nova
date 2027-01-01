@@ -133,7 +133,7 @@ func changeAt(v *editor.DiffState, l diffsLines) int {
 // renderDiffsFileBar has what can be done with the lines that are chosen.
 func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID string, file func() (protocol.DiffFile, bool), byAgent bool, chosen *ui.Signal[diffsLines], view func() *editor.DiffState) {
 	review := d.review(threadID)
-	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
+	theme.SurfaceColumn(theme.Roles.Panel).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 		theme.Divider()
 		renderQueuedReview(st, d, threadID)
 		ui.Dynamic(func() {
