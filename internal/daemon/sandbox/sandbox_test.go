@@ -497,6 +497,37 @@ func TestDockerStopAllowsNovadToFinish(t *testing.T) {
 	}
 }
 
+// Docker gives novad its time, unless novad has confirmed that it is done. The
+// container ends itself too, in case the hub is gone before the second step.
+func TestDockerStopWaitsForNovad(t *testing.T) {
+	for exit, want := range map[int]int{0: dockerStopSecondsAfterNovad, 1: dockerStopSeconds} {
+		var command, waits string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch path := strings.TrimPrefix(r.URL.Path, "/"+dockerAPIVersion); path {
+			case "/containers/box/json":
+				_, _ = fmt.Fprintf(w, `{"Id":"box","State":{"Status":"running"},"Config":{"Labels":{%q:"true"}}}`, LabelManaged)
+			case "/containers/box/exec":
+				var req dockerExecCreateRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				command = strings.Join(req.Cmd, " ")
+				_, _ = io.WriteString(w, `{"Id":"stop_novad"}`)
+			case "/exec/stop_novad/json":
+				_, _ = fmt.Fprintf(w, `{"Running":false,"ExitCode":%d}`, exit)
+			case "/containers/box/stop":
+				waits = r.URL.Query().Get("t")
+			}
+		}))
+		_, err := (&DockerAdapter{}).Stop(t.Context(), map[string]string{CredBaseURL: srv.URL}, "box")
+		srv.Close()
+		if err != nil || waits != strconv.Itoa(want) {
+			t.Errorf("novad stop ended with %d: Docker waits %q seconds, want %d (%v)", exit, waits, want, err)
+		}
+		if !strings.Contains(command, "kill 1") {
+			t.Errorf("the container doesn't end itself: %s", command)
+		}
+	}
+}
+
 func TestDockerAdapterUnixSocket(t *testing.T) {
 	sockPath := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sockPath)
@@ -543,8 +574,8 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		if !novadStopped {
 			t.Error("Docker stopped the container before novad finished")
 		}
-		if got := r.URL.Query().Get("t"); got != strconv.Itoa(dockerStopSeconds) {
-			t.Errorf("Docker stop t = %q, want %d", got, dockerStopSeconds)
+		if got := r.URL.Query().Get("t"); got != strconv.Itoa(dockerStopSecondsAfterNovad) {
+			t.Errorf("Docker stop t = %q, want %d", got, dockerStopSecondsAfterNovad)
 		}
 		state = "exited"
 		mu.Unlock()
