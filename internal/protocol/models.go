@@ -837,6 +837,9 @@ type RuntimeRequestResolution struct {
 	// yes to a plan, and only to a machine with CapabilityPlanAccess: an older one
 	// ignores it. Without it the thread goes back to what it had before.
 	Access PermissionMode `json:"access,omitempty"`
+	// AccessGiven says that the agent took Access with the yes. The thread's daemon
+	// sets it, for a hub that didn't get the reply.
+	AccessGiven bool `json:"accessGiven,omitempty"`
 }
 
 // ToolCrossThreadSend is the ToolName of a card on which the user allows an
