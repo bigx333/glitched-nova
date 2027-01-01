@@ -77,7 +77,7 @@ func (m *WorktreeManager) WorkLoss(ctx context.Context, repoPath, worktreePath s
 
 // lookForWork fills in the files, and returns the commits as "SHA title".
 func (m *WorktreeManager) lookForWork(ctx context.Context, repoPath, at string, loss *protocol.WorkLoss) ([]string, error) {
-	if _, ok := ownGitDir(at); !ok { // Git would look in the folders above for a repository.
+	if !isCheckout(at) { // Git would look in the folders above for a repository.
 		return nil, errors.New("this folder is no longer a Git checkout")
 	}
 	ident, err := m.runner.CheckoutIdentity(ctx, at)

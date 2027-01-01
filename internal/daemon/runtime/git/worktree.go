@@ -637,7 +637,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	halfGone := false
 	if isThere(canonWT) {
 		made := wasMadeHere(canonWT)
-		if halfGone = !made && m.isHalfDeleted(canonWT); !made && !halfGone {
+		if halfGone = m.isHalfDeleted(canonWT); !made && !halfGone {
 			return fmt.Errorf("git worktree: %s wasn't made by Nova, so it stays", canonWT)
 		}
 	} else if !force {
@@ -648,7 +648,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
-	forGood := opts.Force // a Rift copy that Rift can't move to its trash
+	forGood := opts.Force || opts.Unused // a Rift copy that Rift can't move to its trash
 	if !opts.Force && !opts.Unused {
 		loss, err := m.WorkLoss(ctx, ident.Path, canonWT)
 		if err != nil {
@@ -658,7 +658,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 			return protocol.NewWorkLossNeedsConfirm(loss)
 		}
 		// Git still refuses if files have changed since the look, unless it has to be forced.
-		forGood = loss.ID != "" && loss.Trash == ""
+		forGood = loss.Trash == ""
 		force = loss.ChangedCount > 0 || loss.Submodules || loss.Unchecked != ""
 	}
 
@@ -667,6 +667,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))
+		_ = os.Remove(m.deletionPath(canonWT))
 		return nil
 	}
 

@@ -86,10 +86,8 @@ func (l WorkLoss) Consequences() string {
 	switch {
 	case l.Rift && l.Trash != "":
 		out = append(out, l.riftBranch()+" Rift moves it to "+l.Trash+", where it stays until \"rift gc\" is run.")
-	case l.Rift && l.ID == "":
-		out = append(out, l.riftBranch()+" Rift isn't installed on that machine. Nova needs it to delete the copy.")
 	case l.Rift:
-		out = append(out, l.riftBranch()+" Rift isn't installed on that machine, so Nova deletes the folder for good.")
+		out = append(out, l.riftBranch()+" Rift isn't installed on that machine, so Nova deletes the folder for good. Rift's own record of the copy stays until \"rift gc\" is run there.")
 	}
 	return strings.Join(out, "\n")
 }
