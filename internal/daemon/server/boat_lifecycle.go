@@ -172,7 +172,8 @@ func (s *Server) keepBoatWorking(ctx context.Context, sb *protocol.HostSandboxMe
 	}
 	got, err := renew(max(ttl, workingBoatTTL))
 	var refusal *sandbox.APIError
-	if got > ttl && errors.As(err, &refusal) && refusal.StatusCode < 500 {
+	// A lease is as long as it may be already, and a shorter one would replace it.
+	if got > ttl && sandbox.MaxLease(sb.ProviderID) == 0 && errors.As(err, &refusal) && refusal.StatusCode < 500 {
 		return renew(ttl)
 	}
 	return got, err
@@ -245,7 +246,13 @@ func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 		lease := sandbox.MaxLease(h.Sandbox.ProviderID)
 		leaseEnds := lease > 0 && threshold > lease && now.Sub(lastRenewal.at) >= lease/2 &&
 			now.Sub(s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)) < threshold
-		if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff || leaseEnds {
+		// Its last work got a long lease, and would keep it up if the hub goes away now.
+		// A message that was just sent may not have started its run yet.
+		workEnded := lease > 0 && err == nil && !liveBusy && lastRenewal.ttl > ttl && now.Sub(lastExplicit) >= defaultSandboxIdleCheckInterval
+		if lease > 0 && err != nil {
+			ttl = max(ttl, lastRenewal.ttl) // It may still work.
+		}
+		if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff || leaseEnds || workEnded {
 			got, kerr := ttl, error(nil)
 			if liveBusy {
 				got, kerr = s.keepBoatWorking(ctx, h.Sandbox, ttl)
@@ -256,7 +263,7 @@ func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 			}
 			if kerr == nil {
 				mark := lastExplicit
-				if (liveBusy || keepAwakeOff || ttlGrew || prefRaised || leaseEnds) && now.After(mark) {
+				if (liveBusy || keepAwakeOff || ttlGrew || prefRaised || leaseEnds || workEnded) && now.After(mark) {
 					mark = now
 				}
 				if prefRaised && raisedAt.After(mark) {

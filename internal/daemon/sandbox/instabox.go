@@ -175,14 +175,16 @@ func (a *InstaBoxAdapter) ValidateCredentials(ctx context.Context, creds map[str
 }
 
 type instaBoxMachine struct {
-	ID, Name, State      string
-	Template             struct{ ID string }
-	Spec                 struct{ VCPUs, MemMiB int }
-	Runtime              *struct{ Ready bool }
-	Metadata             map[string]string
-	LastError            struct{ Code string }
-	OperationID          string
-	CreatedAt, UpdatedAt time.Time
+	ID, Name, State string
+	Template        struct{ ID string }
+	Spec            struct{ VCPUs, MemMiB int }
+	Runtime         *struct{ Ready bool }
+	Metadata        map[string]string
+	LastError       struct{ Code string }
+	OperationID     string
+	// AutoSuspendAfterSeconds of being idle, InstaBox pauses it. 0 is never.
+	AutoSuspendAfterSeconds int
+	CreatedAt, UpdatedAt    time.Time
 }
 
 func (m instaBoxMachine) instance() (protocol.SandboxInstance, error) {
@@ -263,17 +265,21 @@ func (a *InstaBoxAdapter) List(ctx context.Context, creds map[string]string) ([]
 }
 
 func (a *InstaBoxAdapter) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
-	if !instaBoxID.MatchString(id) {
-		return protocol.SandboxInstance{}, errors.New("invalid InstaBox machine ID")
-	}
-	var m instaBoxMachine
-	if err := a.request(ctx, creds, http.MethodGet, "/machines/"+id, nil, nil, &m); err != nil {
+	m, err := a.machine(ctx, creds, id)
+	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
-	if m.ID != id {
-		return protocol.SandboxInstance{}, errors.New("unexpected InstaBox machine ID")
-	}
 	return m.instance()
+}
+
+func (a *InstaBoxAdapter) machine(ctx context.Context, creds map[string]string, id string) (m instaBoxMachine, err error) {
+	if !instaBoxID.MatchString(id) {
+		return m, errors.New("invalid InstaBox machine ID")
+	}
+	if err = a.request(ctx, creds, http.MethodGet, "/machines/"+id, nil, nil, &m); err == nil && m.ID != id {
+		err = errors.New("unexpected InstaBox machine ID")
+	}
+	return m, err
 }
 
 type instaBoxOperation struct {
@@ -497,18 +503,35 @@ func MaxLease(id protocol.SandboxProviderID) time.Duration {
 	return 0
 }
 
-// KeepAlive implements KeepAliver with a lease that keeps the machine from pausing
-// itself. Taking one would wake a machine, so this asks first.
+// KeepAlive implements KeepAliver: without more work, the machine pauses itself after
+// ttlSeconds. InstaBox does that only some time after the last work or lease, so the
+// lease is that much shorter. Taking one would wake a machine, so this asks first.
 func (a *InstaBoxAdapter) KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error {
-	inst, err := a.Get(ctx, creds, id)
+	m, err := a.machine(ctx, creds, id)
 	if err != nil {
 		return err
 	}
-	if inst.State != StateRunning {
+	if inst, err := m.instance(); err != nil {
+		return err
+	} else if inst.State != StateRunning {
 		return fmt.Errorf("the InstaBox machine is %s", inst.State)
 	}
-	body := map[string]int{"ttlSeconds": min(max(ttlSeconds, 30), maxInstaBoxLease)}
-	return a.request(ctx, creds, http.MethodPut, "/machines/"+id+"/activity-leases/nova", nil, body, nil)
+	path := "/machines/" + id + "/activity-leases/nova"
+	lease := min(max(ttlSeconds-m.AutoSuspendAfterSeconds, 30), maxInstaBoxLease)
+	take := func() (ends time.Time, err error) {
+		var got struct{ ExpiresAt time.Time }
+		err = a.request(ctx, creds, http.MethodPut, path, nil, map[string]int{"ttlSeconds": lease}, &got)
+		return got.ExpiresAt, err
+	}
+	ends, err := take()
+	if err != nil || time.Until(ends) < time.Duration(lease)*time.Second+time.Minute {
+		return err
+	}
+	// The longer one from before still holds. InstaBox's docs don't say whether it may.
+	if err = a.request(ctx, creds, http.MethodDelete, path, nil, nil, nil); err == nil {
+		_, err = take()
+	}
+	return err
 }
 
 func (a *InstaBoxAdapter) Delete(ctx context.Context, creds map[string]string, id string) error {
