@@ -677,15 +677,16 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 // already stored its turn, though the run can end later. A run that a restart ended
 // before its turn began changed nothing, so the one before it counts, if there is one.
 func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string) (OutboxStatus, error) {
-	rows, err := e.store.readQuery(ctx, `SELECT CASE WHEN never_began THEN 'retired' ELSE COALESCE(
+	rows, err := e.store.readQuery(ctx, `SELECT COALESCE((SELECT COALESCE(
 		(SELECT status FROM effect_outbox WHERE thread_id = r.thread_id AND kind = ?
 		 AND json_extract(payload_json, '$.runId') = r.id ORDER BY id DESC LIMIT 1),
 		(SELECT 'completed' FROM checkpoints WHERE thread_id = r.thread_id AND run_id = r.id LIMIT 1),
-		'retired') END
-		FROM (SELECT *, EXISTS (SELECT 1 FROM effect_outbox s WHERE s.thread_id = runs.thread_id AND s.kind = ?
-			AND json_extract(s.payload_json, '$.runId') = runs.id AND json_extract(s.payload_json, '$.neverBegan') = 1) AS never_began
-			FROM runs WHERE thread_id = ? AND status NOT IN ('starting', 'running')) r
-		ORDER BY never_began, ordinal DESC LIMIT 1`, EffectCheckpointCapture, EffectTurnStart, threadID)
+		'retired')
+		FROM runs r WHERE thread_id = ? AND status NOT IN ('starting', 'running')
+		AND NOT EXISTS (SELECT 1 FROM effect_outbox s WHERE s.thread_id = r.thread_id AND s.kind = ?
+			AND json_extract(s.payload_json, '$.runId') = r.id AND json_extract(s.payload_json, '$.neverBegan') = 1)
+		ORDER BY ordinal DESC LIMIT 1), 'retired')
+		FROM runs WHERE thread_id = ? AND status NOT IN ('starting', 'running') LIMIT 1`, EffectCheckpointCapture, threadID, EffectTurnStart, threadID)
 	if err != nil || len(rows.Values) == 0 {
 		return "", err
 	}
