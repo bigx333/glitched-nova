@@ -397,7 +397,7 @@ func TestDeleteWokenSandboxNeedsAnAnswerAboutUnknownWork(t *testing.T) {
 		t.Fatalf("after wake: %+v", ask)
 	}
 	p.Agreed = ask[0].AgreeID()
-	if _, err := h.cli.SandboxDelete(h.ctx, p); err == nil || !strings.Contains(err.Error(), "cannot close") || h.adapter.deleteCalls.Load() != 0 {
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err == nil || !strings.Contains(err.Error(), "Stop the sandbox first") || h.adapter.deleteCalls.Load() != 0 {
 		t.Fatalf("deleted a newly awake machine without closing it: %v", err)
 	}
 	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {

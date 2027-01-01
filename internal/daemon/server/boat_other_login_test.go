@@ -1152,7 +1152,7 @@ func TestDeleteTakesTheHostThatWasNamed(t *testing.T) {
 		t.Fatalf("the disabled host can't report its work: %+v", preview)
 	}
 	// The live connection of the first host cannot stand in for the second.
-	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}); err == nil || !strings.Contains(err.Error(), "cannot close") {
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}); err == nil || !strings.Contains(err.Error(), "Stop the sandbox first") {
 		t.Fatalf("deleted through a disabled alias: %v", err)
 	}
 	if _, err := h.boat.mockSandboxAdapter.Stop(h.ctx, nil, h.sbID); err != nil {
