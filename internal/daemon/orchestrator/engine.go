@@ -442,6 +442,8 @@ type activeSession struct {
 	// turnUnsent is set while the agent hasn't been given the active turn yet.
 	// A result that comes then is of an earlier one.
 	turnUnsent bool
+	// neverBegan is set if this only stands for a run that ends without a session.
+	neverBegan bool
 	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
 	// taken as answered only because output came from a later provider
 	// message. Run-less output within followUpWindow of lastSettledAt may
@@ -3683,6 +3685,26 @@ func (e *Engine) dispatchTurnToSession(
 		return
 	}
 
+	// Stored before the session has the turn: otherwise a restart would take it for one
+	// that never began, although the agent got it.
+	as.mu.Lock()
+	unused, storedSessionID := !as.turnEnded, as.providerSessionID
+	if p.CwdOverride != "" || as.isolatedWorktree || as.replaces != "" {
+		storedSessionID = ""
+	}
+	as.mu.Unlock()
+	if p.CwdOverride == "" {
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	}
+	if err := e.updateRunStatus(context.WithoutCancel(ctx), p.RunID, protocol.RunStatusRunning, storedSessionID, "", nil, nil); err != nil {
+		unlockThread()
+		if unused { // It may still owe the agent the conversation from before. The next one begins anew.
+			e.evictAndCloseSession(as)
+		}
+		e.startFailed(ctx, thread, p, assistantMsgID, fmt.Errorf("Nova couldn't save the start of this turn, so the agent didn't start on it: %w", err))
+		return
+	}
+
 	e.turnModes.Store(p.RunID, as.access)
 	now := e.nowFn()
 	as.mu.Lock()
@@ -3761,10 +3783,9 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
-	if p.CwdOverride == "" {
-		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	if provSessionID != storedSessionID { // The agent has said it meanwhile.
+		_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 	}
-	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
@@ -7134,10 +7155,10 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 					m.ModelID = modelID
 				}
 				m.UpdatedAt = now
-				if updated, uerr := e.store.UpdateMessage(ctx, m); uerr == nil {
-					return updated.ID, errText, protocol.HintUpdate
+				if _, err := e.store.UpdateMessage(ctx, m); err != nil {
+					e.keepUnstored(runID, m) // It goes with the run's end.
 				}
-				return "", "", ""
+				return m.ID, errText, protocol.HintUpdate
 			}
 		}
 	}
@@ -7226,7 +7247,7 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
 	over := false
-	if !e.untilStored(&activeSession{threadID: thread.ID}, runID, func() error {
+	if !e.untilStored(&activeSession{threadID: thread.ID, neverBegan: true}, runID, func() error {
 		run, err := e.store.GetRun(context.Background(), runID)
 		over = err != nil || run.CompletedAt != nil
 		return err
@@ -7244,7 +7265,7 @@ func (e *Engine) endBeforeDispatch(thread protocol.Thread, runID string, status 
 	}
 	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: thread.ID, Timestamp: now,
 		Scopes: protocol.HintScopes{ThreadID: thread.ID, ProjectID: thread.ProjectID, RunID: runID}}
-	if !e.commitEnd(context.Background(), &activeSession{threadID: thread.ID}, update, hint, events...) {
+	if !e.commitEnd(context.Background(), &activeSession{threadID: thread.ID, neverBegan: true}, update, hint, events...) {
 		return false
 	}
 	e.syncKeepAwake()

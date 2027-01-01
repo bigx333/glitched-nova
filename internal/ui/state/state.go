@@ -2341,6 +2341,8 @@ func ErrorRecoveryHint(errMsg string) string {
 		return "Retry once that has changed, or delete this if no longer needed."
 	case strings.Contains(lower, "git could not clone") && errorMatchesAny(lower, "no space left on device", "disk quota exceeded"):
 		return "The disk is full. Free some space or use a machine with a larger disk, then retry."
+	case strings.Contains(lower, "disk is full"):
+		return "The disk is full. Free some space on the machine that this thread runs on, then retry."
 	case isGitCloneError(lower):
 		return "Could not clone the repository. Check your Git access (run gh auth login for GitHub) and repository URL, then retry."
 	case errorMatchesAny(lower, "not found in path", "provider binary not available", "unregistered"):
