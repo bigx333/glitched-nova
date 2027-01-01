@@ -414,7 +414,8 @@ func (e *Engine) cardsMoved(ctx context.Context, v store.VersionShown) {
 		e.publishRequest(ctx, req, protocol.HintUpdate, e.nowFn())
 	}
 	for _, req := range v.Expired {
-		e.insertNotice(ctx, req.ThreadID, "", "", fmt.Sprintf("Your answer to \"%s\" didn't reach the agent, and the agent no longer waits for it. If it still matters, write a message.", strings.TrimSpace(firstNonEmpty(req.Title, req.Description))))
+		e.insertNotice(ctx, req.ThreadID, "", "", fmt.Sprintf("One of your answers didn't reach the agent\nIt was to \"%s\". The agent no longer waits for it. If it still matters, write a message.",
+			strings.TrimSpace(firstNonEmpty(req.Title, req.Description))))
 	}
 }
 
