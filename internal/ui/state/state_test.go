@@ -2794,7 +2794,7 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 			t.Errorf("%s without a clone got %q", reason, hint)
 		}
 	}
-	if hint := state.ErrorRecoveryHint("Nova couldn't save the start of this turn, so nothing was sent to the agent: database or disk is full"); !containsSubstring(hint, "Free some space") {
+	if hint := state.ErrorRecoveryHint("Nova couldn't save the start of this turn, so the agent didn't start on it: database or disk is full"); !containsSubstring(hint, "Free some space") {
 		t.Errorf("a full disk got %q", hint)
 	}
 	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {

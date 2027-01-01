@@ -169,11 +169,11 @@ func (e *Engine) tellOfStoring(as *activeSession, runID string, problem error) {
 			title, problem)}
 	if as.neverBegan {
 		n.Title = "An agent didn't start"
-		n.Body = fmt.Sprintf("The agent didn't start on the last message in %s, and Nova can't save that yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. You can send the message again once there is space.", title, problem)
+		n.Body = fmt.Sprintf("The agent didn't start its last turn in %s, and Nova can't save that yet: %v. The disk of the machine that the thread runs on may be full. Nova keeps trying. You can try again once there is space.", title, problem)
 	}
 	switch {
 	case problem == nil && as.neverBegan:
-		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "Nova can save again", fmt.Sprintf("The agent didn't start on the last message in %s. You can send it again now.", title)
+		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "Nova can save again", fmt.Sprintf("The agent didn't start its last turn in %s. You can try again now.", title)
 	case problem == nil:
 		n.ID, n.Kind, n.Title, n.Body = "stored_"+runID, "info", "The reply is saved", fmt.Sprintf("Nova could save the last reply in %s now.", title)
 	}

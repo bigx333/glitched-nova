@@ -3693,7 +3693,7 @@ func (e *Engine) dispatchTurnToSession(
 		if unused { // It may still owe the agent the conversation from before. The next one begins anew.
 			e.evictAndCloseSession(as)
 		}
-		e.startFailed(ctx, thread, p, assistantMsgID, fmt.Errorf("Nova couldn't save the start of this turn, so nothing was sent to the agent: %w", err))
+		e.startFailed(ctx, thread, p, assistantMsgID, fmt.Errorf("Nova couldn't save the start of this turn, so the agent didn't start on it: %w", err))
 		return
 	}
 

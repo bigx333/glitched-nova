@@ -20,11 +20,13 @@ func TestATurnWhoseStartIsNotStoredIsNotSent(t *testing.T) {
 	for name, c := range map[string]struct {
 		refused []string // updates
 		used    bool     // the session has had a turn
+		model   string   // for the retry, which then gets another session
 	}{
-		"only the start":             {refused: []string{`runs WHEN NEW.status = 'running'`}},
-		"only the start, later turn": {refused: []string{`runs WHEN NEW.status = 'running'`}, used: true},
-		"everything":                 {refused: []string{"runs", "messages"}},
-		"everything, later turn":     {refused: []string{"runs", "messages"}, used: true},
+		"only the start":              {refused: []string{`runs WHEN NEW.status = 'running'`}},
+		"only the start, later turn":  {refused: []string{`runs WHEN NEW.status = 'running'`}, used: true},
+		"only the start, other model": {refused: []string{`runs WHEN NEW.status = 'running'`}, model: "mock-sonnet"},
+		"everything":                  {refused: []string{"runs", "messages"}},
+		"everything, later turn":      {refused: []string{"runs", "messages"}, used: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -103,7 +105,7 @@ func TestATurnWhoseStartIsNotStoredIsNotSent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if asked.Text != "go" || last.Status != "error" || !strings.Contains(last.Text, "nothing was sent to the agent") || !strings.Contains(last.Text, "database or disk is full") || run.Status != protocol.RunStatusFailed {
+			if asked.Text != "go" || last.Status != "error" || !strings.Contains(last.Text, "the agent didn't start on it") || !strings.Contains(last.Text, "database or disk is full") || run.Status != protocol.RunStatusFailed {
 				t.Errorf("the chat ends with %q and %q (%s), run %s", asked.Text, last.Text, last.Status, run.Status)
 			}
 			if got := turns(); len(got) != before {
@@ -113,7 +115,7 @@ func TestATurnWhoseStartIsNotStoredIsNotSent(t *testing.T) {
 				free()
 			}
 
-			if _, err := eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: th.ID, MessageID: sent.Message.ID}); err != nil {
+			if _, err := eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: th.ID, MessageID: sent.Message.ID, ModelID: c.model}); err != nil {
 				t.Fatal(err)
 			}
 			waitUntil(t, 10*time.Second, func() bool { return len(turns()) > before && status() == protocol.ThreadStatusIdle }, "the retry didn't run")
