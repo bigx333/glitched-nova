@@ -262,7 +262,7 @@ func TestStopEndsTheWaitForAnUpdate(t *testing.T) {
 				return
 			}
 			runs, err := f.st.ListRuns(context.Background(), f.thread.ID) // The next start of the hub ends it.
-			if err != nil || len(runs) != 2 || runs[1].CompletedAt != nil && runs[1].Status == protocol.RunStatusCompleted || runs[1].Error != "" {
+			if err != nil || len(runs) != 2 || runs[1].Status != protocol.RunStatusStarting || runs[1].Error != "" {
 				t.Errorf("runs = %+v, %v", runs, err)
 			}
 		})
