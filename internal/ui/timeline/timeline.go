@@ -495,6 +495,8 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			key, title = "wait-compact-", state.CompactingTitle
 		} else if th.Retry != nil {
 			key, title = "wait-retry-", RetryTitle(*th.Retry)
+		} else if th.WaitsForUpdate {
+			key, title = "wait-update-", "Waiting for the update of "+st.ProviderName(th.ProviderID)
 		}
 		entries = append(entries, Entry{
 			Key:        key + threadID,

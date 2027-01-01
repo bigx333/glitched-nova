@@ -442,6 +442,7 @@ type Server struct {
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	repairsByUse          sync.Map // host ID to whether it is repaired now, see novadNotReached
+	reconnects            sync.Map // host ID to a context.CancelFunc, see reconnectRunningSandbox
 	novadWatches          sync.Map // *novadWatch by host ID
 	novadRepair           chan struct{} // holds a value during repairNovad
 	atStepForTest         func(step string)
@@ -645,7 +646,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:                      cfg,
 		ownsStore:                ownsStore,
 		store:                    st,
-		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, answers: map[string]protocol.RequestResolveParams{}, pauses: waitingPauses},
+		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, held: map[string]heldStart{}, answers: map[string]protocol.RequestResolveParams{}, pauses: waitingPauses},
 		registry:                 reg,
 		pty:                      ptyMgr,
 		git:                      gitRunner,

@@ -181,16 +181,5 @@ func resetClock(at *time.Time, now time.Time) string {
 	return " · " + ResetTime(*at, now)
 }
 
-// ResetTime renders a reset moment for its distance from now: "3:40 PM"
-// within a day, "Mon 9:00 AM" within six days, and "Mon, Dec 14 9:00 AM"
-// further out, where a weekday alone would be ambiguous.
-func ResetTime(at, now time.Time) string {
-	local := at.Local()
-	switch d := at.Sub(now); {
-	case d < 24*time.Hour:
-		return local.Format("3:04 PM")
-	case d <= 6*24*time.Hour:
-		return local.Format("Mon 3:04 PM")
-	}
-	return local.Format("Mon, Jan 2 3:04 PM")
-}
+// ResetTime is state.ResetTime.
+func ResetTime(at, now time.Time) string { return state.ResetTime(at, now) }

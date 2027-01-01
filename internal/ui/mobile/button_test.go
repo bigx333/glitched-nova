@@ -75,6 +75,43 @@ func TestMountedDisabledButtonContrast(t *testing.T) {
 	}
 }
 
+func TestPhoneRevertContrast(t *testing.T) {
+	_, st, sh, tt := diffsPhone(t)
+	// The translucent toolbar button needs light text on the panel, while
+	// the Cancel button on the confirmation sheet needs dark text.
+	st.ApplyThemePreset(theme.Preset{
+		ID: "custom-dark", Appearance: "dark", AccentHex: "#FFD166", BgHex: "#606060", SurfaceHex: "#707070",
+	})
+	openDiffsFile(st, sh, tt)
+	tapLine(t, tt, 1)
+	tt.SetScale(3)
+	p := theme.PaletteFor(true, st.ThemeColors())
+	check := func(label string, variant ButtonVariant, surface style.Color) {
+		t.Helper()
+		button, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok {
+			t.Fatalf("missing %q button", label)
+		}
+		face := buttonFaceOf(p, ButtonSpec{Variant: variant}, false, surface)
+		fill := theme.Over(face.fill, surface)
+		colors := colorsIn(tt.Image(), button.Bounds)
+		for name, want := range map[string]style.Color{"label": face.ink, "fill": fill} {
+			if colors[color.RGBA{R: want.R, G: want.G, B: want.B, A: 255}] == 0 {
+				t.Fatalf("%s: no %s pixels in %v", label, name, want)
+			}
+		}
+		ratio := theme.ContrastRatio(face.ink, fill)
+		t.Logf("%s: %.2f:1", label, ratio)
+		if ratio < theme.ContrastText {
+			t.Errorf("%s: %.2f:1, want at least %.1f:1", label, ratio, theme.ContrastText)
+		}
+	}
+	check("Revert this change", ButtonSecondary, p.Panel)
+	press(t, tt, "Revert this change")
+	check("Revert", ButtonDangerFilled, p.Popover)
+	check("Cancel", ButtonGhost, p.Popover)
+}
+
 // The same translucent button can need opposite inks on a sheet and on a
 // card inside it, even when the panel and card use the same custom gray.
 func TestMountedTonalButtonContrast(t *testing.T) {

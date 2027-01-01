@@ -388,7 +388,7 @@ func (m *Manager) annotatePopover(st *state.AppState, bt *browserTab, key string
 	boxSize := bt.pageBox.Size()
 	ui.Show(func() bool { return bt.annotating.Get() && bt.annotatePop.Get() != nil }, func() {
 		send := func() { m.sendAnnotation(st, bt, float64(bt.pageBox.Bounds().W)) }
-		pop := ui.Column().Key("br-annotate-pop-"+key).Ref(&bt.popBox).
+		pop := theme.SurfaceColumn(theme.Roles.Popover).Key("br-annotate-pop-"+key).Ref(&bt.popBox).
 			Style(style.Position(style.Absolute), style.Padding(theme.Space8, 10), style.Gap(theme.Space8))
 		// place is where the popover goes in the page's box, and how wide,
 		// as the box, the popover's own height and the mark change.
