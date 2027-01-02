@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -26,7 +27,7 @@ type InstaBoxAdapter struct {
 
 func NewInstaBoxAdapter() *InstaBoxAdapter {
 	return &InstaBoxAdapter{
-		BaseURL: "https://api.instabox.sh/v1",
+		BaseURL: cmp.Or(os.Getenv("NOVA_TEST_INSTABOX_URL"), "https://api.instabox.sh/v1"),
 		HTTPClient: &http.Client{
 			Timeout: 11 * time.Minute,
 			// Never forward an API key or an upload to a redirect target.
